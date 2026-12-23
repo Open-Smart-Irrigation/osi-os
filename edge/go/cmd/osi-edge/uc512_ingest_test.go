@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"slices"
 	"strconv"
@@ -184,15 +185,25 @@ func TestUC512IngestTime(t *testing.T) {
 }
 
 // Each mapped target is an edge-channels.json key whose edgeField is the
-// device_data column of the same name, in both profiles.
+// device_data column of the same name.
 func TestUC512ColumnsInManifest(t *testing.T) {
 	r := newUC512Rig(t)
 	var columns []string
 	for _, row := range daRows(t, r.b, "SELECT name FROM pragma_table_info('device_data')").List {
 		columns = append(columns, row.Get("name").MustString())
 	}
-	for _, profile := range []string{"bcm2712", "bcm2709"} {
-		data, err := os.ReadFile("../../../../conf/full_raspberrypi_bcm27xx_" + profile + "/files/usr/share/node-red/edge-channels.json")
+	manifestPath := func(profile string) string {
+		return "../../../../conf/full_raspberrypi_bcm27xx_" + profile + "/files/usr/share/node-red/edge-channels.json"
+	}
+	// bcm2712 has no Node-RED payload on foundation/1.0; bcm2709 always has.
+	profiles := []string{"bcm2709"}
+	if _, err := os.Stat(manifestPath("bcm2712")); err == nil {
+		profiles = append(profiles, "bcm2712")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	for _, profile := range profiles {
+		data, err := os.ReadFile(manifestPath(profile))
 		if err != nil {
 			t.Fatal(err)
 		}

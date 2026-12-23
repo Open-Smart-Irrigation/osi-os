@@ -458,7 +458,7 @@ type freshFixture struct {
 
 func loadFreshAssets(t *testing.T) freshCodecAssets {
 	t.Helper()
-	dir := "../../../../conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/codecs/"
+	dir := "../../../../conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red/codecs/"
 	read := func(name string) []byte {
 		b, err := os.ReadFile(dir + name)
 		if err != nil {

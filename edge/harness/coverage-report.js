@@ -17,7 +17,7 @@
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 const { execFileSync } = require('node:child_process');
 const ROOT = path.resolve(__dirname, '../..');
-const NODE_RED = path.join(ROOT, 'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red');
+const NODE_RED = path.join(ROOT, 'conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red');
 const GO_PORT_MODULES = ['osi-valve-control', 'osi-command-ingress', 'osi-scope-helper', 'osi-local-password-reset',
   'osi-system-settings', 'osi-entity-name', 'osi-chirpstack-helper', 'osi-daily-scheduler', 'osi-irrigation-policy',
   'osi-device-writer', 'osi-uplink-dedup-guard'];

@@ -1258,7 +1258,8 @@ func (b *backend) sendDueOwner(ctx context.Context, c dueCandidate, owner dueOwn
 	p := jsvalue.Property
 	transport := owner.transport
 	attemptAt := valveISO(now)
-	tx, err := b.db.BeginTx(ctx, nil)
+	// The last commit before the open is on disk before the RPC starts.
+	tx, err := b.db.beginDurableTx(ctx)
 	if err != nil {
 		return err
 	}

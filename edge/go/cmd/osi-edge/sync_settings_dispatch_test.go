@@ -15,11 +15,14 @@ import (
 	"math/big"
 	"net"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/eclipse/paho.mqtt.golang/packets"
+
+	"osi-edge/internal/jsvalue"
 )
 
 type settingsRig struct {
@@ -113,6 +116,20 @@ func (r *settingsRig) downlink(wait time.Duration) (string, string) {
 	return publish.TopicName, string(publish.Payload)
 }
 
+// deviceFor gives the rig's one device the type a settings kind applies to;
+// the vectors were recorded without a type check, which 0.9 does not have.
+func (r *settingsRig) deviceFor(kind string) {
+	r.t.Helper()
+	device := "STREGA_VALVE"
+	switch {
+	case strings.Contains(kind, "LSN50"):
+		device = "DRAGINO_LSN50"
+	case strings.Contains(kind, "KIWI"):
+		device = "KIWI_SENSOR"
+	}
+	historyRun(r.t, r.b, "UPDATE devices SET type_id='"+device+"' WHERE deveui='"+dispatchDevice+"'")
+}
+
 func (r *settingsRig) stored(id int) string {
 	return jwrDB(r.t, r.b, fmt.Sprintf("SELECT payload_json FROM command_ack_outbox WHERE command_id='%d' AND delivered_at IS NULL", id))
 }
@@ -166,6 +183,7 @@ func TestSyncSettingsSensors(t *testing.T) {
 		{"port-kiwi:80099", "SET_KIWI_INTERVAL", `"intervalMinutes":15,"fPort":2.5`, "2.5", "oAAAA4Q=", "APPLIED", ""},
 	} {
 		id := 300 + i
+		r.deviceFor(tc.kind)
 		historyRun(t, r.b, "UPDATE devices SET device_mode=1 WHERE deveui='"+dispatchDevice+"'")
 		raw := settingsItem(id, tc.kind, tc.fields)
 		got := r.deliver(raw)
@@ -210,6 +228,7 @@ func sqlQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") +
 func TestSyncSettingsSensorRetryable(t *testing.T) {
 	r := newSettingsRig(t)
 	t.Setenv("CHIRPSTACK_APP_SENSORS", "")
+	r.deviceFor("SET_LSN50_MODE")
 	raw := settingsItem(320, "SET_LSN50_MODE", `"mode":"MOD3"`)
 	got := r.deliver(raw)
 	if len(got) != 1 || !strings.Contains(got[0], `"result":"FAILED_RETRYABLE"`) || !strings.Contains(got[0], `"reason":"Missing ChirpStack`) {
@@ -265,14 +284,14 @@ func TestSyncSettingsStrega(t *testing.T) {
 		{"strega:80029", stregaFlushingKind, `"returnPosition":"OPEN","percentage":70`, 28, "3146", "APPLIED", "SET_FLUSHING 70% -> OPEN"},
 		{"strega:80030", stregaFlushingKind, `"returnPosition":"SIDEWAYS","percentage":30`, 0, "", "REJECTED_PERMANENT", ""},
 		{"strega:80031", stregaFlushingKind, `"returnPosition":"CLOSE","percentage":30,"fPort":1`, 28, "301e", "APPLIED", "SET_FLUSHING 30% -> CLOSE"},
-		{"port-magnet-off:80058", stregaMagnetKind, `"enabled":false,"fPort":2`, 2, "30", "APPLIED", "SET_MAGNET_MODE"},
+		{"port-magnet-off:80058", stregaMagnetKind, `"enabled":false,"fPort":2`, 0, "", "REJECTED_PERMANENT", ""},
 		{"port-magnet-off:80059", stregaMagnetKind, `"enabled":false,"fPort":0`, 22, "30", "APPLIED", "SET_MAGNET_MODE"},
-		{"port-interval:80060", stregaIntervalKind, `"closedIntervalMinutes":30,"fPort":"22"`, 22, "001e0002", "APPLIED", "SET_INTERVAL"},
+		{"port-interval:80060", stregaIntervalKind, `"closedIntervalMinutes":30,"fPort":"22"`, 0, "", "REJECTED_PERMANENT", ""},
 		{"port-interval:80063", stregaIntervalKind, `"closedIntervalMinutes":30,"fPort":"abc"`, 11, "001e0002", "APPLIED", "SET_INTERVAL"},
-		// A four-byte interval frame never actuates, on any port.
-		{"port-interval:80064", stregaIntervalKind, `"closedIntervalMinutes":30,"fPort":true`, 1, "001e0002", "APPLIED", "SET_INTERVAL"},
-		{"port-interval:80070", stregaIntervalKind, `"closedIntervalMinutes":30,"fPort":"0x1"`, 1, "001e0002", "APPLIED", "SET_INTERVAL"},
-		{"port-interval:80072", stregaIntervalKind, `"closedIntervalMinutes":30,"fPort":2`, 2, "001e0002", "APPLIED", "SET_INTERVAL"},
+		// 0.9 sent these three on the port given (edge/DELTAS.md, port lock).
+		{"port-interval:80064", stregaIntervalKind, `"closedIntervalMinutes":30,"fPort":true`, 0, "", "REJECTED_PERMANENT", ""},
+		{"port-interval:80070", stregaIntervalKind, `"closedIntervalMinutes":30,"fPort":"0x1"`, 0, "", "REJECTED_PERMANENT", ""},
+		{"port-interval:80072", stregaIntervalKind, `"closedIntervalMinutes":30,"fPort":2`, 0, "", "REJECTED_PERMANENT", ""},
 	} {
 		id := 400 + i
 		sent, logged := r.radio.sent(), jwrDB(t, r.b, "SELECT count(*) FROM actuator_log")
@@ -333,62 +352,92 @@ func TestSyncSettingsStregaNoActuators(t *testing.T) {
 	}
 }
 
-// D3b (G1): a MAGNET setting whose port and frame would open or close the
-// valve (port-magnet-on, port-magnet-off:80055-80057 in 0.9, which sent
-// them) is refused before the owner claim: FAILED_RETRYABLE command_mutated
-// with no owner, ledger row, log, status or radio call. The same frame on a
-// non-actuating port is sent.
+// The port lock (edge/DELTAS.md): an interval setting goes to FPort 11 and a
+// magnet setting to 22. On any other port 0.9 sent the frame, and some of
+// those open the valve or change its clock, plan or scheduler. The refusal is
+// permanent and leaves only its answer and ledger row: no owner, log, status
+// or radio call, even with no actuators application.
 func TestSyncSettingsActuatingRefused(t *testing.T) {
 	r := newSettingsRig(t)
 	id := 450
-	for _, enabled := range []string{"true", "false"} {
-		for _, port := range []string{`1`, `true`, `"1"`, `" 1 "`, `"0x1"`} {
-			got := r.deliver(settingsItem(id, stregaMagnetKind, `"enabled":`+enabled+`,"fPort":`+port))
-			if len(got) != 1 || !strings.Contains(got[0], `"result":"FAILED_RETRYABLE"`) ||
-				!strings.Contains(got[0], `"reason":"authorized STREGA command no longer matches the encoded frame"`) {
-				t.Fatal(enabled, port, got)
-			}
-			r.check(fmt.Sprintf("SELECT count(*) FROM applied_commands WHERE command_id='%d'", id), "0")
-			id++
+	refused := func(kind, fields, port string) {
+		t.Helper()
+		id++
+		raw := settingsItem(id, kind, fields+`,"fPort":`+port)
+		got := r.deliver(raw)
+		ack := r.stored(id)
+		if len(got) != 1 || got[0] != settingsAckTopic+ack {
+			t.Fatal(kind, port, got)
+		}
+		answer, err := jsvalue.Parse([]byte(ack))
+		if err != nil || answer.Get("result").MustString() != "REJECTED_PERMANENT" || answer.Get("reason").MustString() != "port_not_allowed" {
+			t.Fatal(kind, port, ack, err)
+		}
+		r.check(fmt.Sprintf("SELECT device_eui||' '||effect_key||' '||result FROM applied_commands WHERE command_id='%d'", id),
+			dispatchDevice+" "+settingsKey(kind, id)+" REJECTED_PERMANENT")
+		// The redelivery is answered from the ledger.
+		if again := r.deliver(raw); len(again) != 1 || again[0] != got[0] {
+			t.Fatal(kind, port, again)
 		}
 	}
+	const interval = `"closedIntervalMinutes":10,"openIntervalMinutes":2`
+	ports := []string{`1`, `2`, `3`, `12`, `14`, `21`, `25`, `27`, `28`, `true`, `"1"`, `" 1 "`, `"0x1"`, `"27"`, `"28"`, `-1`, `2.5`, `256`}
+	for _, port := range append(ports, `22`, `"22"`) {
+		refused(stregaIntervalKind, interval, port)
+	}
+	for _, port := range append(ports, `11`, `"11"`) {
+		refused(stregaMagnetKind, `"enabled":true`, port)
+		refused(stregaMagnetKind, `"enabled":false`, port)
+	}
+	t.Setenv("CHIRPSTACK_APP_ACTUATORS", "")
+	refused(stregaMagnetKind, `"enabled":true`, `1`)
+	t.Setenv("CHIRPSTACK_APP_ACTUATORS", "synthetic-actuators")
 	r.check("SELECT count(*) FROM valve_settings", "0")
 	r.check("SELECT count(*) FROM actuator_log", "0")
 	if r.radio.sent() != 0 {
-		t.Fatal("an actuating settings frame reached the radio")
+		t.Fatalf("a settings frame on a refused port reached the radio: %x", r.radio.frames)
 	}
 	r.noValveWrites()
-	if got := r.deliver(settingsItem(id, stregaMagnetKind, `"enabled":true,"fPort":3`)); len(got) != 3 || r.radio.sent() != 1 {
-		t.Fatal("control on port 3", got)
+	for i, tc := range []struct{ kind, fields, frame string }{
+		{stregaIntervalKind, interval + `,"fPort":11`, "0b000a0002"},
+		{stregaMagnetKind, `"enabled":true,"fPort":22`, "1631"},
+		{stregaMagnetKind, `"enabled":false,"fPort":"22"`, "1630"},
+	} {
+		id++
+		if got := r.deliver(settingsItem(id, tc.kind, tc.fields)); len(got) != 3 || r.radio.sent() != i+1 || fmt.Sprintf("%x", r.radio.frames[i]) != tc.frame {
+			t.Fatalf("%s %s: published %v, frames %x", tc.kind, tc.fields, got, r.radio.frames)
+		}
 	}
 }
 
-// O6 and N1: the helper's port check runs after the owner claim
-// (port-interval:80065-80067), so the owner keeps the JS port and phase
-// enqueue_failed_before_acceptance and the answer is FAILED_RETRYABLE with
-// no ledger row. While it waits for the flush a redelivery stops (G5);
-// afterwards the redelivery finds the owner's phase and answers the generic
-// transport refusal (owner-enqueue_failed_before_acceptance:80121) without
-// a send.
+// O6 and N1: the helper's own port check (port-interval:80065-80067) runs
+// after the owner claim, so the owner keeps the JS port and phase
+// enqueue_failed_before_acceptance and nothing is sent. The port lock refuses
+// such a cloud command earlier, so the check is called directly here. A cloud
+// delivery that finds that owner answers the generic transport refusal
+// (owner-enqueue_failed_before_acceptance:80121) with no ledger row or send,
+// and while the answer waits for the flush a redelivery stops (G5).
 func TestSyncSettingsPortRange(t *testing.T) {
 	r := newSettingsRig(t)
-	for i, port := range []string{"-1", "2.5", "256"} {
-		id := 470 + i
-		raw := settingsItem(id, stregaIntervalKind, `"closedIntervalMinutes":30,"fPort":`+port)
-		got := r.deliver(raw)
-		if len(got) != 1 || !strings.Contains(got[0], `"result":"FAILED_RETRYABLE"`) || !strings.Contains(got[0], `"reason":"fPort must be an integer between 1 and 255"`) {
-			t.Fatal(port, got)
+	for i, port := range []float64{-1, 2.5, 256} {
+		id := 600 + i
+		phase, queue, replayed, err := r.b.sendStregaSetting(t.Context(), dispatchDevice, strconv.Itoa(id), port, []byte{0, 30, 0, 2}, nil)
+		if err == nil || err.Error() != "fPort must be an integer between 1 and 255" || phase != "enqueue_failed_before_acceptance" || queue != "" || replayed {
+			t.Fatal(port, phase, queue, replayed, err)
 		}
 		r.check(fmt.Sprintf(`SELECT json_extract(o.value,'$.phase')||' '||json_extract(o.value,'$.failure_code')||' '||json_extract(o.value,'$.fPort') FROM valve_settings, json_each(json_extract(conditional_control_json,'$.opaque')) o
- WHERE json_extract(o.value,'$.owner_id')='%d'`, id), "enqueue_failed_before_acceptance enqueue_failed_before_acceptance "+port)
-		r.check(fmt.Sprintf("SELECT count(*) FROM applied_commands WHERE command_id='%d'", id), "0")
-		if again := r.deliver(raw); len(again) != 0 {
-			t.Fatal("redelivery passed an undelivered retryable answer", again)
-		}
-		historyRun(t, r.b, fmt.Sprintf("UPDATE command_ack_outbox SET delivered_at='2026-01-01T12:01:00.000Z' WHERE command_id='%d'", id))
-		again := r.deliver(raw)
-		if len(again) != 1 || !strings.Contains(again[0], `"reason":"STREGA transport did not accept the command"`) {
-			t.Fatal(port, again)
+ WHERE json_extract(o.value,'$.owner_id')='%d'`, id), "enqueue_failed_before_acceptance enqueue_failed_before_acceptance "+strconv.FormatFloat(port, 'f', -1, 64))
+		raw := settingsItem(id, stregaIntervalKind, `"closedIntervalMinutes":30`)
+		for range 2 {
+			got := r.deliver(raw)
+			if len(got) != 1 || !strings.Contains(got[0], `"result":"FAILED_RETRYABLE"`) || !strings.Contains(got[0], `"reason":"STREGA transport did not accept the command"`) {
+				t.Fatal(port, got)
+			}
+			r.check(fmt.Sprintf("SELECT count(*) FROM applied_commands WHERE command_id='%d'", id), "0")
+			if again := r.deliver(raw); len(again) != 0 {
+				t.Fatal("redelivery passed an undelivered retryable answer", again)
+			}
+			historyRun(t, r.b, fmt.Sprintf("UPDATE command_ack_outbox SET delivered_at='2026-01-01T12:01:00.000Z' WHERE command_id='%d'", id))
 		}
 	}
 	if r.radio.sent() != 0 {
@@ -498,7 +547,8 @@ func TestSyncSettingsModel(t *testing.T) {
 	if got := r.deliver(settingsItem(570, stregaModelKind, `"stregaModel":"STANDARD"`)); len(got) != 1 || !strings.HasPrefix(got[0], "devices/"+strings.ToLower(jwrTestGateway)+"/command_ack ") {
 		t.Fatal(got)
 	}
-	if got := r.deliver(settingsItem(571, "SET_KIWI_INTERVAL", `"intervalMinutes":15`)); len(got) != 1 || !strings.HasPrefix(got[0], settingsAckTopic) {
+	r.deviceFor("SET_KIWI_INTERVAL")
+	if got := r.deliver(settingsItem(571, "SET_KIWI_INTERVAL", `"intervalMinutes":15`)); len(got) != 1 || !strings.HasPrefix(got[0], settingsAckTopic) || !strings.Contains(got[0], `"result":"APPLIED"`) {
 		t.Fatal(got)
 	}
 	if r.radio.sent() != 0 {
@@ -613,6 +663,7 @@ func TestSyncSettingsCrossID(t *testing.T) {
 	r := newSettingsRig(t)
 	for i, kind := range settingsKinds {
 		first, second := 600+2*i, 601+2*i
+		r.deviceFor(kind)
 		raw := settingsItem(first, kind, settingsFields[kind])
 		if got := r.deliver(raw); len(got) == 0 {
 			t.Fatal(kind, "first id unanswered")

@@ -76,7 +76,7 @@ func TestWeatherProviderTickRegistration(t *testing.T) {
 	if entry.Get("node-red").ToString() != "weather-provider-tick" || entry.Get("cadence").ToString() != "1800 s" {
 		t.Fatalf("timers.json weather-provider-tick: %s", weatherStringify(t, entry))
 	}
-	data, err := os.ReadFile("../../../../conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json")
+	data, err := os.ReadFile("../../../../conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/flows.json")
 	if err != nil {
 		t.Fatal(err)
 	}

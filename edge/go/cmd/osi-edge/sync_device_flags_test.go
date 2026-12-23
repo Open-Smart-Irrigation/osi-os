@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -146,19 +147,24 @@ func TestSyncDeviceFlagsUnlinked(t *testing.T) {
 	h.check("SELECT count(*) FROM sync_outbox", "0")
 }
 
-func TestSyncDeviceFlagsLegacy(t *testing.T) {
+// 0.9 updates a soft-deleted row and answers SUCCESS, also when no row
+// matches. Go refuses both and writes nothing (edge/DELTAS.md).
+func TestSyncDeviceFlagsUnknownDevice(t *testing.T) {
 	h := flagsFixture(t)
 	h.b.historyExec(t, "UPDATE devices SET deleted_at='past',sync_version=88 WHERE name='sensor'")
-	v := flagsPoll(t, h, flagItem)
-	flagsApply(t, h, v)
-	h.check(flagRow, "[1,1,1,1,1,12]")
-	h.check("SELECT deleted_at FROM devices WHERE name='sensor'", "past")
-	v = flagsPoll(t, h, `{"commandId":0,"commandType":"UPSERT_DEVICE_FLAGS","payload":{"deviceEui":"x' OR 1=1 --"}}`)
-	before := historyPreferenceChangeCount(t, h.b)
-	ack := flagsApply(t, h, v)
-	if historyPreferenceChangeCount(t, h.b) != before || ack.Get("payload").MustString() != `{"commandId":null,"eventUuid":null,"aggregateType":null,"aggregateKey":null,"result":"SUCCESS","state":"APPLIED","commandType":"UPSERT_DEVICE_FLAGS","appliedSyncVersion":null,"error":null}` {
-		t.Fatal("zero-match ACK")
+	a := deviceFlagsAdapter{now: h.commandClock, record: func(jsvalue.Value) { t.Fatal("answered as applied") }}
+	for _, raw := range []string{flagItem, `{"commandId":0,"commandType":"UPSERT_DEVICE_FLAGS","payload":{"deviceEui":"x' OR 1=1 --"}}`} {
+		v := flagsPoll(t, h, raw)
+		before := historyPreferenceChangeCount(t, h.b)
+		if err := h.b.applyDeviceFlags(t.Context(), v, a); !errors.Is(err, errCommandDeviceUnknown) {
+			t.Fatal(err)
+		}
+		if historyPreferenceChangeCount(t, h.b) != before {
+			t.Fatal("refused flags wrote a row")
+		}
 	}
+	h.check(flagRow, "[0,0,0,0,0,88]")
+	h.check("SELECT deleted_at FROM devices WHERE name='sensor'", "past")
 }
 
 func TestSyncDeviceFlagsRollback(t *testing.T) {

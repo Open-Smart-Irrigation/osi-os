@@ -126,15 +126,15 @@ func (c boundDelivery) decide(ctx context.Context, tx *farmConn) (jsvalue.Value,
 		return c.queue(ctx, tx, ack)
 	}
 	// An unscoped valve can reach the transport without a ledger marker.
-	// A reservation rules out a fresh miss or plain expiry, even without a key.
+	// A reservation rules out a fresh miss or plain expiry, even without a key:
+	// it is answered as unresolved, or the delivery stops.
 	if c.valve {
-		var reserved bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
- SELECT 1 FROM valve_actuation_expectations WHERE command_id=? AND device_eui=? COLLATE NOCASE)`, c.id, c.device).Scan(&reserved); err != nil {
+		o, reserved, err := c.interrupted(ctx, tx)
+		if err != nil {
 			return none, err
 		}
 		if reserved {
-			return none, boundStop("valve expectation without ledger owner")
+			return c.recoverInterrupted(ctx, tx, o)
 		}
 	}
 	if !expiry.Get("terminal").Bool {
@@ -257,6 +257,92 @@ func (c boundDelivery) effects(ctx context.Context, tx *farmConn) (jsvalue.Value
 		}
 	}
 	return first, rows.Err()
+}
+
+const boundOwnerless = boundStop("valve expectation without ledger owner")
+
+// interrupted finds the reservation of a valve command that has no
+// applied_commands row: an open without an actor, or any CLOSE, whose process
+// ended between the reservation and the answer. It returns the ledger owner
+// that reservation stands for. A row of another device is no reservation of
+// this command: command IDs can repeat after the gateway is linked to another
+// cloud, and an old row must not block a fresh CLOSE. Only a single row that
+// matches the delivery in effect key and chronology, and whose transport is one
+// this gateway writes, may be answered; anything else stops.
+func (c boundDelivery) interrupted(ctx context.Context, tx *farmConn) (o boundOwner, reserved bool, err error) {
+	rows, err := tx.QueryContext(ctx, `SELECT effect_key IS NULL OR effect_key='' OR typeof(effect_key)='text' AND effect_key=?,
+ created_at,transport_json
+ FROM valve_actuation_expectations WHERE command_id=? AND device_eui=? COLLATE NOCASE LIMIT 2`, c.key, c.id, c.device)
+	if err != nil {
+		return o, false, err
+	}
+	defer rows.Close()
+	var at, raw sql.NullString
+	var keyed bool
+	count := 0
+	for rows.Next() {
+		count++
+		if err := rows.Scan(&keyed, &at, &raw); err != nil {
+			return o, false, err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return o, false, err
+	}
+	if count == 0 {
+		return o, false, nil
+	}
+	if count != 1 || !keyed || !c.chronology(at.String) || !c.interruptedTransport(raw.String) {
+		return o, false, boundOwnerless
+	}
+	return boundOwner{id: c.id, kind: c.kind, device: c.device, result: "IN_PROGRESS", at: at.String,
+		key: sql.NullString{String: c.key, Valid: true}}, true, nil
+}
+
+// interruptedTransport reports a transport record the valve writers leave
+// behind. Without a phase the attempt was never claimed; then the reservation's
+// own effect snapshot must name the device.
+func (c boundDelivery) interruptedTransport(raw string) bool {
+	v, err := jsvalue.Parse([]byte(raw))
+	if err != nil || v.Kind != jsvalue.Object {
+		return false
+	}
+	snapshot, phase := v.Get("effect_snapshot"), v.Get("phase")
+	if nullish(snapshot).Kind != jsvalue.Null && !stationString(snapshot.Get("device_eui"), jsvalue.Upper(c.device)) {
+		return false
+	}
+	if nullish(phase).Kind == jsvalue.Null {
+		return snapshot.Kind == jsvalue.Object
+	}
+	if phase.Kind != jsvalue.String {
+		return false
+	}
+	switch phase.MustString() {
+	case "INTENT", "ATTEMPTED", "UNKNOWN", "ACCEPTED", "enqueue_rejected", "enqueue_failed_before_acceptance":
+		return true
+	}
+	return false
+}
+
+// recoverInterrupted answers the interrupted command as an unresolved ledger
+// owner is answered (uncertain): FAILED_RETRYABLE transport_pending, or
+// REJECTED_PERMANENT when the stored transport proves a refusal before
+// acceptance. It never sends and never claims APPLIED. The owner row is written
+// here, in the redelivery's own transaction, so the send path keeps its writes
+// and every later redelivery replays this answer.
+func (c boundDelivery) recoverInterrupted(ctx context.Context, tx *farmConn, o boundOwner) (jsvalue.Value, error) {
+	log.Printf("ordinary command=%s recovers a valve reservation without a ledger owner", c.id)
+	// 'edge' is what the ACK queue stores for a valve command whose reservation
+	// recorded no actor.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO applied_commands(command_id,device_eui,command_type,effect_key,applied_at,result,originator)
+ VALUES(?,?,?,?,?,?,'edge')`, o.id, o.device, o.kind, o.key, o.at, o.result); err != nil {
+		return jsvalue.Nil(), err
+	}
+	// No local actor was stored, so uncertain has none to compare.
+	if actor := c.raw.Get("actorUserUuid"); actor.Kind == jsvalue.String {
+		o.actor = sql.NullString{String: actor.MustString(), Valid: true}
+	}
+	return c.uncertain(ctx, tx, o)
 }
 
 func (c boundDelivery) uncertain(ctx context.Context, tx *farmConn, o boundOwner) (jsvalue.Value, error) {

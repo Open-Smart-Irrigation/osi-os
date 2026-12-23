@@ -1020,6 +1020,7 @@ export class Simulator {
       if (path === '/api/system/settings') return readSystemSettings(this.state.settings);
       if (path === '/api/system/stats') return publicSystemStats(this.state.system, this.now);
       if (path === '/api/system/features') return this.mode === 'public' ? publicSystemFeatures() : {};
+      if (path === '/api/system/import') return {held: false};
       if (path === '/api/improvement-requests') return listSupportRequests(this.state.system);
       if (path === '/api/improvement-requests/diagnostics-preview') return diagnosticsPreview(url.searchParams.get('route'), this.now,
         this.state.settings.gatewayTimezone, this.zones.length, this.devices.length);

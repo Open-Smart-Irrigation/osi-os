@@ -22,7 +22,9 @@ const sdi12IdentifyKind = "SET_SDI12_IDENTIFY"
 //     only warns.
 //
 // The answer never waits for or depends on the trigger. Like every effect of
-// a polled command, both run only while the poll peer is current.
+// a polled command, both run only while the poll peer is current. A device
+// that is not an SDI-12 device of this gateway gets neither
+// (sync_command_device.go).
 func (b *backend) applySdi12Identify(ctx context.Context, cmd jsvalue.Value, a deviceFlagsAdapter) (err error) {
 	if a.now == nil || a.record == nil {
 		return errors.New("missing SDI-12 identify adapter")
@@ -41,6 +43,9 @@ func (b *backend) applySdi12Identify(ctx context.Context, cmd jsvalue.Value, a d
 	// DB: update schedule runs SELECT 1; only the peer check is left of it.
 	b.writes.RLock()
 	err = checkCommandPeer(ctx, b.db)
+	if err == nil && hex16.MatchString(device) {
+		err = requireCommandDevice(ctx, b.db, sdi12IdentifyKind, device)
+	}
 	b.writes.RUnlock()
 	if err != nil {
 		return err
@@ -55,9 +60,10 @@ func (b *backend) applySdi12Identify(ctx context.Context, cmd jsvalue.Value, a d
 	a.record(jsvalue.Obj(p("topic", str("devices/"+gateway+"/command_ack")), p("payload", str(rainJSON(ack))), p("qos", jsvalue.Num(1))))
 
 	// Output 7. The trigger reads the device's own ChirpStack application;
-	// the cloud message carries none.
-	b.writes.RLock()
-	defer b.writes.RUnlock()
+	// the cloud message carries none. It looks the device up again; the
+	// exclusive gate keeps a removal out from there to the downlink.
+	b.writes.Lock()
+	defer b.writes.Unlock()
 	if err := b.commandEffectAllowed(ctx, b.db); err != nil {
 		return err
 	}

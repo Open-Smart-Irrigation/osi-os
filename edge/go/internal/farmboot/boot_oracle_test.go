@@ -81,7 +81,7 @@ func oracleBinding(t *testing.T, node string) (root, addon string) {
 	readPinned(t, filepath.Join(root, oracleSmoke, "package-lock.json"), oracleLockSHA)
 	dmlSource(t) // the generated boot JSON and its body are the pinned ones
 
-	raw, err := os.ReadFile(filepath.Join(root, "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json"))
+	raw, err := os.ReadFile(filepath.Join(root, "conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/flows.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

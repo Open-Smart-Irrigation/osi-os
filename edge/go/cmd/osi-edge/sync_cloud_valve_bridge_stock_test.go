@@ -205,7 +205,6 @@ func TestSyncPendingStockBridgeValidation(t *testing.T) {
 		{"UPSERT_VALVE_SETTINGS", `"device_eui":"A840410000000001","strega_generation":"GEN3"`, "invalid_generation"},
 		{"UPSERT_VALVE_SETTINGS", `"device_eui":"A840410000000001","flow_rate_lpm":0`, "invalid_flow_rate"},
 		{"UPSERT_VALVE_SETTINGS", `"device_eui":"A840410000000001","default_open_minutes":256`, "invalid_default_open_minutes"},
-		{"RESEND_VALVE_PLAN", `"device_eui":"A840410000000099"`, "not_found"},
 	} {
 		id := strconv.Itoa(400 + i)
 		item := `{"commandId":` + id + `,"commandType":"` + tc.kind + `","eventUuid":"e` + id + `","payload":{` + tc.payload + `}}`

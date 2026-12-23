@@ -12,7 +12,7 @@ const { runScenario } = require('../lib/run');
 const { compare } = require('../lib/compare');
 
 const ROOT = path.resolve(__dirname, '../../..');
-const NODE_RED = path.join(ROOT, 'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red');
+const NODE_RED = path.join(ROOT, 'conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red');
 const weather = require(path.join(NODE_RED, 'osi-weather-provider'));
 const station = require(path.join(NODE_RED, 'osi-station-hours'));
 const daily = require(path.join(NODE_RED, 'osi-agronomy-daily'));

@@ -145,5 +145,76 @@
       "viewer": "Betrachter",
       "admin": "Administrator"
     }
+  },
+  "importHold": {
+    "banner": "Dieses Gateway hat eine neue Speicherkarte und wartet auf eine Bestätigung. Bis dahin startet es keine Bewässerung und empfängt keine Sensordaten.",
+    "bannerLink": "Prüfen und bestätigen",
+    "title": "Neue Speicherkarte bestätigen",
+    "loading": "Liste wird geladen…",
+    "loadError": "Das Gateway hat die Liste nicht gesendet. Prüfen Sie die Verbindung und laden Sie die Liste erneut.",
+    "reload": "Liste neu laden",
+    "notHeld": "Dieses Gateway wartet nicht auf eine Bestätigung.",
+    "notice": {
+      "stored": "Diese Liste zeigt, was auf dieser Speicherkarte gespeichert ist. Sie zeigt nicht, was in der Cloud noch wartet. Bewässerungsbefehle und Planänderungen, die vor Ihrer Bestätigung in der Cloud gemacht wurden, werden abgelehnt. Geben Sie sie danach erneut ein, wenn Sie sie noch brauchen. Andere wartende Änderungen werden nach Ihrer Bestätigung angewendet. Dazu gehören Namen, Kalibrierung, das Entfernen von Geräten und ein wartender Neustart. Sie können auch Zoneneinstellungen ändern und welches Ventil und welche Sensoren zu einer Zone gehören, und damit, wann und wie lange ein sensorgesteuerter Plan bewässert.",
+      "restart": "Nach Ihrer Bestätigung startet das Gateway neu. Warten Sie, bis es wieder da ist, bevor Sie in der Cloud etwas ändern.",
+      "beforeSchedules": "Bevor Sie einen Plan einschalten, warten Sie, bis das Gateway die wartenden Änderungen aus der Cloud abgerufen hat. Öffnen Sie nach dem Neustart im Menü OSI Server und drücken Sie «{{button}}». Der Abruf ist fertig, wenn dort zweimal im Abstand von zehn Minuten «{{done}}» und «{{counts}}» steht. Eine Änderung, die gerade noch angewendet wird, ist nicht mitgezählt. Deshalb reicht eine Prüfung nicht. Bei jedem anderen Ergebnis warten Sie einige Minuten und versuchen Sie es erneut. Prüfen Sie danach bei jeder Zone das Ventil, die Sensoren und die Einstellungen.",
+      "noData": "Solange dieses Gateway auf Ihre Bestätigung wartet, werden keine Sensordaten empfangen."
+    },
+    "schedulesTitle": "Gespeicherte Pläne",
+    "schedulesEmpty": "Auf dieser Speicherkarte sind keine Pläne gespeichert.",
+    "openingsTitle": "Ausstehende, laufende oder unklare Öffnungen",
+    "openingsEmpty": "Keine Öffnung ist ausstehend, laufend oder unklar.",
+    "downlinksTitle": "Wartende Nachrichten an Ventile",
+    "downlinksEmpty": "Es warten keine Nachrichten an Ventile.",
+    "pushesTitle": "Wartende Planübertragungen",
+    "pushesEmpty": "Es warten keine Planübertragungen.",
+    "exceptionsTitle": "Erfasste Ventil-Ausnahmen",
+    "exceptionsEmpty": "Es sind keine Ventil-Ausnahmen erfasst.",
+    "listUnavailable": "Das Gateway hat diese Liste nicht gemeldet.",
+    "unnamed": "Kein Name gemeldet",
+    "scheduleKind": {
+      "weekly": "Wöchentlich",
+      "once": "Einmalig",
+      "trigger": "Sensorgesteuert",
+      "conditional": "Bedingt",
+      "unknown": "Unbekannter Typ"
+    },
+    "enabled": "Aktiviert",
+    "disabled": "Deaktiviert",
+    "enabledUnknown": "Unbekannt, ob aktiviert",
+    "openingState": {
+      "pending": "Ausstehend",
+      "running": "Läuft",
+      "uncertain": "Unklar"
+    },
+    "minutes": "{{minutes}} Min.",
+    "queuedAt": "wartet seit {{time}}",
+    "waterShut": "Wasserzufuhr von Hand abgestellt",
+    "recordedBy": "erfasst von {{name}}",
+    "approvedBy": "genehmigt von {{name}}",
+    "notApproved": "nicht genehmigt",
+    "recordedAt": "erfasst am {{time}}",
+    "confirmTitle": "Bestätigen",
+    "unsafeTitle": "Das Gateway wird die Bestätigung aus diesen Gründen ablehnen:",
+    "neverLinked": "Dieses Gateway war nie mit der Cloud verknüpft. Sie können deshalb ohne Internet bestätigen.",
+    "adminOnly": "Nur eine Person mit Administratorrechten für dieses Gateway kann bestätigen. Sie können diese Seite lesen, aber nicht bestätigen.",
+    "oldCardRetired": "Die alte 0.9-Speicherkarte ist aus dem Gateway entfernt und wird nicht mehr verwendet.",
+    "digestMissing": "Das Gateway hat keine vollständige Liste gesendet. Eine Bestätigung ist so nicht möglich. Laden Sie die Liste neu.",
+    "confirmButton": "Bestätigen und Gateway neu starten",
+    "confirming": "Wird bestätigt…",
+    "confirmed": "Bestätigt – das Gateway startet neu. Warten Sie, bis es wieder da ist, bevor Sie in der Cloud etwas ändern.",
+    "noAnswer": "Das Gateway hat nicht geantwortet. Vielleicht ist es schon bestätigt und startet neu. Warten Sie einige Minuten und laden Sie dann diese Seite neu, um zu sehen, ob es noch wartet.",
+    "refusal": {
+      "list_changed": "Die Liste auf dem Gateway hat sich geändert. Prüfen Sie oben die aktualisierte Liste, setzen Sie das Häkchen erneut und bestätigen Sie noch einmal.",
+      "old_card_not_retired": "Setzen Sie zuerst das Häkchen: Die alte Speicherkarte muss aus dem Gateway entfernt sein und darf nicht mehr verwendet werden.",
+      "water_pending": "Auf dieser Speicherkarte ist noch unerledigte Bewässerung gespeichert: ein aktivierter Plan, eine ausstehende oder laufende Öffnung oder eine wartende Nachricht an ein Ventil. Das Gateway bleibt angehalten, und erneutes Bestätigen hilft nicht. Schliessen Sie diese Arbeit auf der alten Speicherkarte ab oder brechen Sie sie dort ab, und erstellen Sie eine neue Kopie.",
+      "valve_uncertain": "Das Gateway kann nicht feststellen, ob in allen Ventilen das alte Bewässerungsprogramm gelöscht ist. Mindestens ein Ventil ist weder gelöscht noch durch eine genehmigte Ausnahme abgedeckt. Das Gateway bleibt angehalten. Löschen Sie das Programm des Ventils mit der alten Speicherkarte, oder lassen Sie das Abstellen des Wassers erfassen und genehmigen. Erstellen Sie danach eine neue Kopie.",
+      "exception_unapproved": "Eine erfasste Ventil-Ausnahme ist nicht genehmigt. Das Gateway bleibt angehalten. Lassen Sie das Abstellen des Wassers genehmigen und erstellen Sie danach eine neue Kopie.",
+      "clock_untrusted": "Die Uhr des Gateways ist noch nicht mit einem Zeitserver (NTP) synchronisiert. Prüfen Sie die Internetverbindung des Gateways, warten Sie kurz und bestätigen Sie erneut. Bleibt diese Meldung, starten Sie das Gateway direkt am Gerät neu; die Neustart-Schaltfläche im Dashboard funktioniert nicht, solange es angehalten ist. Es ist danach weiterhin angehalten und synchronisiert seine Uhr neu. Bestätigen Sie dann erneut.",
+      "import_held": "Das Gateway ist noch angehalten und hat diese Anfrage abgelehnt. Laden Sie die Liste neu und bestätigen Sie erneut.",
+      "not_held": "Das Gateway ist nicht mehr angehalten. Vielleicht ist es schon bestätigt und startet neu. Warten Sie einige Minuten und laden Sie dann diese Seite neu.",
+      "internal_error": "Das Gateway konnte die Bestätigung wegen eines internen Fehlers nicht abschliessen. Laden Sie die Liste neu. Ist das Gateway noch angehalten, bestätigen Sie erneut.",
+      "unknown": "Das Gateway hat die Bestätigung abgelehnt ({{code}}) und bleibt angehalten."
+    }
   }
 }

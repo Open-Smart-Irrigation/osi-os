@@ -29,6 +29,11 @@ function readBoardProfiles(board, staging) {
   return Buffer.from(JSON.stringify(profiles));
 }
 
+// foundation/1.0 has no Node-RED payload under bcm2712.
+function hasBoardModules(board) {
+  return git('ls-tree', '--name-only', oracle, `conf/full_raspberrypi_bcm27xx_${board}/files/usr/share/node-red/osi-sdi12-normalize/index.js`).length > 0;
+}
+
 function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
 }
@@ -41,9 +46,11 @@ function verifyAsset(actual, expected, pinnedHash) {
 assert.equal(git('cat-file', '-t', oracle).toString().trim(), 'commit');
 const staging = mkdtempSync(join(tmpdir(), 'osi-sdi12-public-catalog-'));
 try {
-  const canonical = readBoardProfiles('bcm2712', staging);
-  const mirrored = readBoardProfiles('bcm2709', staging);
-  assert(canonical.equals(mirrored), 'bcm2712 and bcm2709 listProfiles() bytes differ');
+  const canonical = readBoardProfiles('bcm2709', staging);
+  const both = hasBoardModules('bcm2712');
+  if (both) {
+    assert(readBoardProfiles('bcm2712', staging).equals(canonical), 'bcm2712 and bcm2709 listProfiles() bytes differ');
+  }
 
   if (mode === '--generate') {
     process.stdout.write(canonical);
@@ -60,7 +67,7 @@ try {
     const mutated = Buffer.from(JSON.stringify(changed));
     assert.throws(() => verifyAsset(mutated, canonical, pin[1]), /bytes differ from listProfiles/);
     assert.throws(() => verifyAsset(mutated, mutated, pin[1]), /SHA-256 differs from the Go pin/);
-    process.stdout.write(`SDI-12 public catalog matches both boards at ${oracle}. Mutation rejected by parity and digest checks.\n`);
+    process.stdout.write(`SDI-12 public catalog matches ${both ? 'both boards' : 'bcm2709'} at ${oracle}. Mutation rejected by parity and digest checks.\n`);
   }
 } finally {
   rmSync(staging, { recursive: true, force: true });

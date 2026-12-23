@@ -6,7 +6,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '../..');
-const helper = path.join(root, 'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-history-helper');
+// The 1.0 bcm2712 overlay carries no Node payload; bcm2709 keeps the 0.9 helper.
+const helper = path.join(root, 'conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red/osi-history-helper');
 const manifestPath = process.argv[2] || path.join(root, 'edge/go/cmd/osi-edge/analysis_channels_data.json');
 
 // Evaluate only the static declarations. The shipped modules and their

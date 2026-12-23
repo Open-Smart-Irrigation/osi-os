@@ -16,8 +16,8 @@
 //   {"undef":true}           JavaScript undefined (object members only)
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto'), Module = require('node:module');
 const ROOT = path.resolve(__dirname, '../..');
-const NR = path.join(ROOT, 'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red');
-const FLOWS = path.join(ROOT, 'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json');
+const NR = path.join(ROOT, 'conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red');
+const FLOWS = path.join(ROOT, 'conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/flows.json');
 const fixtureRequire = Module.createRequire(path.join(ROOT, 'scripts/fixtures/release-smoke/package.json'));
 const bcrypt = fixtureRequire('bcryptjs');
 const wm = require(path.join(NR, 'osi-watermark-binding/canonicalization.js'));

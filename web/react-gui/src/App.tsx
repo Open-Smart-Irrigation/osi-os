@@ -11,6 +11,8 @@ import { HistoryCardDetailPage } from './pages/HistoryCardDetailPage';
 import { AccountLink } from './pages/AccountLink';
 import { SettingsPage } from './pages/SettingsPage';
 import { SignedInRestartBanner } from './components/SignedInRestartBanner';
+import { ImportHoldBanner, IMPORT_HOLD_PATH } from './components/ImportHoldBanner';
+import { ImportHoldPage } from './pages/ImportHoldPage';
 import { AdminOnly } from './components/AdminOnly';
 import { UsersPage } from './pages/admin/UsersPage';
 import { GrantsPage } from './pages/admin/GrantsPage';
@@ -42,6 +44,7 @@ function App() {
     <AppProviders>
         <ScopeStatusBanner />
         <SignedInRestartBanner />
+        <ImportHoldBanner />
           <Routes>
           {/* Public Routes */}
           <Route path="/login" element={<Login />} />
@@ -80,6 +83,16 @@ function App() {
             element={
               <PrivateRoute>
                 <SettingsPage />
+              </PrivateRoute>
+            }
+          />
+
+          {/* Open to every signed-in user: the page itself is read-only for non-admins. */}
+          <Route
+            path={IMPORT_HOLD_PATH}
+            element={
+              <PrivateRoute>
+                <ImportHoldPage />
               </PrivateRoute>
             }
           />

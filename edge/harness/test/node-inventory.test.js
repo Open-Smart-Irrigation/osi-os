@@ -617,7 +617,7 @@ test('committed list: well formed, pinned to edge/reference.pin, every gap locat
   assert.strictEqual(Object.keys(LIST.traces).filter((k) => !k.startsWith('_')).length, c.injectOnce + c.injectManual + c.mqttInLive);
 });
 
-// The pinned flows (this tree's bcm2712 copy, checked by hash) against this
+// The pinned flows (this tree's bcm2709 copy, checked by hash) against this
 // tree's edge/go. Plain files only: it runs, and must pass, in a sealed
 // archive without git metadata.
 test('committed list: the pinned flows against this tree\'s Go pass in default and release mode', () => {

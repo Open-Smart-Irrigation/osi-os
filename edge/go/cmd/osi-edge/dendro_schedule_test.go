@@ -1,18 +1,27 @@
 package main
 
 // The "08:00 Daily" timer through startTimers on a virtual calendar clock and a
-// disposable copy of the seed: no test here opens a connection.
+// disposable copy of the seed: no test here opens a connection, except the
+// restart test, whose provider is a loopback server.
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"osi-edge/internal/jstimezone"
+	"osi-edge/internal/jsvalue"
 )
 
 // dendroRuns reports every admitted run of the registered timer.
@@ -309,4 +318,186 @@ func TestDendroProviderRequestHoldsNoWriteLock(t *testing.T) {
 		t.Fatal("the run left the write gate locked")
 	}
 	b.writes.Unlock()
+}
+
+// dendroRestartChild is one gateway process on the shared database, as in
+// scripts/test-dendro-provider-restart.js. "success" runs the daily job with a
+// provider that answers; "restart" is the next start, five minutes later, with
+// a provider that drops every connection, and lets the registered 30 s startup
+// delay run it.
+func dendroRestartChild(t *testing.T, path, phase string) {
+	fmt.Printf("CHILD PID %d\n", os.Getpid())
+	withProcessZone(t, time.UTC)
+	logs := respawnLog(t)
+	var requests atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		if phase == "restart" {
+			panic(http.ErrAbortHandler) // closes the connection without an answer
+		}
+		hours := strings.TrimSuffix(strings.Repeat(`{"values":{"temperature_2m":35,"relative_humidity_2m":20,"precipitation":0}},`, 24), ",")
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"data":[`+hours+`]}`)
+	}))
+	defer provider.Close()
+	for name, value := range map[string]string{"URL": provider.URL, "BEARER_TOKEN": "synthetic-weather-token",
+		"BASE_URL": "", "USERNAME": "", "PASSWORD": "", "RADIUS_KM": ""} {
+		t.Setenv("OPENAGRI_WEATHER_"+name, value)
+	}
+	db, err := openDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	// Every provider host is dialled at the loopback server; the guard refuses
+	// any other address.
+	guard := installWeatherGuard("go test binary", t.TempDir(), strings.TrimPrefix(provider.URL, "http://"), time.Now)
+	b := &backend{db: db, forecastHTTP: &forecastRoundTripper{transport: newWeatherTransport(nil, guard.dialForecast), guard: guard}}
+
+	if phase == "success" {
+		clock := newVirtualLoopClock(nil)
+		clock.step(time.Duration(dailyInstant("2026-07-11T12:00:00Z").UnixNano()))
+		b.calendarClock = clock
+		if err := b.tick(t.Context(), dendroDailyCron); err != nil {
+			t.Fatal(err)
+		}
+		if requests.Load() == 0 || strings.Contains(logs.String(), "failed zone") {
+			t.Fatalf("%d provider requests\n%s", requests.Load(), logs)
+		}
+		return
+	}
+	i := slices.IndexFunc(nodeRedCrons, func(c nodeRedCron) bool { return c.name == dendroDailyCron })
+	if i < 0 || nodeRedCrons[i].once != 30*time.Second {
+		t.Fatalf("the dendrometer job is not registered with its 30 s startup delay: %d %+v", i, nodeRedCrons)
+	}
+	runs := dendroRuns(t)
+	clock, stop := dendroStart(t, b, "2026-07-11T12:05:00Z")
+	clock.advanceTo(30*time.Second - time.Millisecond)
+	dendroNoRun(t, runs)
+	clock.advanceTo(30 * time.Second)
+	dendroRan(t, runs)
+	stop()
+	if requests.Load() == 0 {
+		t.Fatal("the restart made no provider request")
+	}
+	for _, zone := range []string{"Fixture zone 1", "Fixture zone 2"} {
+		for _, provider := range []string{"OpenAgri weather", "Weather API"} {
+			if !strings.Contains(logs.String(), provider+" failed zone "+zone) {
+				t.Errorf("no failure of %s for %s was logged\n%s", provider, zone, logs)
+			}
+		}
+	}
+}
+
+// A gateway that restarts while its weather provider is down keeps the stored
+// recommendations of the day, unchanged and with their time and version. Two
+// operating-system processes share one database. The gate then decides the
+// watering: 20 minutes become 18 with it on and 22 with it off.
+func TestDendroProviderFailedRestartRetainsRecommendations(t *testing.T) {
+	const name = "TestDendroProviderFailedRestartRetainsRecommendations"
+	if path := os.Getenv("OSI_DENDRO_RESTART_DB"); path != "" {
+		dendroRestartChild(t, path, os.Getenv("OSI_DENDRO_RESTART_PHASE"))
+		return
+	}
+	const day, now = "2026-07-10", "'2026-07-11T11:00:00.000Z'"
+	for _, tc := range []struct {
+		gate    string
+		minutes float64
+	}{{"0", 22}, {"1", 18}} {
+		t.Run("gate "+tc.gate, func(t *testing.T) {
+			path := copySeed(t, t.TempDir())
+			// use opens the database for one step, so that no connection of
+			// this process is open while a child runs.
+			use := func(step func(*backend)) {
+				t.Helper()
+				db, err := openDB(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				step(&backend{db: db})
+				if err := db.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			use(func(b *backend) {
+				daStatements(t, b,
+					`INSERT INTO app_settings(key,value) VALUES ('`+daProviderSetting+`','`+tc.gate+`') ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+					`INSERT INTO users(id,username,password_hash,created_at) VALUES (1,'fixture','synthetic',`+now+`)`)
+				for id := 1; id <= 2; id++ {
+					eui := fmt.Sprintf("A84041000000000%d", id)
+					daStatements(t, b,
+						fmt.Sprintf(`INSERT INTO irrigation_zones(id,name,user_id,timezone,latitude,longitude) VALUES (%d,'Fixture zone %[1]d',1,'UTC',0,0)`, id),
+						fmt.Sprintf(`INSERT INTO devices(deveui,name,type_id,user_id,irrigation_zone_id,dendro_enabled,created_at,updated_at)
+							VALUES ('%s','Fixture tree %d','DRAGINO_LSN50',1,%[2]d,1,%[3]s,%[3]s)`, eui, id, now),
+						`INSERT INTO dendro_baselines(deveui,mds_max_reference_um,mds_mean_um,baseline_days,baseline_complete,computed_at) VALUES ('`+eui+`',45,38,14,1,`+now+`)`)
+					for _, reading := range []struct {
+						position int
+						at       string
+					}{{121, "05:05"}, {124, "05:35"}, {122, "06:10"}, {108, "09:00"}, {92, "13:05"}, {90, "14:00"}, {93, "15:30"}, {101, "18:00"}} {
+						daStatements(t, b, fmt.Sprintf(`INSERT INTO dendrometer_readings(deveui,position_um,is_valid,recorded_at) VALUES ('%s',%d,1,'%sT%s:00.000Z')`,
+							eui, (reading.position-90)*4+90, day, reading.at))
+					}
+					for offset := 1; offset <= 6; offset++ {
+						daStatements(t, b, fmt.Sprintf(`INSERT INTO zone_daily_recommendations(zone_id,date,zone_stress_summary,rainfall_mm,irrigation_action,computed_at)
+							VALUES (%d,date('%s','-%d days'),'none',0,'maintain',%s)`, id, day, offset, now))
+					}
+				}
+			})
+
+			run := func(phase string) (pid, stored string) {
+				t.Helper()
+				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+				defer cancel()
+				cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+name+"$", "-test.count=1", "-test.v")
+				cmd.Env = append(os.Environ(), "OSI_DENDRO_RESTART_DB="+path, "OSI_DENDRO_RESTART_PHASE="+phase)
+				out, err := cmd.CombinedOutput()
+				if err != nil || !strings.Contains(string(out), "--- PASS: "+name) {
+					t.Fatalf("%s process: %v\n%s", phase, err, out)
+				}
+				pid = strconv.Itoa(cmd.Process.Pid)
+				if !strings.Contains(string(out), "CHILD PID "+pid+"\n") {
+					t.Fatalf("the %s process did not report pid %s\n%s", phase, pid, out)
+				}
+				use(func(b *backend) {
+					rows := daRows(t, b, `SELECT zone_id,rainfall_mm,vpd_max_kpa,vpd_source,irrigation_action,action_reasoning,computed_at,
+						sync_version,rain_suppression_active FROM zone_daily_recommendations WHERE date=? ORDER BY zone_id`, day)
+					if len(rows.List) != 2 {
+						t.Fatalf("%s: %d recommendations, want 2", phase, len(rows.List))
+					}
+					for i, row := range rows.List {
+						if row.Get("zone_id").MustNumber() != float64(i+1) || row.Get("vpd_source").MustString() != "openagri" ||
+							row.Get("rainfall_mm").Kind != jsvalue.Number || row.Get("rainfall_mm").Num != 0 ||
+							row.Get("computed_at").MustString() != "2026-07-11T12:00:00.000Z" {
+							t.Fatalf("%s: not the first process's provider day: %s", phase, valveJSON(row))
+						}
+					}
+					stored = valveJSON(rows)
+				})
+				return pid, stored
+			}
+			firstPID, first := run("success")
+			secondPID, second := run("restart")
+			if firstPID == secondPID || firstPID == strconv.Itoa(os.Getpid()) {
+				t.Fatalf("pids %s and %s, want two processes", firstPID, secondPID)
+			}
+			t.Logf("gate %s: processes %s and %s: %s", tc.gate, firstPID, secondPID, second)
+			if second != first {
+				t.Fatalf("the failed restart changed the recommendations:\n%s\nwant\n%s", second, first)
+			}
+
+			// The daily check applies the stored action to a 20 minute zone.
+			use(func(b *backend) {
+				p := jsvalue.Property
+				for _, rec := range daRows(t, b, `SELECT irrigation_action,action_reasoning,zone_stress_summary,date AS analytics_date,
+					computed_at AS analytics_computed_at FROM zone_daily_recommendations WHERE date=? ORDER BY zone_id`, day).List {
+					zone := jsvalue.Obj(p("zone_id", jsvalue.Num(1)), p("trigger_metric", jsvalue.Str("DENDRO")), p("duration_minutes", jsvalue.Num(20)),
+						p("valve_deveui", jsvalue.Str(dispatchDevice)))
+					d := decideDailyZone(zone, rec, "DENDRO", dailyInstant("2026-07-11T12:06:00Z"), false)
+					if d.action != "IRRIGATE" || d.minutes != tc.minutes {
+						t.Fatalf("20 minutes became %s %s %v, want %v: %s", d.action, d.reason, d.minutes, tc.minutes, valveJSON(rec))
+					}
+				}
+			})
+		})
+	}
 }

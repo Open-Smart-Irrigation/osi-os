@@ -26,8 +26,10 @@ import (
 //
 // The bridge writes no ledger row of its own; Queue REST Command ACK stores
 // a terminal answer without an effect key. A redelivery with that row is
-// answered by replayStored before this runs; a CANCEL_VALVE_ACTUATION whose
-// row has an effect key goes to answerBoundDelivery.
+// answered by replayStored before this runs. All but the cancel are refused
+// for a device that is not a live valve (sync_command_device.go). A
+// CANCEL_VALVE_ACTUATION whose row has an effect key goes to
+// answerBoundDelivery.
 
 const cancelValveActuation = "CANCEL_VALVE_ACTUATION"
 
@@ -97,6 +99,9 @@ func (b *backend) dispatchValveBridge(ctx context.Context, peer dispatchPeer, cm
 	if errors.Is(err, errCommandPeerChanged) || ctx.Err() != nil {
 		return errCommandPeerChanged
 	}
+	if errors.Is(err, errCommandDeviceUnknown) {
+		return err
+	}
 	if err != nil {
 		log.Printf("valve-cloud-command: %s failed: %v", kind, err)
 		out = bridgeOutcome{problem: bridgeErrorText(err)}
@@ -145,6 +150,11 @@ func valveBridgeAck(cmd jsvalue.Value, out bridgeOutcome) jsvalue.Value {
 func (b *backend) applyValveBridge(ctx context.Context, cmd jsvalue.Value, kind string, now time.Time) (out bridgeOutcome, err error) {
 	defer jsvalue.CatchConversion(&err)
 	eui := upperTrim(jsOr(cmd.Get("device_eui"), cmd.Get("deviceEui"), jsvalue.Str("")).MustString())
+	if kind != cancelValveActuation && eui != "" {
+		if err := requireCommandDevice(ctx, b.db, kind, eui); err != nil {
+			return bridgeOutcome{}, err
+		}
+	}
 	fallback := timezoneChain(storedGatewaySetting(ctx, b.db, "gateway_timezone"))
 	switch kind {
 	case "UPSERT_VALVE_SCHEDULE":
@@ -175,22 +185,14 @@ func bridgeDevice(ctx context.Context, db scheduleQueryer, eui string) (found bo
 	return err == nil, typeID.String, tz, err
 }
 
-// bridgeValve checks the device as the resend, status and settings
-// appliers do before any write.
-func bridgeValve(ctx context.Context, db scheduleQueryer, eui string) (storedValue, *bridgeOutcome, error) {
+// bridgeValve is the zone timezone of a live valve, read under the valve
+// writer; any other device is errCommandDeviceUnknown.
+func bridgeValve(ctx context.Context, db scheduleQueryer, eui string) (storedValue, error) {
 	found, kind, tz, err := bridgeDevice(ctx, db, eui)
-	if err != nil {
-		return tz, nil, err
+	if err == nil && (!found || kind != valveType) {
+		err = errCommandDeviceUnknown
 	}
-	if !found {
-		out := bridgeRefusal("not_found")
-		return tz, &out, nil
-	}
-	if kind != valveType {
-		out := bridgeRefusal("not_a_valve")
-		return tz, &out, nil
-	}
-	return tz, nil, nil
+	return tz, err
 }
 
 // withBridgeWriter runs an effect under the write gate and the valve
@@ -221,14 +223,10 @@ func (b *backend) bridgeResend(ctx context.Context, eui string, fallback storedV
 	if eui == "" {
 		return bridgeRefusal("device_eui is required"), nil
 	}
-	// getDevice precedes the plan writer's normalizeDevice in 0.9.
-	if _, refused, err := bridgeValve(ctx, b.db, eui); refused != nil || err != nil {
-		return derefOutcome(refused), err
-	}
 	return b.withBridgeWriter(ctx, eui, func() (bridgeOutcome, error) {
-		tz, refused, err := bridgeValve(ctx, b.db, eui)
-		if refused != nil || err != nil {
-			return derefOutcome(refused), err
+		tz, err := bridgeValve(ctx, b.db, eui)
+		if err != nil {
+			return bridgeOutcome{}, err
 		}
 		_, waits, err := b.queueValvePlanResend(ctx, eui, timezoneChain(tz, fallback).jsString(), now)
 		if err != nil {
@@ -238,25 +236,15 @@ func (b *backend) bridgeResend(ctx context.Context, eui string, fallback storedV
 	})
 }
 
-func derefOutcome(out *bridgeOutcome) bridgeOutcome {
-	if out == nil {
-		return bridgeOutcome{}
-	}
-	return *out
-}
-
 func (b *backend) bridgeSchedulerStatus(ctx context.Context, cmd jsvalue.Value, eui string, fallback storedValue, now time.Time) (bridgeOutcome, error) {
 	status := upperTrim(cmd.Get("status").OrEmpty().MustString())
 	if eui == "" || (status != "ACTIVE" && status != "SKIP_TODAY" && status != "DEACTIVATED") {
 		return bridgeRefusal("invalid_status"), nil
 	}
-	if _, refused, err := bridgeValve(ctx, b.db, eui); refused != nil || err != nil {
-		return derefOutcome(refused), err
-	}
 	return b.withBridgeWriter(ctx, eui, func() (bridgeOutcome, error) {
-		tz, refused, err := bridgeValve(ctx, b.db, eui)
-		if refused != nil || err != nil {
-			return derefOutcome(refused), err
+		tz, err := bridgeValve(ctx, b.db, eui)
+		if err != nil {
+			return bridgeOutcome{}, err
 		}
 		skip := jsvalue.Nil()
 		if status == "SKIP_TODAY" {
@@ -274,10 +262,6 @@ func (b *backend) bridgeSettings(ctx context.Context, cmd jsvalue.Value, eui str
 	if eui == "" {
 		return bridgeRefusal("device_eui is required"), nil
 	}
-	_, refused, err := bridgeValve(ctx, b.db, eui)
-	if refused != nil || err != nil {
-		return derefOutcome(refused), err
-	}
 	if cmd.Get("scheduler_status").Kind != jsvalue.Undefined {
 		return bridgeRefusal("scheduler_status_not_supported"), nil
 	}
@@ -288,7 +272,7 @@ func (b *backend) bridgeSettings(ctx context.Context, cmd jsvalue.Value, eui str
 	}
 	return b.withBridgeWriter(ctx, eui, func() (bridgeOutcome, error) {
 		changed := false
-		err := b.bridgeTx(ctx, func(tx *farmTx) error {
+		err := b.bridgeTx(ctx, eui, func(tx *farmTx) error {
 			before, err := planSettings(ctx, tx, eui)
 			if err != nil {
 				return err
@@ -317,15 +301,18 @@ func (b *backend) bridgeSettings(ctx context.Context, cmd jsvalue.Value, eui str
 	})
 }
 
-// bridgeTx is db.transaction for an applier, with the poll peer checked
-// inside it.
-func (b *backend) bridgeTx(ctx context.Context, write func(*farmTx) error) error {
+// bridgeTx is db.transaction for an applier, with the poll peer and the
+// valve checked inside it.
+func (b *backend) bridgeTx(ctx context.Context, eui string, write func(*farmTx) error) error {
 	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	if err := checkCommandPeer(ctx, tx); err != nil {
+		return err
+	}
+	if _, err := bridgeValve(ctx, tx, eui); err != nil {
 		return err
 	}
 	if err := write(tx); err != nil {
@@ -356,7 +343,7 @@ func (b *backend) bridgeDeleteSchedule(ctx context.Context, cmd jsvalue.Value, e
 	}
 	return b.withBridgeWriter(ctx, eui, func() (bridgeOutcome, error) {
 		var deleted string
-		err := b.bridgeTx(ctx, func(tx *farmTx) error {
+		err := b.bridgeTx(ctx, eui, func(tx *farmTx) error {
 			var kind string
 			var gone sql.NullString
 			err := tx.QueryRowContext(ctx, "SELECT kind,deleted_at FROM valve_schedules WHERE schedule_uuid=? AND UPPER(device_eui)=UPPER(?)", id, eui).Scan(&kind, &gone)
@@ -418,9 +405,14 @@ func (b *backend) bridgeCancel(ctx context.Context, cmd jsvalue.Value, eui strin
 	}
 	var reply bridgeCancelReply
 	out, err := b.withBridgeWriter(ctx, eui, func() (bridgeOutcome, error) {
-		_, refused, err := bridgeValve(ctx, b.db, eui)
-		if refused != nil || err != nil {
-			return derefOutcome(refused), err
+		found, kind, _, err := bridgeDevice(ctx, b.db, eui)
+		switch {
+		case err != nil:
+			return bridgeOutcome{}, err
+		case !found:
+			return bridgeRefusal("not_found"), nil
+		case kind != valveType:
+			return bridgeRefusal("not_a_valve"), nil
 		}
 		b.cancelValveTarget(&reply, context.WithoutCancel(ctx), eui, expectation, reason)
 		return bridgeOutcome{ok: true}, nil
@@ -516,6 +508,14 @@ func cancelReplyOutcome(reply capturedReply) (bridgeOutcome, error) {
 			ids = append(ids, id.MustString())
 		}
 		out.detail = truncateUnits("dropped_opens="+dropped.Get("count").MustString()+" expectation_ids="+strings.Join(ids, ","), 255)
+	}
+	if n := body.Get("dropped_timed_closes"); n.Truthy() {
+		// Go only: named first, so the 255-unit cut never hides it.
+		detail := "dropped_timed_closes=" + n.MustString()
+		if out.detail != "" {
+			detail += "; " + out.detail
+		}
+		out.detail = truncateUnits(detail, 255)
 	}
 	if out.ok && body.Get("transport_uncertain").Truthy() {
 		if out.detail != "" {
@@ -646,7 +646,7 @@ func (b *backend) bridgeUpsertSchedule(ctx context.Context, cmd jsvalue.Value, e
 		// A refusal returned inside the 0.9 transaction callback commits what
 		// ran before it (the once marker, a dropped intent); a thrown mode or
 		// fire_at refusal rolls back.
-		err := b.bridgeTx(ctx, func(tx *farmTx) error {
+		err := b.bridgeTx(ctx, eui, func(tx *farmTx) error {
 			var err error
 			refused, weekly, err = upsertValveScheduleTx(ctx, tx, eui, id, v, remove, fallback, now)
 			return err
@@ -686,15 +686,9 @@ func upsertValveScheduleTx(ctx context.Context, tx *farmTx, eui, id string, v js
 		out := bridgeRefusal(code)
 		return &out, false, nil
 	}
-	found, kind, zoneTZ, err := bridgeDevice(ctx, tx, eui)
+	zoneTZ, err := bridgeValve(ctx, tx, eui)
 	if err != nil {
 		return nil, false, err
-	}
-	if !found {
-		return refuse("not_found")
-	}
-	if kind != valveType {
-		return refuse("not_a_valve")
 	}
 	rows, err := queryZones(ctx, tx, "SELECT * FROM valve_schedules WHERE schedule_uuid=?", id)
 	if err != nil {

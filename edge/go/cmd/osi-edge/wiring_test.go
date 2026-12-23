@@ -71,7 +71,7 @@ var wiringAllowlist = wiringLists{
 		"backend.recoveryNow", "backend.guiDir", "backend.db", "backend.testHooks", "backend.ingest",
 		"backend.cloud", "backend.projections", "backend.fan", "backend.systemReboot", "backend.healthSampling",
 		"backend.exportDir", "backend.forecastHTTP",
-		"backend.weatherHTTP", "backend.weatherGuard",
+		"backend.weatherHTTP", "backend.weatherGuard", "backend.importHeld",
 		"loRainIngest.configQuery",
 	},
 	nilIsProduction: map[string]string{
@@ -104,12 +104,10 @@ var wiringAllowlist = wiringLists{
 		"policyDueRecorder.qualify":   "0.9 parity: #515",
 		"conditionalDueTraceTick":     "eventtrace build only",
 	},
-	knownGap: map[string]string{
-		"productionImportTenant": "KG-2: the key-only import always refuses (item 14b)",
-	},
+	knownGap: map[string]string{},
 	defaultInitialized: []string{
 		"calendarExit", "calendarFence", "policyDueClockSample", "productionCrashLoop", "productionFarmBoot",
-		"productionFreshProvider", "productionImportProvider", "runStartupCheck", "sdi12RetentionFreeBytes",
+		"productionFreshProvider", "productionImportProvider", "productionImportTenant", "runStartupCheck", "sdi12RetentionFreeBytes",
 		"valveClockFiles", "valveClockUnlink",
 		"cloudmqtt.brokerRoots", "farmboot.closeDescriptor", "farmboot.execBootSQL",
 		"httpbody.bodyLimits", "httpbody.queryLimits",
@@ -602,10 +600,9 @@ func (s *wiringScan) texts(e ast.Expr) (out []string, exact bool) {
 	return []string{""}, false
 }
 
-// wiringProblems checks production Go source (paths relative to edge/go, test
-// files excluded) against wiringAllowlist.
-func wiringProblems(files map[string][]byte, gapsClosed bool) []string {
-	lists := wiringAllowlist
+// newWiringScan reads production Go source (paths relative to edge/go, test
+// files excluded).
+func newWiringScan(files map[string][]byte) *wiringScan {
 	s := &wiringScan{
 		fset:     token.NewFileSet(),
 		packages: map[string]*wiringPackage{},
@@ -618,6 +615,13 @@ func wiringProblems(files map[string][]byte, gapsClosed bool) []string {
 		unresolved: map[string]token.Pos{},
 	}
 	s.load(files)
+	return s
+}
+
+// wiringProblems checks production Go source against wiringAllowlist.
+func wiringProblems(files map[string][]byte, gapsClosed bool) []string {
+	lists := wiringAllowlist
+	s := newWiringScan(files)
 	if s.symbols["backend.db"] == nil || len(s.entries) == 0 {
 		return append(s.problems, "type backend or func main not found")
 	}
@@ -928,7 +932,6 @@ func TestProductionWiringRejectsMutations(t *testing.T) {
 		{"seam_guard_removed", edit("cmd/osi-edge/fan.go", "f.write != nil", "true"), []string{"fanControl.write: no nil check selects the production path"}},
 		{"strict_mode_on", edit("cmd/osi-edge/calendar_loop.go", "var calendarLoopStrict = false", "var calendarLoopStrict = true"), []string{"calendarLoopStrict: stale nilIsProduction entry, initialized at its declaration"}},
 		{"hold_lifted", edit(mainGo, reboot, reboot+"\tb.fieldTestCSV = true\n"), []string{"backend.fieldTestCSV: stale heldOff entry, assigned in runActive"}},
-		{"var_gap_closed", edit("cmd/osi-edge/provision_production.go", "var productionImportTenant provision.ImportTenantLookup", "var productionImportTenant provision.ImportTenantLookup = savedTenant"), []string{"productionImportTenant: stale knownGap entry, initialized at its declaration"}},
 		{"new_nil_package_var", extra("var orphanHook func()\n"), []string{"orphanHook: not classified"}},
 		{"new_nil_transport_var", extra("import \"net/http\"\n\nvar orphanTransport http.RoundTripper\n"), []string{"orphanTransport: not classified"}},
 		{"new_default_package_var", extra("import \"os\"\n\nvar orphanExit = os.Exit\n"), []string{"orphanExit: not classified"}},

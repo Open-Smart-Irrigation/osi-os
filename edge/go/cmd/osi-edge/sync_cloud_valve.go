@@ -23,13 +23,17 @@ import (
 //     answers every delivery that already has an owner, an effect or a
 //     terminal expiry. Only its fresh miss continues, and the miss alone
 //     sends nothing.
-//  2. Route Command's refusals and write-strega-expectation's actor, scope
-//     and duration gates, then the encoder's actuators check.
+//  2. For a timed open on an imported card the age rule
+//     (import_age_guard.go), then Route Command's refusals, for a timed open
+//     the device lookup (sync_command_device.go), then
+//     write-strega-expectation's actor, scope and duration gates and the
+//     encoder's actuators check.
 //  3. Under the write gate and the valve writer, dispatchValve's reservation
 //     transaction runs the claim: the poll peer is still current, the
-//     delivery has not expired, and no ledger owner, effect owner or
-//     reservation exists. The reservation (and for a command with an actor,
-//     the IN_PROGRESS ledger owner) commits before the radio call.
+//     delivery has not expired, no ledger owner, effect owner or
+//     reservation exists, and an open's valve is still on the gateway. The
+//     reservation (and for a command with an actor, the IN_PROGRESS ledger
+//     owner) commits before the radio call.
 //  4. The encoder ACK goes through Queue REST Command ACK and the cloud
 //     guard. An accepted, audited command then publishes the status and the
 //     second ACK.
@@ -218,7 +222,10 @@ func (r cloudValveRequest) claim(source jsvalue.Value, clock func() time.Time) f
 		if owned {
 			return errCloudValveRaced
 		}
-		return nil
+		if r.kind == valveClose {
+			return nil
+		}
+		return requireCommandDevice(ctx, tx, r.kind, r.device)
 	}
 }
 
@@ -255,6 +262,9 @@ func (b *backend) dispatchCloudValve(ctx context.Context, peer dispatchPeer, cmd
 		// A stop already logged why. It may not send or answer.
 		return nil
 	}
+	if refused, err := b.refuseBeforeImport(ctx, peer, cmd, source, kind, clock); refused || err != nil {
+		return err
+	}
 	if r.refusal.Kind == jsvalue.Object {
 		return refuse(r.refusal)
 	}
@@ -263,6 +273,11 @@ func (b *backend) dispatchCloudValve(ctx context.Context, peer dispatchPeer, cmd
 	// REJECTED_PERMANENT ACK; a transient scope fault (no statusCode) is
 	// the outer catch's write_failed. The encoder answers either again.
 	open := kind != valveClose
+	if open {
+		if err := requireCommandDevice(ctx, b.db, kind, r.device); err != nil {
+			return err
+		}
+	}
 	code, terminal := "", false
 	if open {
 		scoped := scopedAccess()
@@ -303,6 +318,9 @@ func (b *backend) dispatchCloudValve(ctx context.Context, peer dispatchPeer, cmd
 			return err
 		}
 		return nil
+	}
+	if errors.Is(err, errCommandDeviceUnknown) {
+		return err
 	}
 	if err != nil {
 		log.Printf("cloud valve command=%s: %v", r.id.MustString(), err)

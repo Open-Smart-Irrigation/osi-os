@@ -9,7 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const repo = path.resolve(__dirname, '../..');
-const modules = path.join(repo, 'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red');
+const modules = path.join(repo, 'conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red');
 const { Database } = require(path.join(modules, 'osi-db-helper'));
 const journal = require(path.join(modules, 'osi-journal/api'));
 const scope = require(path.join(modules, 'osi-scope-helper'));

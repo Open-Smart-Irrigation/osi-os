@@ -17,7 +17,7 @@ import (
 // literal without running Node-RED and check the full wire body.
 func catalogOracleBody(t *testing.T) string {
 	t.Helper()
-	const path = "../../../../conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json"
+	const path = "../../../../conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/flows.json"
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)

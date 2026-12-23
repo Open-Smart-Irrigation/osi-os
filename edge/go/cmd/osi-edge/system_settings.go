@@ -242,6 +242,7 @@ func (b *backend) getSystemSettings(w http.ResponseWriter, r *http.Request, _ pa
 	fields := append([]jsvalue.Field{
 		jsvalue.Property("gatewayTimezone", gatewayTimezone.json()),
 		jsvalue.Property("moduleDefaults", moduleDefaults()),
+		jsvalue.Property("journalUserSurface", jsvalue.Bool(false)),
 	}, modules...)
 	settingsRespond(w, 200, fields...)
 }
@@ -358,6 +359,7 @@ func (b *backend) putSystemSettings(w http.ResponseWriter, r *http.Request, _ pa
 		jsvalue.Property("gatewayTimezone", gatewayTimezone.json()),
 		jsvalue.Property("zonesUpdated", jsvalue.Num(float64(zonesUpdated))),
 		jsvalue.Property("moduleDefaults", moduleDefaults()),
+		jsvalue.Property("journalUserSurface", jsvalue.Bool(false)),
 	}, modules...)
 	settingsRespond(w, 200, fields...)
 }

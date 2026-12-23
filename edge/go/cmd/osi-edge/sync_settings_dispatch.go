@@ -57,6 +57,12 @@ func (b *backend) dispatchSettings(ctx context.Context, peer dispatchPeer, cmd, 
 		// A stop already logged why. It may not send or answer.
 		return nil
 	}
+	if refused, err := b.refuseBeforeImport(ctx, peer, cmd, source, kind, clock); refused || err != nil {
+		return err
+	}
+	if err := requireCommandDevice(ctx, b.db, kind, c.device); err != nil {
+		return err
+	}
 	switch kind {
 	case stregaModelKind:
 		return b.applyStregaModel(ctx, peer, cmd)
@@ -161,12 +167,14 @@ func sensorCloudDownlink(kind string, cmd jsvalue.Value) (downlink jsvalue.Value
 // syncAck is dropped by "Route command ACK verification"), and the downlink
 // message to lsn50-mode-downlink-fn. The node's ACK is stored with the
 // delivery's effect key and device (G4). The JSON downlink goes to the local
-// broker unchecked, as in 0.9: the port is any JS number.
+// broker unchecked, as in 0.9: the port is any JS number. The device lookup,
+// the mode and the downlink share one immediate transaction, as cloudFan's
+// effect does, so a removal cannot commit before the publish.
 func (b *backend) sendCloudSensorSetting(ctx context.Context, peer dispatchPeer, cmd jsvalue.Value, kind string, c boundDelivery, clock func() time.Time) error {
 	downlink, modeCode := sensorCloudDownlink(kind, cmd)
-	err := b.commandEffect(ctx, func(tx *farmConn) error {
+	storeMode := func(tx *farmConn) {
 		if kind != "SET_LSN50_MODE" {
-			return nil
+			return
 		}
 		// Build UPDATE SQL reads the update message, whose mode and modeCode
 		// are the router's: Number(cmd.modeCode || (mode match)[1] || 0).
@@ -178,7 +186,7 @@ func (b *backend) sendCloudSensorSetting(ctx context.Context, peer dispatchPeer,
 			}
 		}
 		if !(code >= 1 && code <= 9) {
-			return nil
+			return
 		}
 		device := jsvalue.Upper(jsvalue.Trim(jsOr(downlink.Get("deviceEui"), cmd.Get("device_eui"), cmd.Get("devEui"), jsvalue.Str("")).MustString()))
 		if _, e := tx.ExecContext(ctx, "UPDATE devices SET device_mode = "+jsnum.String(code)+" WHERE deveui = ?", device); e != nil {
@@ -186,22 +194,31 @@ func (b *backend) sendCloudSensorSetting(ctx context.Context, peer dispatchPeer,
 			// failed update stops neither the downlink nor its answer.
 			log.Printf("pending command=%s LSN50 mode update: %v", c.id, e)
 		}
+	}
+	var result sensorDownlinkResult
+	var unbuilt error
+	err := b.commandEffect(ctx, func(tx *farmConn) error {
+		if err := requireCommandDevice(ctx, tx, kind, c.device); err != nil {
+			return err
+		}
+		storeMode(tx)
+		if result, unbuilt = buildSensorDownlink(downlink); unbuilt == nil {
+			b.publishSensorDownlink(result)
+		}
 		return nil
 	})
 	if err != nil {
-		if errors.Is(err, errCommandPeerChanged) {
+		if errors.Is(err, errCommandPeerChanged) || errors.Is(err, errCommandDeviceUnknown) {
 			return err
 		}
-		log.Printf("pending command=%s %s not sent: %v", c.id, kind, err)
+		log.Printf("pending command=%s %s not completed: %v", c.id, kind, err)
 		return nil
 	}
-	result, err := buildSensorDownlink(downlink)
-	if err != nil {
+	if unbuilt != nil {
 		// The node throws: no downlink and no answer.
-		log.Printf("pending command=%s %s not built: %v", c.id, kind, err)
+		log.Printf("pending command=%s %s not built: %v", c.id, kind, unbuilt)
 		return nil
 	}
-	b.publishSensorDownlink(result)
 	if !downlink.Get("commandId").Truthy() {
 		return nil
 	}
@@ -268,8 +285,26 @@ func stregaCloudSetting(kind string, cmd jsvalue.Value) (c stregaCommand, port f
 	return c, port, target, jsvalue.Obj(fields...)
 }
 
+// stregaPortNotAllowed is the reason of a settings command refused for its
+// port.
+const stregaPortNotAllowed = "port_not_allowed"
+
+// stregaSettingPortAllowed locks the two kinds whose port comes from the
+// cloud: an interval frame goes to 11 and a magnet-mode frame to 22. On other
+// ports the same bytes can open the valve or change its clock, plan or
+// scheduler. The router fixes the port of the other two kinds.
+func stregaSettingPortAllowed(kind string, port float64) bool {
+	switch kind {
+	case stregaIntervalKind:
+		return port == 11
+	case stregaMagnetKind:
+		return port == 22
+	}
+	return true
+}
+
 // sendCloudStregaSetting is the four STREGA settings kinds after a fresh
-// miss, in the encoder's order: the actuators application, the device, the
+// miss: the port lock, then the encoder's order: the actuators application, the device, the
 // encoder's own checks, the ChirpStack client, then the frame class (D3b),
 // the owner claim with its replay (N1), the helper's port check (O6) and the
 // radio. The write gate and the valve writer are held from the claim through
@@ -291,6 +326,11 @@ func (b *backend) sendCloudStregaSetting(ctx context.Context, peer dispatchPeer,
 	fail := func(message string, extra ...jsvalue.Field) error {
 		return queue(r.encoderAck("FAILED", jsvalue.Str(message), clock(), extra...))
 	}
+	if !stregaSettingPortAllowed(kind, port) {
+		// Go only (edge/DELTAS.md): a wrong port stays wrong, so the refusal
+		// is terminal and comes before every other check, lock and write.
+		return queue(r.gateAck(stregaPortNotAllowed, clock()))
+	}
 	if jsvalue.Trim(os.Getenv("CHIRPSTACK_APP_ACTUATORS")) == "" {
 		return fail("Missing CHIRPSTACK_APP_ACTUATORS; refusing STREGA downlink")
 	}
@@ -307,7 +347,8 @@ func (b *backend) sendCloudStregaSetting(ctx context.Context, peer dispatchPeer,
 	if class, _ := actuatingValveEffect(port, frame); class != "" {
 		// D3b (G1): a settings frame that would open or close the valve is
 		// refused before the owner claim. Retryable, with no owner, ledger
-		// row, log, status or radio call.
+		// row, log, status or radio call. No port that passes the lock above
+		// classifies today; this stays as the check on the encoded frame.
 		return fail(errValveCommandMutated.message, phaseOf(errValveCommandMutated.code))
 	}
 	b.writes.RLock()
@@ -330,6 +371,9 @@ func (b *backend) sendCloudStregaSetting(ctx context.Context, peer dispatchPeer,
 			return err
 		}
 		return nil
+	}
+	if errors.Is(err, errCommandDeviceUnknown) {
+		return err
 	}
 	if err != nil {
 		log.Printf("pending command=%s %s: %v", c.id, kind, err)
@@ -393,11 +437,14 @@ func (b *backend) applyStregaModel(ctx context.Context, peer dispatchPeer, cmd j
 		if model == "" {
 			return nil
 		}
+		if err := requireCommandDevice(ctx, tx, stregaModelKind, device); err != nil {
+			return err
+		}
 		_, e := tx.ExecContext(ctx, "UPDATE devices SET strega_model = ? WHERE deveui = ?", model, device)
 		return e
 	})
 	if err != nil {
-		if errors.Is(err, errCommandPeerChanged) {
+		if errors.Is(err, errCommandPeerChanged) || errors.Is(err, errCommandDeviceUnknown) {
 			return err
 		}
 		log.Printf("pending command=%s STREGA model not stored: %v", dispatchText(cmd.Get("commandId")), err)

@@ -51,10 +51,13 @@ type backend struct {
 	guiDir    string
 	db        *farmDB
 	testHooks bool
-	ingest    *ingest.Service
-	cloud     *cloudmqtt.Client
-	writes    sync.RWMutex
-	valves    valveWriters
+	// importHeld: this card's import is not confirmed yet. runActive sets it
+	// once, before anything starts (import_hold.go).
+	importHeld bool
+	ingest     *ingest.Service
+	cloud      *cloudmqtt.Client
+	writes     sync.RWMutex
+	valves     valveWriters
 	// Only disposable backends inject a recorder. Without one, the valve
 	// settings and conditional policy routes use the ChirpStack queue under
 	// the valve writer.
@@ -156,6 +159,12 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			sendJSON(w, 200, jsvalue.Obj(jsvalue.Property("ok", jsvalue.Bool(true))))
 			return
 		}
+	}
+
+	// Before the GUI, the routes, the sign-in gate and the body.
+	if b.importHeld && !importHoldAllows(r) {
+		importRefuse(w, http.StatusConflict, "import_held")
+		return
 	}
 
 	if b.serveGUI(w, r) {

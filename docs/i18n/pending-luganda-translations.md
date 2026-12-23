@@ -441,6 +441,17 @@ Tracked in code at `web/react-gui/tests/valveControlLocales.test.ts`
 byte-identical to `en`. A human Luganda pass must drop the key from that set
 and from this table in the same change.
 
+## `settings.json` — confirmation after a card change
+
+| Keys | Reason |
+|---|---|
+| `importHold.*` (every key of the block in `settings.json`) | Added with the held state of an imported 1.0 card: the notice, the lists and the refusal messages an administrator reads before watering can start again. A wrong instruction here could bring an old card or an old watering program back into use, so no machine translation is shipped: `lg` ships the English source text until a human Luganda pass. de-CH/es/fr/it/pt are translated (native review pending). |
+
+Tracked in code at `web/react-gui/src/pages/__tests__/importHoldLocaleValues.test.ts`,
+which asserts that the whole `lg` block is still byte-identical to `en`. A
+human Luganda pass must relax that assertion for the translated keys and
+update this table in the same change.
+
 ## UI FIX-LIST B3 (Admin Users)
 
 | Keys | Reason |

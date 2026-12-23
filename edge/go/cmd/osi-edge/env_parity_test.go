@@ -40,7 +40,7 @@ func TestEnvParityWithNodeRed(t *testing.T) {
 			t.Errorf("loadNodeRedEnvFile protects %s; settings.js does not", key)
 		}
 	}
-	bootstrap := readRepoFile(t, "../../../../conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/chirpstack-bootstrap.js")
+	bootstrap := readRepoFile(t, "../../../../conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red/chirpstack-bootstrap.js")
 	envFile := jsObjectKeys(t, bootstrap, "const envVars = {")
 
 	edgeOwn := map[string]bool{"OSI_EDGE_DB": true, "OSI_EDGE_HTTP_ADDR": true, "OSI_EDGE_MQTT_URL": true,

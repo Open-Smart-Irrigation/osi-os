@@ -398,7 +398,8 @@ func TestSyncBoundExpectationLookup(t *testing.T) {
 func TestSyncBoundExpiry(t *testing.T) {
 	h := newBoundRig(t)
 	h.b.historyExec(t, "DELETE FROM applied_commands")
-	h.stopReserved()
+	h.answer("FAILED_RETRYABLE")
+	historyRun(t, h.b, "DELETE FROM applied_commands WHERE command_id='9'", "DELETE FROM command_ack_outbox WHERE command_id='9' AND delivered_at IS NULL")
 	h.b.historyExec(t, "DELETE FROM valve_actuation_expectations WHERE expectation_id='reservation'")
 	if _, err := h.run(); !errors.Is(err, errBoundMiss) || errors.Is(err, errNotAdmitted) {
 		t.Fatal(err)
@@ -668,7 +669,8 @@ func TestSyncBoundKeyAlone(t *testing.T) {
 	h.stop("result not replayable")
 	h.manual("2", "APPLIED", `,"commandType":"VALVE_COMMAND","effectKey":"`+manualCloudKey+`"`)
 	h.b.historyExec(t, "UPDATE applied_commands SET effect_key='unrelated'")
-	h.stopReserved()
+	h.answer("FAILED_RETRYABLE")
+	historyRun(t, h.b, "DELETE FROM applied_commands WHERE command_id='9'", "DELETE FROM command_ack_outbox WHERE command_id='9' AND delivered_at IS NULL")
 	h.b.historyExec(t, "DELETE FROM valve_actuation_expectations WHERE expectation_id='reservation'")
 	h.answer("EXPIRED")
 }

@@ -124,7 +124,7 @@ func TestSchemaAvoidsKnownEngineDifferences(t *testing.T) {
 			t.Fatalf("schema object %s uses quote() or printf('%%!...'): the engine difference now reaches stored bytes", name)
 		}
 	}
-	raw, err := os.ReadFile(filepath.Join(root, "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json"))
+	raw, err := os.ReadFile(filepath.Join(root, "conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/flows.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

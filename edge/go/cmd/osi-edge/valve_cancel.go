@@ -110,6 +110,27 @@ func valveIsUnboundedQueueItem(item *api.DeviceQueueItem) bool {
 		(item.GetFPort() == 28 || item.GetFPort() == 27 && len(data) > 0 && data[0] == 0x31)
 }
 
+// valveQueuedEffect is actuatingValveEffect of an item the flush removes
+// unsent. A pending or encrypted item gives "".
+func valveQueuedEffect(item *api.DeviceQueueItem) string {
+	if item.GetIsPending() || item.GetIsEncrypted() {
+		return ""
+	}
+	class, _ := actuatingValveEffect(float64(item.GetFPort()), item.GetData())
+	return class
+}
+
+// valveIsQueuedPermanentOpen is an open without an end on FPort 1.
+func valveIsQueuedPermanentOpen(item *api.DeviceQueueItem) bool {
+	return item.GetFPort() == 1 && valveQueuedEffect(item) == "MAY_END_OPEN"
+}
+
+// valveIsQueuedTimedClose is a CLOSE that opens the valve again after its dry
+// interval.
+func valveIsQueuedTimedClose(item *api.DeviceQueueItem) bool {
+	return item.GetFPort() == 2 && valveQueuedEffect(item) == "MAY_END_OPEN"
+}
+
 func valveOpenSignatures(seconds int) []string {
 	var signatures []string
 	if seconds > 0 {
@@ -164,7 +185,7 @@ func droppedValveOpens(items []*api.DeviceQueueItem, active []cancellableValve, 
 	for index := len(items) - 1; index >= 0; index-- {
 		item := items[index]
 		switch {
-		case valveIsUnboundedQueueItem(item) && index != skip:
+		case (valveIsUnboundedQueueItem(item) || valveIsQueuedPermanentOpen(item)) && index != skip:
 			count++
 		case valveIsQueuedOpen(item):
 			signature := valveOpenSignature(item)
@@ -250,15 +271,29 @@ func (b *backend) cancelSelectedValve(w http.ResponseWriter, ctx context.Context
 	case len(valveOpenSignatures(target.seconds)) == 0 || openCount > len(active):
 		scope, dropped = "full_flush", droppedValveOpens(queue.items, active, target, -1)
 	}
+	droppedTimedCloses := 0
 	if scope != "not_queued" {
 		if err := radio.flushValveQueue(ctx, eui); err != nil {
 			fail(err)
 			return
 		}
+		for _, item := range queue.items {
+			if valveIsQueuedTimedClose(item) {
+				droppedTimedCloses++
+			}
+		}
+		if droppedTimedCloses > 0 {
+			log.Printf("cancel valve %s: %d queued timed CLOSE dropped with the open and not sent", eui, droppedTimedCloses)
+		}
 	}
 	if scope == "target_only" {
 		for i, item := range queue.items {
 			if i == index || item.GetIsPending() || item.GetIsEncrypted() || valveIsQueuedOpen(item) || valveIsUnboundedQueueItem(item) {
+				continue
+			}
+			// Go only (edge/DELTAS.md): nothing that can open the valve goes
+			// back after a cancel. A plain CLOSE is CLOSE_ONLY and does.
+			if class := valveQueuedEffect(item); class == "MAY_END_OPEN" || class == "SELF_CLOSING_OPEN" {
 				continue
 			}
 			callCtx, stop := radio.request(ctx)
@@ -276,15 +311,17 @@ func (b *backend) cancelSelectedValve(w http.ResponseWriter, ctx context.Context
 		return
 	}
 	b.emitValveCancelEvents(ctx, eui, target.id)
-	writeValveCancelSuccess(w, eui, target, reason, valveISO(at), scope, dropped, jsvalue.Nil())
+	writeValveCancelSuccess(w, eui, target, reason, valveISO(at), scope, dropped, jsvalue.Nil(), droppedTimedCloses)
 }
 
-func writeValveCancelSuccess(w http.ResponseWriter, eui string, target cancellableValve, reason, at, scope string, dropped, collateral jsvalue.Value) {
+// writeValveCancelSuccess names the timed closes a cancel took out of the
+// queue only when there are any, so every other answer keeps 0.9's bytes.
+func writeValveCancelSuccess(w http.ResponseWriter, eui string, target cancellableValve, reason, at, scope string, dropped, collateral jsvalue.Value, droppedTimedCloses int) {
 	var queueStatus jsvalue.Value
 	if scope == "not_queued" {
 		queueStatus = jsvalue.Nil()
 	}
-	sendJSON(w, 200, jsvalue.Obj(
+	answer := jsvalue.Obj(
 		jsvalue.Property("status", jsvalue.Str("cancelled")),
 		jsvalue.Property("outcome", jsvalue.Str("cancelled")),
 		jsvalue.Property("confirmation", jsvalue.Str("queue_flushed")),
@@ -299,7 +336,11 @@ func writeValveCancelSuccess(w http.ResponseWriter, eui string, target cancellab
 		jsvalue.Property("collateral", collateral),
 		jsvalue.Property("transport_uncertain", jsvalue.Bool(false)),
 		jsvalue.Property("timestamp", jsvalue.Str(at)),
-	))
+	)
+	if droppedTimedCloses > 0 {
+		answer.Set(jsvalue.Property("dropped_timed_closes", jsvalue.Num(float64(droppedTimedCloses))))
+	}
+	sendJSON(w, 200, answer)
 }
 
 func (b *backend) markValveCancelled(ctx context.Context, eui, id, reason, at string, fullFlush bool, transport jsvalue.Value) error {
