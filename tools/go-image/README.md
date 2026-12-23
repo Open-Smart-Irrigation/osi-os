@@ -40,7 +40,7 @@ Gates 6 and 7 also need `--open-rule`. It says which rule holds for an opening w
 
 A second opening after a cut is red under every value. With `before` the result adds the reason: it is expected on the first image, because the durable opening comes with Go batch 2. Only openings from the cloud and from schedules get that reason, because `osi-edge` can send them again by itself. No code repeats an opening by hand or by the local timed action. If such a repeat or any foreign frame is among the frames too many, the result says that batch 2 does not explain it.
 
-A frame can also arrive after its cut was judged, or between two cuts. After the last cut and the two faults, gate 7 therefore listens for 150 s, empties ChirpStack's queue and judges all command frames of the run again. If that cannot be done the run is not judged, but a second opening that was already seen stays red. One second opening is no fault: after the cut at `daily open` the guest clock starts at another date, and if it passes 06:00 UTC before the end of the run, the daily check may open the valve again. Look at the clock in the guest's log before you call a second `daily open` a defect.
+A frame can also arrive after its cut was judged, or between two cuts. After the last cut and the two faults, gate 7 therefore listens for 150 s, empties ChirpStack's queue and judges all command frames of the run again. If that cannot be done the run is not judged, but a second opening that was already seen stays red. One second opening can be right: after the cut at `daily open` the guest clock starts at another date, and if it passes 06:00 UTC before the end of the run, the daily check may open the valve again. The gate therefore reads, in every later boot, the guest clock and when `osi-edge` first started. If 06:00 passed since then at least once for each extra `daily open`, that point is not judged, never passed. A clock that cannot be read explains nothing. A second `daily open` without it, and every other second opening, stays red.
 
 These are the kinds of opening in the source of `osi-edge`:
 
@@ -49,7 +49,7 @@ These are the kinds of opening in the source of `osi-edge`:
 | 1 | timed open by hand | `valve_commands.go`, `dispatchValve` | `timed open` |
 | 2 | timed open from the cloud (`VALVE_COMMAND`, `OPEN_FOR_DURATION`, `SET_STREGA_TIMED_ACTION`) | `sync_cloud_valve.go`, `dispatchValve` | `cloud open`, one for all three |
 | 3 | local timed action | `strega_routes.go`, `dispatchValve` | `timed action` |
-| 4 | daily check at 06:00 | `daily_schedule.go`, `dispatchValve` | `daily open` |
+| 4 | daily check at 06:00 | `daily_schedule.go`, `dispatchValve` | `daily open`. After the cut it turns red only if the restart itself repeats the opening: `osi-edge` runs the daily check only at 06:00, and a repeat after another 06:00 is not judged |
 | 5 | one-time schedule | `valve_once.go`, `dispatchValve` | `one-time open` |
 | 6 | weekly plan, the valve then opens by itself | `enqueuePlanPushAttempt` | none: sent twice, it writes the same plan again |
 | 7 | partial opening, port 27 | `sendStregaSetting`, `dispatchValveOpaque` | `partial opening`, from the cloud; the dashboard uses the same send function |
