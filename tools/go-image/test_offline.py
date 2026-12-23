@@ -173,6 +173,19 @@ class Offline(unittest.TestCase):
             code = gate1_zero_node.main(['--image', str(image), '--board', 'pi5', '--out', str(self.dir/'broken')])
         self.assertEqual(code, 2)
 
+    def test_card_size(self):
+        """The launcher rounds up to a power of two unless one exact size is asked for."""
+        from run import prepare
+        image, step = self.dir/'image.img', 512 << 10
+        make_image(self.root, image)
+        for wanted, size in ((None, 1 << (image.stat().st_size - 1).bit_length()), (27 * step, 27 * step)):
+            work = self.dir/f'card{wanted}'
+            work.mkdir()
+            prepare(image, work, None, load_boot=lambda *a, **k: None, card_bytes=wanted)
+            self.assertEqual((work/'sd.img').stat().st_size, size)
+        with self.assertRaises(ValueError):
+            prepare(image, work, None, load_boot=lambda *a, **k: None, card_bytes=4096)
+
     # ---- the card sheet's names
 
     def sheet(self):

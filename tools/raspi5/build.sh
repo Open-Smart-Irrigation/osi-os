@@ -24,6 +24,12 @@ install -m 644 "$here/rp1-gpio.h" hw/arm/rp1-gpio.h
 install -m 644 "$here/wm1302-i2c.h" hw/arm/wm1302-i2c.h
 install -m 644 "$here/pi5-wifi.c" hw/sd/pi5-wifi.c
 echo '#include "pi5-wifi.c"' >> hw/sd/sd.c
+# QEMU takes only powers of two. Above 2 GiB its card reports the capacity in
+# steps of 512 KiB, so each such size works; the 1.0 card size check needs them.
+old='if (blk_size > 0 && !is_power_of_2(blk_size)) {'
+new='if (blk_size > 0 \&\& (blk_size > SDSC_MAX_CAPACITY ? blk_size % (512 * KiB) != 0 : !is_power_of_2(blk_size))) {'
+[ "$(grep -cF "$old" hw/sd/sd.c)" = 1 ] || { echo 'hw/sd/sd.c: the card size check is not there exactly once' >&2; exit 1; }
+sed -i "s/$old/$new/" hw/sd/sd.c
 sed -i "s/'raspi4b.c'/'raspi4b.c', 'raspi5b.c'/" hw/arm/meson.build
 ./configure --target-list=aarch64-softmmu --disable-docs --disable-debug-info --disable-download --enable-fdt=system
 ninja -C build -j "${JOBS:-4}" qemu-system-aarch64
