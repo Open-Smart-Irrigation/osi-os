@@ -88,6 +88,8 @@ def outbound(gate, vm, seconds):
     # The proof that the capture sees what it is there to see.
     ask(vm, 'outbound control', f'curl -s -m 4 http://{CONTROL_ADDRESS}/ ; curl -s -m 8 http://{CONTROL_NAME}/', 60)
     control = capture.sent(vm.net_capture(), names, first=before)
+    # Each call may show up several times: curl's connection and lookup are sent again
+    # when nobody answers. Both targets are reserved names that no program uses.
     if not all(control['outbound'].pop(call, 0) for call in CONTROL_CALLS):
         raise NotJudged(f'the capture missed the deliberate calls: {sorted(control["outbound"])}')
 

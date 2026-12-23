@@ -54,7 +54,9 @@ def attempt(frame, time_servers):
     kind is 'time' for time sync with a server the image names, 'local' for
     what is named here as harmless, and 'outbound' for everything else.
     """
-    if frame[6:12] in EMULATOR:
+    # The emulator sends to the guest or to a group, never to itself: a frame with
+    # its address at both ends was sent by the guest under a borrowed one.
+    if frame[6:12] in EMULATOR and frame[:6] not in EMULATOR:
         return None
     try:
         return judge(frame, time_servers)

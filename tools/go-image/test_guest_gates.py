@@ -408,8 +408,8 @@ class CardSizes(Case):
 GUEST_MAC, SLIRP_MAC = b'\x02\0\0\0\0\1', bytes.fromhex('5255c0000202')
 
 
-def ether(kind, data, source=GUEST_MAC):
-    return SLIRP_MAC + source + struct.pack('>H', kind) + data
+def ether(kind, data, source=GUEST_MAC, to=None):
+    return (to or (GUEST_MAC if source == SLIRP_MAC else SLIRP_MAC)) + source + struct.pack('>H', kind) + data
 
 
 def ip4(source, target, proto, data, mac=GUEST_MAC):
@@ -486,6 +486,7 @@ class Gate3(Case):
             'neighbour': tcp(ME, '192.0.2.100', 443, 2), 'announcement': udp(ME, '239.255.255.250', 1900),
             'ARP': arp('203.0.113.7'), 'VLAN': ether(0x8100, b'\0\1' + syn[12:]), 'half a frame': syn[:30],
             'address of the emulator': tcp('192.0.2.2', '203.0.113.7', 443, 2),
+            'hardware address of the emulator': SLIRP_MAC + SLIRP_MAC + syn[12:],
             'IPv6': ip6('2001:db8::1', 6, struct.pack('>HHIIBBHHH', 1, 443, 1, 0, 0x50, 2, 1, 0, 0)),
             'IPv6 ping': ip6('2001:db8::1', 58, b'\x80' + bytes(7)),
         }
