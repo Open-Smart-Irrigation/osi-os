@@ -18,8 +18,8 @@ Before this pin, shipped images can create F2FS. Both Pi subtarget kernel
 configs enable built-in `CONFIG_F2FS_FS=y`; disabling the separate
 `kmod-fs-f2fs` package does not disable that built-in support. The pinned
 fstools revision `408c2cc4` chooses F2FS above 100 MiB. The full profiles
-allocate a 14 GiB root partition, leaving well over that threshold after
-squashfs. An existing ext4 overlay is reused, and a blank overlay at or
+of 0.9 allocate a 14 GiB root partition, leaving well over that threshold
+after squashfs. An existing ext4 overlay is reused, and a blank overlay at or
 below the threshold takes ext4 instead.
 
 The retained v0.8.0, v0.8.1 and v0.8.2 image build trees contain this same

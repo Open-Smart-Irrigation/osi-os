@@ -37,7 +37,10 @@ that invariant and is also chained from `scripts/verify-sync-flow.js`.
   and generated GUI feed output.
 - Root filesystem partition size must be `CONFIG_TARGET_ROOTFS_PARTSIZE=14336`
   for both Pi 5 and Pi 4 profiles, leaving room for 16GB-class SD cards while
-  avoiding the edge of nominal card capacity.
+  avoiding the edge of nominal card capacity. The 1.0 profiles (bcm2712 on
+  `foundation/1.0`, bcm2711) use 12288: with 14336 a card needs 94.4 % of a
+  nominal 16 GB, with 12288 it needs 81 % (12,960,399,360 bytes). The first
+  boot extends the partition to the end of the card in both cases.
 - `node-red-node-sqlite` must be built into both images. The native `sqlite3`
   module comes from this OpenWrt package, not from bundled npm modules.
 - `/srv/node-red` is the Node-RED runtime directory. Do not use
