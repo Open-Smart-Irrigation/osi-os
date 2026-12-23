@@ -669,6 +669,62 @@ class Gate3(Case):
         self.assertEqual(self.outbound(**{'default route': ''}), 2)
         self.assertEqual(self.outbound(**{'clean state': '0/1/0'}), 2)
 
+    RELAY = '104.248.8.210'
+    THEIRS = [lookup('log.tailscale.com'), tcp(ME, RELAY, 443, 2), udp(ME, '192.0.2.2', 5351)]
+
+    def tailscale(self, state='NeedsLogin', runs=False, calls=THEIRS, before=(), **changes):
+        vm = StandInGuest({'clean state': '0/0/0', 'time servers': TIME, 'watch': '', 'default route': 'default',
+                           'tailscaled runs': '7' if runs else (1, ''), 'relay servers': self.RELAY,
+                           'tailscale state': state, 'tailscale traffic': ''} | changes, self.dir)
+        pcap(vm.net_capture(), QUIET)
+
+        def late(frames, answer=''):
+            return lambda _: pcap(vm.net_capture(), frames, 'ab') or answer
+        vm.answers['outbound control'] = late(CONTROL)
+        vm.answers['tailscaled runs'] = lambda _, a=vm.answers['tailscaled runs']: late(before)(_) or a
+        vm.answers['start tailscaled'] = late([*calls, QUIET[1]])
+        self.gate(lambda g: gate3.tailscale(g, vm, *gate3.outbound(g, vm, 1)))
+        self.steps = [label for label, _ in vm.scripts]
+        return self.result['exit']
+
+    def test_tailscale_without_a_login(self):
+        self.assertEqual(self.tailscale(), 0, self.result)
+        self.assertEqual(self.result['facts']['calls of the tailscaled the harness started'],
+                         {'name lookup log.tailscale.com at 192.0.2.3': 1, 'TCP connection to 104.248.8.210:443': 1,
+                          'UDP 5000 to 192.0.2.2:5351': 1})
+        self.assertEqual([a['kind'] for a in self.result['allowed_changes']], ['agreed'])
+        self.assertLess(self.steps.index('outbound control'), self.steps.index('start tailscaled'))
+
+    def test_any_other_state_is_red(self):
+        for state in ('"NeedsLogin"', "'NeedsLogin'", '', 'NoState', 'Running', 'Stopped', 'needslogin', 'NeedsLogin\nx'):
+            for runs in (False, True):
+                with self.subTest(state, runs=runs):
+                    self.assertEqual(self.tailscale(state=state, runs=runs, calls=()), 1)
+                    self.assertEqual(len(self.red), 1)
+                    self.assertIn('bare word NeedsLogin', self.red[0])
+
+    def test_tailscale_excuses_nobody_else(self):
+        name = 'nothing else tries to reach anybody during the Tailscale check'
+        for text, frame in {
+                'its login server': lookup('controlplane.tailscale.com'), 'a longer name': lookup('log.tailscale.com.example'),
+                'the log server at another resolver': lookup('log.tailscale.com', '203.0.113.1'),
+                'another address': tcp(ME, '203.0.113.7', 443, 2), 'a relay at another port': tcp(ME, self.RELAY, 80, 2),
+                'another port of the router': udp(ME, '192.0.2.2', 1900), 'port mapping elsewhere': udp(ME, '203.0.113.7', 5351),
+                'the farm cloud': lookup('cloud.example.com')}.items():
+            with self.subTest(text):
+                self.assertEqual((self.tailscale(calls=[*self.THEIRS, frame]), self.red), (1, [name]))
+        # Its own calls before it was started by the harness, or in an image that runs it anyway.
+        for frame in self.THEIRS:
+            self.assertEqual((self.tailscale(before=[frame]), self.red), (1, [name]))
+            self.assertIn('before the start: ', self.result['checks'][-1]['detail'])
+            self.assertEqual((self.tailscale(before=[frame], runs=True), self.red), (1, [name]))
+        self.assertEqual((self.tailscale(**{'relay servers': ''}), self.red), (1, [name]))
+
+    def test_tailscale_that_runs_from_the_start(self):
+        self.assertEqual(self.tailscale(runs=True), 0)
+        self.assertNotIn('start tailscaled', self.steps)
+        self.assertEqual(self.result['allowed_changes'], [])
+
     def test_certificate_patch(self):
         roots = (gatelib.REPO/gate3.ROOTS).read_bytes()
         offset, patch = gate3.certificate_patch(b'program' + roots + b'rest', roots, b'NEW\n')
@@ -855,6 +911,33 @@ class Scripts(Case):
         self.assertFalse(gatelib.wait_until(vm, 'c', gatelib.IDENTITY_SETTLED, 1, 1))
         vm.tool('uci', 'echo authoritative\n')
         self.assertTrue(gatelib.wait_until(vm, 'd', gatelib.IDENTITY_SETTLED, 1, 1))
+
+    def test_tailscale_state(self):
+        """The gate's own loop, with stand-ins for tailscale and jsonfilter as the image has them."""
+        login = gatelib.REPO/'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/libexec/osi-tailscale-login.sh'
+        self.assertIn(f'$({gate3.TAILSCALE_STATE})', login.read_text())
+        binary = self.dir/'tailscaled'
+        binary.write_bytes(b'\x7fELF\0\0"IPv4": "203.0.113.9",\n\0{\n"IPv4": "104.248.8.210",\n"IPv6": "2604:a880:0::1"\n}\0')
+        vm = HostShell(self.dir, **{gate3.TAILSCALED: binary, '/etc/init.d/tailscale': 'true'})
+        vm.boots, vm.net_capture = 1, lambda boot=None: self.dir/'net.pcap'
+        vm.tool('pidof', 'exit 1\n')
+        vm.tool('sleep', f'echo "$@" >>{self.dir}/slept\n')
+        vm.tool('tailscale', f"""[ "$*" = 'status --json' ] || exit 9
+n=$(wc -l <{self.dir}/slept)
+if [ $n = 0 ]; then exit 1; fi
+if [ $n = 1 ]; then echo '{{"BackendState":"NoState"}}'; else cat {self.dir}/state; fi
+""")
+        vm.tool('jsonfilter', """[ "$*" = '-e @.BackendState' ] && sed -n 's/.*"BackendState":"\\(.*\\)".*/\\1/p'\n""")
+        calls = [tcp(ME, '203.0.113.9', 443, 2), tcp(ME, '104.248.8.210', 443, 2)]
+        for state, end in (('NeedsLogin', 0), ('\\"NeedsLogin\\"', 1), ('Running', 1), ('', 1)):
+            with self.subTest(state):
+                (self.dir/'slept').write_text('')
+                (self.dir/'state').write_text(f'{{"BackendState":"{state}"}}\n')
+                pcap(self.dir/'net.pcap', calls)
+                self.gate(lambda g: gate3.tailscale(g, vm, set(), len(calls)))
+                self.assertEqual((self.result['exit'], self.open), (end, []), self.result)
+                self.assertEqual(self.result['facts']['relay servers compiled into tailscaled'], 3)
+                self.assertEqual(len((self.dir/'slept').read_text().split()), 150 if state == '' else 3)
 
     def test_radio_settings(self):
         vm = HostShell(self.dir, **{'/dev/spidev*': '/dev/null'})
