@@ -255,6 +255,16 @@ def config_files(gateway, linked):
     }
 
 
+def link_to(root, url, token):
+    """Let a linked farm know a test server instead of the invalid one it was linked to; whether it is linked."""
+    with closing(sqlite3.connect(root/FARM)) as db, db:
+        linked, = db.execute('SELECT count(*) FROM sync_link_state WHERE linked=1').fetchone()
+        db.execute('UPDATE sync_link_state SET server_url=? WHERE linked=1', (url,))
+        db.execute("UPDATE users SET server_url=?,server_sync_token=?,server_sync_token_expires_at=1827619200000 "
+                   "WHERE auth_mode='server'", (url, token))
+    return bool(linked)
+
+
 def change_uci(root, package, kind, option, value):
     """Set one option of the first section of a kind, or remove it with None."""
     path = root/'etc/config'/package

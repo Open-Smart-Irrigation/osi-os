@@ -175,12 +175,8 @@ class Bench:
 
     def to_cloud(self, root, cloud):
         """Let a linked farm know the test server instead of the invalid one it was linked to."""
-        with closing(sqlite3.connect(root/farm.FARM)) as db, db:
-            if db.execute('SELECT count(*) FROM sync_link_state WHERE linked=1').fetchone()[0]:
-                farm.change_uci(root, 'osi-server', 'osi_server', 'allow_private_target', '1')
-                db.execute('UPDATE sync_link_state SET server_url=? WHERE linked=1', (gate6.LOOPBACK_URL,))
-                db.execute("UPDATE users SET server_url=?,server_sync_token=?,server_sync_token_expires_at="
-                           "1827619200000 WHERE auth_mode='server'", (gate6.LOOPBACK_URL, cloud.token))
+        if farm.link_to(root, gate6.LOOPBACK_URL, cloud.token):
+            farm.change_uci(root, 'osi-server', 'osi_server', 'allow_private_target', '1')
         if (root/farm.MANIFEST).is_file():
             farm.seal(root)
 
@@ -345,8 +341,8 @@ class Emulator(Bench):
     def __init__(self, gate, args):
         super().__init__(gate, args)
         gate.deviation('STAND-IN: the cards are written by import_card.py, not by scripts/card-import')
-        self.lacking = None
-        self.rootfs = args.rootfs or import_card.unpack_root(args.image, self.scratch/'rootfs')
+        self.lacking = None         # import_guards.missing(), asked once
+        self.rootfs = import_card.unpack_root(args.image, self.scratch/'rootfs')     # the guards of what boots, no other's
         self.image_files, self.image_root = (self.rootfs,), self.rootfs
         if args.host_tool and args.old_image:
             self.host_tool(import_card.unpack_root(args.old_image, self.scratch/'rootfs-0.9'), self.rootfs)
@@ -395,15 +391,14 @@ class Emulator(Bench):
                 card.unlink(missing_ok=True)
 
     def need_guards(self):
-        """No imported card boots on an image that does not obey the two holds: such a card would start the radio and
-        the cloud with a copied farm. Asked before the first card is written."""
+        """No imported card is written or booted for an image that is not proven to obey the two holds: such a card
+        would start the radio and the cloud with a copied farm. main() asks before the first row, guest() again. No
+        option goes around it."""
         if self.lacking is None:
-            self.lacking = import_guards.missing(self.rootfs)
-            self.gate.fact('start-up guards the image lacks', self.lacking)
-            for reason in [] if self.lacking else import_guards.compare(self.rootfs, self.args.start_up):
-                self.gate.deviation(f'host only: {reason}')
+            self.lacking = import_guards.missing(self.rootfs, self.args.start_up, self.args.edge_sha256)
+            self.gate.fact('guards the image lacks or does not prove', self.lacking)
         if self.lacking:
-            raise NotJudged('nothing was booted; the image lacks ' + '; '.join(self.lacking))
+            raise NotJudged('no card was written and nothing was booted; missing: ' + '; '.join(self.lacking))
 
     need_start_up = need_guards
 
@@ -512,9 +507,11 @@ def main(argv=None):
     p.add_argument('--region', choices=('EU868', 'US915'), help='what the radio model of --qemu can run')
     p.add_argument('--source', type=Path, nargs='+', help='folders of make_source_card.py, for row 1')
     p.add_argument('--old-image', type=Path, help='the 0.9 factory image, for rows 33 to 35')
-    p.add_argument('--rootfs', type=Path, help='unpacked root of the image; with --stand-in the root of 0.9')
+    p.add_argument('--rootfs', type=Path, help='with --stand-in: the unpacked root of 0.9')
     p.add_argument('--start-up', default=import_guards.START_UP, metavar='COMMIT',
-                   help='the commit whose start-up files the image has to carry for more than a "host only" result')
+                   help='the commit whose start-up files the image has to carry, byte for byte')
+    p.add_argument('--edge-sha256', metavar='SHA256',
+                   help='the accepted osi-edge release that has to be in the image; without it nothing is written or booted')
     p.add_argument('--stand-in', action='store_true', help='test the checks in a sandbox; boots nothing')
     p.add_argument('--osi-edge', type=Path, help='with --stand-in: an osi-edge for this host')
     p.add_argument('--chirpstack', type=Path, help='with --stand-in: ChirpStack 4.20.2 for this host')
@@ -529,8 +526,8 @@ def main(argv=None):
     a = p.parse_args(argv)
     if a.stand_in and not (a.rootfs and a.osi_edge and a.chirpstack):
         p.error('--stand-in needs --rootfs, --osi-edge and --chirpstack')
-    if a.breaks and not a.stand_in:
-        p.error('--break needs --stand-in')
+    if (a.breaks or a.rootfs) and not a.stand_in:
+        p.error('--break and --rootfs need --stand-in')
     board = BOARDS[a.board]
     if a.region:
         board = dataclasses.replace(board, radio_regions=(a.region,))
@@ -538,6 +535,8 @@ def main(argv=None):
     def body(gate):
         bench = (StandIn if a.stand_in else Emulator)(gate, a)
         try:
+            if not a.stand_in:
+                bench.need_guards()         # before any row: some write cards without booting them
             run_rows(gate, bench, a.rows)
         finally:
             if not a.keep:

@@ -2,11 +2,13 @@
 """Does an image obey the two holds of an imported card? Without that no imported card may boot on it (OS lead,
 2026-12-23), not even in the emulator: such an image starts the radio and the cloud with a copied farm.
 
-missing() reads the unpacked root file system of the image and then asks the image's own state library, in the image's
-own shell, about a card in every state. compare() says whether the start-up files are those of a commit, because only
-a result on the agreed start-up and with both guards in osi-edge is more than "host only".
+missing() is every reason why this is not proven, and any reason means that no card is written:
+  the start-up files of the image are, byte for byte, those of the commit the caller names;
+  the image's own state library gives the right answer about a card in every state, in the image's own shell;
+  osi-edge is an accepted release and holds a held card and an old command when it runs (import_go_guards.py).
+A name in a file proves nothing. The words are still read, because they say best what an image without guards lacks.
 
-  import_guards.py ROOTFS [COMMIT]
+  import_guards.py ROOTFS COMMIT SHA256-OF-OSI-EDGE
 """
 from pathlib import Path
 import re
@@ -15,8 +17,10 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True
+import import_go_guards  # noqa: E402
+
 REPO = Path(__file__).resolve().parents[2]
-START_UP = 'bca0e46a72a87d70e18d0e0778e670a51ebb699d'     # the start-up part of item 14b as pinned on 2026-12-23
+START_UP = 'e17b9682a66a2867b95e3a16038a066ac50248d8'     # the start-up part of item 14b as pinned on 2026-12-23
 LIBRARY, FIRST_CHECK, BOOTSTRAP = 'usr/libexec/osi-import-state.sh', 'etc/uci-defaults/00_osi_import_check', 'etc/init.d/osi-bootstrap'
 # Init script -> the class it has to ask for. The first five are on every image; the others count when they are there.
 CLASSES = (('osi-edge', 'edge'), ('chirpstack', 'chirpstack'), ('chirpstack-concentratord', 'concentratord'),
@@ -27,7 +31,6 @@ CLASSES = (('osi-edge', 'edge'), ('chirpstack', 'chirpstack'), ('chirpstack-conc
            ('chirpstack-udp-forwarder-slot1', 'transmit'), ('chirpstack-udp-forwarder-slot2', 'transmit'),
            ('chirpstack-gateway-mesh', 'transmit'), ('chirpstack-device-profiles', 'profiles'))
 ALWAYS = 5
-IN_EDGE = {'the held state': b'import_held', 'the age of cloud commands': b'issued_before_import'}
 # State -> (holds and manifest name on the card, classes that may start). 5.1 of the design.
 STATES = {
     'ready': (('etc/osi-import.hold', 'data/db/farming.db.osi-recovery', 'data/osi-import/manifest'), ()),
@@ -63,8 +66,14 @@ def asks_first(script, wanted):
     return bool(call) and LIBRARY in script and (opened < 0 or call.start() < opened)
 
 
-def missing(rootfs):
-    """What the image lacks, [] when it obeys the holds."""
+def missing(rootfs, commit=START_UP, edge=None):
+    """What the image lacks or does not prove, [] when it obeys the holds. The slowest proof comes last."""
+    return (words_missing(rootfs) or foreign(rootfs, commit) or wrong_answers(rootfs)
+            or import_go_guards.missing(rootfs, edge))
+
+
+def words_missing(rootfs):
+    """The guards that are not even written down. Finding them proves nothing."""
     rootfs, out = Path(rootfs), []
     library = code(rootfs/LIBRARY)
     for function in ('osi_import_state', 'osi_import_allows'):
@@ -86,7 +95,7 @@ def missing(rootfs):
                 r'/usr/bin/(chirpstack-(concentratord|mqtt-forwarder|udp-forwarder|gateway-mesh)|osi-edge\b)', code(path)) \
                 and path.name != 'osi-bootstrap':
             out.append(f'a guard in /etc/init.d/{path.name}, which nobody listed')
-    return out or wrong_answers(rootfs)
+    return out
 
 
 ASK = f'. /{LIBRARY}; echo "state $(osi_import_state)"; for c in transmit concentratord chirpstack profiles identityd edge; do ' \
@@ -118,32 +127,27 @@ def wrong_answers(rootfs):
     return out
 
 
-def compare(rootfs, commit=START_UP):
-    """Why a result on this image is "host only"; [] when it has the start-up files of the commit and both guards."""
+def foreign(rootfs, commit):
+    """The start-up files that are not, byte for byte, those of the commit; the commit has to contain START_UP."""
     def git(*words):
         return subprocess.run(['git', '-C', REPO, *words], capture_output=True)
     if git('merge-base', '--is-ancestor', START_UP, commit).returncode:
-        return [f'{commit} does not contain {START_UP}']
+        return [f'a start-up that contains {START_UP}: {commit} does not']
     out = []
     names = git('ls-tree', '-r', '--name-only', commit, 'conf/full_raspberrypi_bcm27xx_bcm2712/files', 'edge/package/files',
                 'feeds/chirpstack-openwrt-feed/chirpstack').stdout.decode().splitlines()
-    places = {LIBRARY: None, FIRST_CHECK: None, BOOTSTRAP: None} | {f'etc/init.d/{name}': None for name, _ in CLASSES}
-    for place in places:
+    for place in (LIBRARY, FIRST_CHECK, BOOTSTRAP, *(f'etc/init.d/{name}' for name, _ in CLASSES)):
         if not (Path(rootfs)/place).is_file():
-            continue
+            continue            # words_missing() names what has to be there
         service = place.rsplit('/', 1)[1]
         found = [n for n in names if n.endswith(f'/files/{place}') or (
             n.startswith('feeds/') and n.endswith(f'/files/{service}.init'))]
         if (Path(rootfs)/place).read_bytes() not in [git('show', f'{commit}:{n}').stdout for n in found]:
-            out.append(f'/{place} is not that of {commit}')
-    binary = Path(rootfs)/'usr/bin/osi-edge'
-    data = binary.read_bytes() if binary.is_file() else b''
-    return out + [f'osi-edge has no guard for {what}' for what, mark in IN_EDGE.items() if mark not in data]
+            out.append(f'/{place} as in {commit}')
+    return out
 
 
 if __name__ == '__main__':
-    lacking = missing(sys.argv[1])
+    lacking = missing(*sys.argv[1:4])
     print('\n'.join(f'missing: {item}' for item in lacking) or 'the image has the guards')
-    if not lacking:
-        print('\n'.join(f'host only: {item}' for item in compare(*sys.argv[1:3])) or 'start-up and guards are the agreed ones')
     sys.exit(bool(lacking))

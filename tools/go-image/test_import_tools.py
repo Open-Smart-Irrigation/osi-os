@@ -177,6 +177,9 @@ start_service() {{
 """
 
 
+FOREIGN = import_guards.foreign
+
+
 class Guards(Folder):
     def setUp(self):
         super().setUp()
@@ -185,18 +188,36 @@ class Guards(Folder):
         self.put(import_guards.BOOTSTRAP, '. /usr/libexec/osi-import-state.sh\nstart() {\n\tstage_a\n}\n')
         for name, wanted in import_guards.CLASSES[:import_guards.ALWAYS]:
             self.put(f'etc/init.d/{name}', GUARDED.format(wanted, name))
-        patch = mock.patch.object(import_guards, 'wrong_answers', return_value=[])
-        self.answers = patch.start()
-        self.addCleanup(patch.stop)
+        self.proofs = {}
+        for owner, name in ((import_guards, 'wrong_answers'), (import_guards, 'foreign'), (import_guards.import_go_guards, 'missing')):
+            patch = mock.patch.object(owner, name, return_value=[])
+            self.proofs[name] = patch.start()
+            self.addCleanup(patch.stop)
 
     def put(self, name, text):
         (self.folder/name).parent.mkdir(parents=True, exist_ok=True)
         (self.folder/name).write_text(text)
 
-    def test_a_guarded_image_is_asked_for_its_answers(self):
+    def test_words_alone_are_no_guard(self):
         self.assertEqual(import_guards.missing(self.folder), [])
-        self.answers.return_value = ['the right answer']
-        self.assertEqual(import_guards.missing(self.folder), ['the right answer'])
+        for name, proof in self.proofs.items():
+            with self.subTest(name):
+                proof.return_value = ['the proof']
+                self.assertEqual(import_guards.missing(self.folder), ['the proof'])
+                proof.return_value = []
+
+    def test_a_start_up_file_with_one_other_byte_is_foreign(self):
+        name = 'etc/init.d/osi-edge'
+        text = subprocess.run(['git', '-C', import_guards.REPO, 'show', f'HEAD:edge/package/files/{name}'], check=True,
+                              capture_output=True, text=True).stdout
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(import_guards, 'START_UP', 'HEAD'):
+            script = Path(folder)/name
+            script.parent.mkdir(parents=True)
+            script.write_text(text)
+            self.assertEqual(FOREIGN(folder, 'HEAD'), [])
+            script.write_text(text + '#')
+            self.assertEqual(FOREIGN(folder, 'HEAD'), [f'/{name} as in HEAD'])
+            self.assertIn('does not', FOREIGN(folder, '0' * 40)[0])
 
     def test_each_missing_file_is_named(self):
         for name in (import_guards.LIBRARY, import_guards.FIRST_CHECK, import_guards.BOOTSTRAP,
