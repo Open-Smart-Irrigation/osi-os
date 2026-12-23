@@ -1,0 +1,227 @@
+"""Gate 1 and the card sheet check against small images made here.
+
+Each defect starts from an image that passes and must turn the gate red.
+"""
+import contextlib
+import gzip
+import io
+import json
+import os
+import shutil
+import struct
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import check_card_sheet
+import gate1_zero_node
+
+HERE = Path(__file__).resolve().parent
+FEED = HERE.parent.parent/'feeds/chirpstack-openwrt-feed/chirpstack'
+
+
+def write(root, name, text='x\n', mode=0o644):
+    path = root/name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(text if isinstance(text, bytes) else text.encode())
+    path.chmod(mode)
+
+
+def good_rootfs(root):
+    write(root, 'usr/lib/opkg/status', 'Package: busybox\n\nPackage: osi-edge\n\nPackage: sqlite3-cli\n')
+    write(root, 'usr/bin/osi-edge', b'\x7fELF gateway', 0o755)
+    write(root, 'usr/bin/sqlite3', b'\x7fELF command line', 0o755)
+    write(root, 'usr/lib/node-red/gui/index.html', '<html>')
+    write(root, 'usr/share/node-red/codecs/a_decoder.js')
+    write(root, 'etc/nginx/conf.d/node-red.locations')
+    (root/'srv/node-red').mkdir(parents=True)
+    # The settings pages: the real files of this tree, and stand-ins for LuCI's own.
+    menu = root/'usr/share/luci/menu.d'
+    menu.mkdir(parents=True)
+    shutil.copy(FEED/'luci-app-chirpstack/root/usr/share/luci/menu.d/luci-app-chirpstack.json', menu)
+    app = FEED/'luci-app-chirpstack-concentratord-target-rpi'
+    shutil.copy(app/'root/usr/share/luci/menu.d/luci-app-chirpstack-concentratord.json', menu)
+    write(root, 'usr/share/luci/menu.d/luci-base.json', json.dumps({
+        'admin/system': {'title': 'System'},
+        'admin/system/admin': {'title': 'Administration'},
+        'admin/system/admin/password': {'title': 'Router Password',
+                                        'action': {'type': 'view', 'path': 'system/password'}}}))
+    write(root, 'www/luci-static/resources/view/system/password.js')
+    write(root, 'www/luci-static/resources/ui.js', "E('button', {}, [ _('Save & Apply') ])")
+    write(root, check_card_sheet.RADIO[1], (app/'htdocs/luci-static/resources/view/chirpstack/concentratord.js').read_text())
+    # The sheet expects the page to show the gateway's own ID; today's page does not (see test_today).
+    write(root, check_card_sheet.RADIO[0], page() + "\nfs.exec('/usr/bin/gateway-id'); _('Gateway ID')\n")
+
+
+def page():
+    return (FEED/'luci-app-chirpstack-concentratord/htdocs/luci-static/resources/chirpstack-concentratord.js').read_text()
+
+
+def make_image(root, path, compressed=False):
+    squash = path.with_suffix('.squashfs')
+    subprocess.run(['mksquashfs', root, squash, '-all-root', '-noappend', '-no-progress', '-quiet'], check=True,
+                   stdout=subprocess.DEVNULL)
+    data = squash.read_bytes()
+    squash.unlink()
+    mbr = bytearray(512)
+    struct.pack_into('<II', mbr, 454, 8, 8)
+    struct.pack_into('<II', mbr, 470, 64, (len(data) + 511) // 512)
+    mbr[510:] = b'\x55\xaa'
+    image = bytes(mbr).ljust(64 * 512, b'\0') + data
+    path.write_bytes(gzip.compress(image) if compressed else image)
+
+
+class Offline(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(dir=Path.cwd())
+        self.addCleanup(folder.cleanup)
+        self.dir = Path(folder.name)
+        self.root = self.dir/'rootfs'
+        good_rootfs(self.root)
+        # Stands in for scripts/verify-go-image.sh, which has its own controls.
+        self.verifier(0)
+
+    def verifier(self, code):
+        write(self.dir, 'source/scripts/verify-go-image.sh',
+              f'[ -e "$4/usr/bin/osi-edge" ] && [ "$6" = arm64 ] || exit 9\n'
+              f'[ {code} = 0 ] || echo "FAIL rootfs: stand-in"\necho "verify: done"\nexit {code}\n')
+
+    def run_gate(self, main, *extra, compressed=False):
+        image, out = self.dir/'image.img', self.dir/f'out{len(list(self.dir.glob("out*")))}'
+        make_image(self.root, image, compressed)
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = main(['--image', str(image), '--board', 'pi5', '--out', str(out), *extra])
+        result = json.loads((out/'result.json').read_text())
+        self.assertEqual(result['exit'], code)
+        self.assertFalse((out/'work').exists())
+        return code, result
+
+    def gate1(self, *extra, go='true', compressed=False):
+        return self.run_gate(gate1_zero_node.main, '--source', str(self.dir/'source'), '--go', go, *extra,
+                             compressed=compressed)
+
+    def red(self, result):
+        return [c['name'] for c in result['checks'] if not c['ok']]
+
+    def test_good_image_passes(self):
+        for compressed in (False, True):
+            code, result = self.gate1(compressed=compressed)
+            self.assertEqual((code, self.red(result), len(result['checks'])), (0, [], 3))
+
+    def test_node_in_the_tree_is_red(self):
+        def link(root):
+            (root/'usr/bin/js').symlink_to('/opt/bin/node')
+        defects = {
+            'node binary': lambda r: write(r, 'usr/bin/node', b'\x7fELF', 0o755),
+            'node binary elsewhere': lambda r: write(r, 'opt/tools/node', b'\x7fELF', 0o755),
+            'npm': lambda r: write(r, 'usr/bin/npm', '#!/bin/sh\n', 0o755),
+            'renamed runtime': lambda r: write(r, 'usr/libexec/helper', b'\x7fELF NODE_OPTIONS NODE_MODULE_VERSION'),
+            'link to node': link,
+            'node-red program': lambda r: write(r, 'usr/lib/node_modules/node-red/red.js'),
+            'node-red folder': lambda r: write(r, 'opt/node-red/red.js'),
+            'sqlite3 module': lambda r: write(r, 'srv/node-red/node_modules/sqlite3/lib/sqlite3.js'),
+            'sqlite3 addon': lambda r: write(r, 'usr/lib/x/node_sqlite3.node', b'\x7fELF'),
+            'renamed addon': lambda r: write(r, 'usr/lib/x/db.so', b'\x7fELF napi_register_module_v1'),
+            'package.json': lambda r: write(r, 'usr/share/x/package.json', '{"name":"sqlite3"}'),
+        }
+        for name, change in defects.items():
+            with self.subTest(name):
+                shutil.rmtree(self.root)
+                good_rootfs(self.root)
+                change(self.root)
+                code, result = self.gate1()
+                self.assertEqual((code, self.red(result)),
+                                 (1, ['no path of the root filesystem belongs to Node.js']))
+
+    def test_node_package_is_red(self):
+        for name in ('node', 'node-npm', 'node-red', 'node-sqlite3', 'nodejs20', 'npm', 'libnode115'):
+            with self.subTest(name):
+                write(self.root, 'usr/lib/opkg/status', f'Package: busybox\n\nPackage: {name}\n')
+                code, result = self.gate1()
+                self.assertEqual((code, self.red(result)), (1, ['no Node.js package is installed']))
+        write(self.root, 'usr/lib/opkg/status', '')
+        write(self.root, 'lib/apk/db/installed', 'P:busybox\nP:node-sqlite3\n')
+        self.assertEqual(self.gate1()[0], 1)
+
+    def test_manifest(self):
+        manifest = self.dir/'image.manifest'
+        manifest.write_text('busybox - 1.36\nosi-edge - 1.0.0\nsqlite3-cli - 3.46\n')
+        self.assertEqual(self.gate1('--manifest', str(manifest))[0], 0)
+        manifest.write_text(manifest.read_text() + 'node - 20.18.3\n')
+        code, result = self.gate1('--manifest', str(manifest))
+        self.assertEqual((code, len(self.red(result))), (1, 2))
+
+    def test_verifier_is_heard(self):
+        self.verifier(1)
+        code, result = self.gate1()
+        self.assertEqual((code, self.red(result)), (1, ['verify-go-image.sh accepts source and root filesystem']))
+
+    def test_what_cannot_be_judged(self):
+        code, result = self.gate1(go='no-such-go-command')
+        self.assertEqual((code, self.red(result)), (2, []))
+        write(self.dir, 'source/scripts/verify-go-image.sh', 'exec sleep 5\n')
+        with mock.patch.object(gate1_zero_node, 'VERIFIER_SECONDS', 0.2):
+            self.assertEqual(self.gate1()[0], 2)
+        self.verifier(0)
+        (self.root/'usr/lib/opkg/status').unlink()
+        self.assertEqual(self.gate1()[0], 2)
+        image = self.dir/'broken.img'
+        image.write_bytes(b'\0' * 4096)
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = gate1_zero_node.main(['--image', str(image), '--board', 'pi5', '--out', str(self.dir/'broken')])
+        self.assertEqual(code, 2)
+
+    # ---- the card sheet's names
+
+    def sheet(self):
+        code, result = self.run_gate(check_card_sheet.main)
+        return code, [c['detail'] for c in result['checks']][0]
+
+    def test_sheet_names(self):
+        self.assertEqual(self.sheet(), (0, ''))
+
+    def test_changed_names_are_listed(self):
+        menu = 'usr/share/luci/menu.d/'
+
+        def replace(name, old, new):
+            def change(root):
+                text = (root/name).read_text()
+                self.assertIn(old, text)
+                write(root, name, text.replace(old, new))
+            return change
+        radio, view = check_card_sheet.RADIO
+        defects = {
+            'System': replace(menu + 'luci-base.json', '"System"', '"Device"'),
+            'Administration': replace(menu + 'luci-base.json', '"Administration"', '"Admin"'),
+            'a password page': replace(menu + 'luci-base.json', 'system/password', 'system/other'),
+            'ChirpStack': replace(menu + 'luci-app-chirpstack.json', '"ChirpStack"', '"LoRa"'),
+            'Concentratord': replace(menu + 'luci-app-chirpstack-concentratord.json', '"Concentratord"', '"Radio"'),
+            'Slot 1': replace(menu + 'luci-app-chirpstack-concentratord.json', '"Slot 1"', '"Slot A"'),
+            'the radio page': lambda r: (r/view).unlink(),
+            'Enabled': replace(radio, "_('Enabled')", "_('On')"),
+            'a tab for each chipset': replace(radio, 'm.tabbed = true', 'm.tabbed = false'),
+            'Save & Apply': replace('www/luci-static/resources/ui.js', 'Save & Apply', 'Store'),
+            'Gateway ID': replace(radio, "_('Gateway ID')", "_('ID')"),
+        }
+        for name, change in defects.items():
+            with self.subTest(name):
+                shutil.rmtree(self.root)
+                good_rootfs(self.root)
+                change(self.root)
+                code, detail = self.sheet()
+                self.assertEqual(code, 1)
+                self.assertIn(name, detail)
+
+    def test_today(self):
+        """The page as it is in the tree: every name but the Gateway ID at the bottom."""
+        write(self.root, check_card_sheet.RADIO[0], page())
+        code, detail = self.sheet()
+        self.assertEqual(code, 1)
+        self.assertTrue(detail.startswith('Gateway ID: only an input field of the SX1301 tab'), detail)
+        self.assertTrue(detail.endswith('shows none for SX1302 / SX1303'), detail)
+
+
+if __name__ == '__main__':
+    unittest.main()
