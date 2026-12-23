@@ -8,6 +8,12 @@ EXTRA_COMMANDS="ready"
 EXTRA_HELP="\tready\tCheck whether identityd owns a live consumer lock"
 
 start_service() {
+	if [ -f /usr/libexec/osi-import-state.sh ]; then
+		. /usr/libexec/osi-import-state.sh
+		osi_import_allows identityd || return 1
+	elif [ -e /etc/osi-import.hold ] || [ -L /etc/osi-import.hold ]; then
+		return 1
+	fi
 	for suffix in .osi-recovery .legacy-device-fk-repair.lock .legacy-device-fk-writer-hold; do
 		if [ -e "/data/db/farming.db$suffix" ] || [ -L "/data/db/farming.db$suffix" ]; then
 			logger -t osi-identityd "HELD: database recovery; identity supervisor remains stopped"

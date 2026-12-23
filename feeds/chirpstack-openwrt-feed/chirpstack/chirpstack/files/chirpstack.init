@@ -82,6 +82,12 @@ configuration() {
 }
 
 start_service() {
+	if [ -f /usr/libexec/osi-import-state.sh ]; then
+		. /usr/libexec/osi-import-state.sh
+		osi_import_allows chirpstack || return 1
+	elif [ -e /etc/osi-import.hold ] || [ -L /etc/osi-import.hold ]; then
+		return 1
+	fi
 	# The first-boot file that sets the API secret is still there, so it failed
 	# in this boot: the secret is missing, or it changes on the next boot. Do
 	# not start on it. The caller that provisions waits for the API and does

@@ -1,5 +1,11 @@
 #!/bin/sh
 
+# An imported card keeps the gateway_id that the host checked.
+if [ -f /usr/libexec/osi-import-state.sh ]; then
+    . /usr/libexec/osi-import-state.sh
+    [ "$(osi_import_state)" = none ] || exit 0
+fi
+
 [ -f /usr/libexec/osi-gateway-identity.sh ] && . /usr/libexec/osi-gateway-identity.sh
 
 resolve_fallback_gateway_id() {

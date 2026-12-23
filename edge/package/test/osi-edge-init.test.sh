@@ -223,6 +223,11 @@ printf 'CHIRPSTACK_APP_SENSORS=%s\n' "${CHIRPSTACK_APP_SENSORS:-}"
 FAKE
 chmod +x "$root/fake-edge"
 for command in fresh import; do
+    # provision_import runs only while stage A of an import is under way.
+    if [ "$command" = import ]; then
+        osi_import_state() { echo started; }
+        export OSI_IMPORT_STAGE_A=1
+    fi
     (provision_$command) > "$root/provision-$command"
     case "$command" in fresh) want=fresh ;; import) want=import-key-only ;; esac
     grep -Fxq "args=provision $want" "$root/provision-$command" ||

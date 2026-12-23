@@ -100,9 +100,9 @@ tls_check_exec() {
 # The identity the service and the provision commands receive: the identity
 # helper first, then the persisted UCI values.
 edge_identity() {
-    if ! command -v gateway_identity_heal >/dev/null 2>&1 || ! gateway_identity_heal; then
-        if command -v gateway_identity_resolve >/dev/null 2>&1; then gateway_identity_resolve || true; fi
-    fi
+    # The helper can write UCI, so an imported card that is not confirmed gets
+    # the persisted values only.
+    edge_identity_from_helper
     device_eui="${GATEWAY_IDENTITY_DEVICE_EUI:-$(uci -q get osi-server.cloud.device_eui 2>/dev/null || echo "")}"
     device_eui_source="${GATEWAY_IDENTITY_DEVICE_EUI_SOURCE:-$(uci -q get osi-server.cloud.device_eui_source 2>/dev/null || echo "persisted")}"
     device_eui_confidence="${GATEWAY_IDENTITY_DEVICE_EUI_CONFIDENCE:-$(uci -q get osi-server.cloud.device_eui_confidence 2>/dev/null || echo "provisional")}"
@@ -122,7 +122,40 @@ edge_recovery_held() {
     return 1
 }
 
+[ -f /usr/libexec/osi-import-state.sh ] && . /usr/libexec/osi-import-state.sh
+
+# An image without the state library has no imported cards.
+edge_import_state() {
+    if command -v osi_import_state >/dev/null 2>&1; then
+        osi_import_state
+    elif [ -e /etc/osi-import.hold ] || [ -L /etc/osi-import.hold ]; then
+        echo invalid
+    else
+        echo none
+    fi
+}
+
+edge_identity_from_helper() {
+    case "$(edge_import_state)" in
+        none|confirmed) ;;
+        *)
+            unset GATEWAY_IDENTITY_DEVICE_EUI GATEWAY_IDENTITY_DEVICE_EUI_SOURCE \
+                GATEWAY_IDENTITY_DEVICE_EUI_CONFIDENCE GATEWAY_IDENTITY_DEVICE_EUI_LAST_VERIFIED_AT
+            return 0 ;;
+    esac
+    if ! command -v gateway_identity_heal >/dev/null 2>&1 || ! gateway_identity_heal; then
+        if command -v gateway_identity_resolve >/dev/null 2>&1; then gateway_identity_resolve || true; fi
+    fi
+}
+
 start_service() {
+    # In state "held" osi-edge runs its own held branch.
+    edge_start_status=1
+    if command -v osi_import_allows >/dev/null 2>&1; then
+        osi_import_allows edge || return 1
+    elif [ "$(edge_import_state)" != none ]; then
+        return 1
+    fi
     edge_start_status=0
     if edge_recovery_held; then
         edge_start_status=1
@@ -235,5 +268,24 @@ provision_exec() {
     DEVICE_EUI="$device_eui" DEVICE_EUI_CONFIDENCE="$device_eui_confidence" exec "$PROG" provision "$1"
 }
 
-provision_fresh() { provision_exec fresh; }
-provision_import() { provision_exec import-key-only; }
+# An imported card is never provisioned from fresh.
+provision_fresh() {
+    if [ "$(edge_import_state)" != none ]; then
+        logger -t osi-edge "provision_fresh refused: this card carries an import"
+        return 1
+    fi
+    provision_exec fresh
+}
+
+# For stage A alone: a second run could issue a second key. The refusal is the
+# line osi-edge itself prints for it. osi-edge must check this gateway's files,
+# not those of a folder named in the caller's environment.
+provision_import() {
+    if [ "${OSI_IMPORT_STAGE_A:-}" != 1 ] || [ "$(edge_import_state)" != started ]; then
+        logger -t osi-edge "OSI_IMPORT REFUSED hold_state_invalid"
+        echo "OSI_IMPORT REFUSED hold_state_invalid"
+        return 1
+    fi
+    unset OSI_EDGE_DATA_ROOT OSI_IMPORT_STAGE_A
+    provision_exec import-key-only
+}

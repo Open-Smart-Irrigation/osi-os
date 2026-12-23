@@ -2,6 +2,13 @@
 
 [ -f /usr/libexec/osi-gateway-identity.sh ] && . /usr/libexec/osi-gateway-identity.sh
 
+import_state=none
+if [ -f /usr/libexec/osi-import-state.sh ]; then
+    . /usr/libexec/osi-import-state.sh
+    import_state="$(osi_import_state)"
+fi
+
+if [ "$import_state" = none ]; then
 gateway_identity_resolve || true
 gateway_identity_persist || true
 
@@ -37,6 +44,11 @@ set osi-server.cloud.openagri_weather_current_cache_minutes=30
 set osi-server.cloud.openagri_weather_forecast_cache_minutes=120
 commit osi-server
 EOF
+else
+    # An imported card keeps its copied values, above all its identity and its
+    # ChirpStack ids. Only the version belongs to this image.
+    uci -q set osi-server.cloud.firmware_version='1.0.0' && uci -q commit osi-server || exit 1
+fi
 
 # journal-v2-media-defaults begin
 # Preserve operator sizing and root overrides when this provisioning step is rerun.

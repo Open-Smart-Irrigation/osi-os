@@ -143,7 +143,9 @@ conf_rule_sx1302() {
 			antenna_gain=$antenna_gain
 	EOF
 
-	if [ "$gateway_id" != "" ]; then
+	# Stage A of an import reads the EUI of the radio itself. With this line the
+	# concentratord would report the copied value instead.
+	if [ "$gateway_id" != "" ] && [ "${OSI_IMPORT_STAGE_A:-}" != "1" ]; then
 	   	echo "gateway_id=\"$gateway_id\"" >> /var/etc/$config_name/concentratord.toml
 	fi
 
@@ -173,7 +175,13 @@ conf_rule_sx1302() {
 
 	# Copy channel config
 	cp /etc/chirpstack-concentratord/sx1302/examples/channels_$channel_plan.toml /var/etc/$config_name/channels.toml
-	cp /etc/chirpstack-concentratord/sx1302/examples/region_$region_config.toml /var/etc/$config_name/region.toml
+	# Stage A reads the EUI only. With GPS time the radio can send beacons
+	# even when the forwarder is off. EU868 has only beacons in this file.
+	if [ "${OSI_IMPORT_STAGE_A:-}" = "1" ]; then
+		: > "/var/etc/$config_name/region.toml" || exit 1
+	else
+		cp /etc/chirpstack-concentratord/sx1302/examples/region_$region_config.toml /var/etc/$config_name/region.toml
+	fi
 }
 
 conf_rule_2g4() {

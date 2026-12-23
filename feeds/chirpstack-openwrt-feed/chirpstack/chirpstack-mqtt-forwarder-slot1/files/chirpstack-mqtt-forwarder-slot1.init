@@ -12,6 +12,12 @@ configuration() {
 }
 
 start_service() {
+	if [ -f /usr/libexec/osi-import-state.sh ]; then
+		. /usr/libexec/osi-import-state.sh
+		osi_import_allows transmit || return 1
+	elif [ -e /etc/osi-import.hold ] || [ -L /etc/osi-import.hold ]; then
+		return 1
+	fi
 	[ "$(uci get $PACKAGE_NAME.@global[0].enabled)" != "1" ] && return 1
 
 	configuration
