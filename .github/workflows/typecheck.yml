@@ -1,7 +1,7 @@
 name: GUI Typecheck & Unit Tests
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, foundation/1.0 ]
   pull_request:
     branches: [ main, master ]
 defaults:
@@ -38,7 +38,9 @@ jobs:
       - run: npm run typecheck
       - run: npm run test:unit
       - run: npm run demo:test
+      # Builds the 0.9 offline deploy bundle. 1.0 ships the GUI inside the image.
       - name: Release GUI package smoke
+        if: github.ref_name != 'foundation/1.0'
         run: node scripts/run-mobile-tension-build-matrix.mjs --release-only
       - name: Conditional irrigation browser tests
         run: npm run test:browser:conditional

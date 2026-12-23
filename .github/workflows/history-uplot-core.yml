@@ -1,7 +1,7 @@
 name: History uPlot Core
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, foundation/1.0 ]
   pull_request:
     branches: [ main, master ]
 jobs:

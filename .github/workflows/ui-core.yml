@@ -1,7 +1,7 @@
 name: UI Core Vendor Parity
 on:
   push:
-    branches: [ main ]
+    branches: [ main, foundation/1.0 ]
   pull_request:
     branches: [ main ]
 jobs:
