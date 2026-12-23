@@ -227,14 +227,23 @@ def hooks_off(gate, vm, when):
                ', '.join(found) or ('/__test/ready answers' if ready else ''))
 
 
-def restart_at(vm, clock, stage=''):
+def restart_at(vm, clock, rows=''):
     """Stop the service, set the guest clock and stage rows; the service stays stopped."""
     must(vm, 'stop service', """/etc/init.d/osi-edge stop
 for i in $(seq 1 60); do pidof osi-edge >/dev/null || exit 0; sleep 1; done
 exit 1""", 150)
     must(vm, 'set clock', f"date -s '{clock}' && [ \"$(date +%z)\" = +0000 ]")
-    if stage:
-        must(vm, 'stage rows', f"sqlite3 -batch -bail -cmd '.timeout 5000' {DB} <<'SQL'\n{stage}\nSQL")
+    if rows:
+        stage(vm, rows)
+
+
+def stage(vm, rows):
+    must(vm, 'stage rows', f"sqlite3 -batch -bail -cmd '.timeout 5000' {DB} <<'SQL'\n{rows}\nSQL")
+
+
+def next_day(vm):
+    """A day ahead, so that every step moves the clock forward."""
+    return (datetime.strptime(must(vm, 'date', 'date +%Y-%m-%d'), '%Y-%m-%d') + timedelta(days=1)).strftime('%Y-%m-%d')
 
 
 def watch(vm, timers, day, seconds, **sources):
@@ -255,8 +264,7 @@ def judge_guest(gate, vm, cloud, phases=PHASES):
     sources = {'cloud': cloud, 'mqtt': MQTT} if cloud is not None else {}
     if cloud is not None:
         must(vm, 'listen', f"mosquitto_sub -v -t 'devices/#' >{MQTT} 2>/dev/null & sleep 2; pidof mosquitto_sub")
-    # A day ahead, so that every step moves the clock forward.
-    day = (datetime.strptime(must(vm, 'date', 'date +%Y-%m-%d'), '%Y-%m-%d') + timedelta(days=1)).strftime('%Y-%m-%d')
+    day = next_day(vm)
     judged = [t for t in TIMERS if cloud is not None or not t.linked]
     seen = {}
     for clock, times, seconds in phases:

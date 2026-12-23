@@ -13,8 +13,8 @@ import gate7_power_cut as gate7
 import gatelib
 from gate7_power_cut import SENSOR, VALVE
 from gatelib import NotJudged
-from test_gate5_timers import GateCase
-from test_gate6_interrupted_command import request, server
+from test_gate5_timers import GateCase, SOURCES
+from test_gate6_interrupted_command import CHANGE, request, server
 
 EMPTY = types.SimpleNamespace(items=(), error='')
 OPEN = (7, 2, '410A')
@@ -49,7 +49,9 @@ class CutCase(GateCase):
         self.sensor, self.valve = mock.Mock(), mock.Mock(frames=[], counter=0)
         self.sensor.send.side_effect = lambda payload: self.reading()
         self.cloud = server()
-        self.bench = gate7.Bench(self.gate, self.vm, self.cloud, 'p', self.valve, self.sensor)
+        self.vm.sql("INSERT INTO gateway_health_samples(gateway_device_eui,sampled_at) VALUES"
+                    "('g','2026-01-01T00:00:00.000Z'),('g','2026-01-01T00:01:00.000Z')")
+        self.bench = gate7.Bench(self.gate, self.vm, self.cloud, 'p', self.valve, self.sensor, 'before')
         for name, value in (('tune_in', mock.Mock()), ('_chirpstack_queue', lambda *a: EMPTY),
                             ('login', lambda *a: True), ('http', lambda *a, **k: (201, ''))):
             self.patch(gate7, name, value)
@@ -61,14 +63,56 @@ class CutCase(GateCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def reading(self):
-        self.vm.sql(f"INSERT INTO device_data(deveui,recorded_at,ambient_temperature) VALUES('{SENSOR}','x',1)")
+    def reading(self, age='0 seconds'):
+        self.vm.sql("INSERT INTO device_data(deveui,recorded_at,ambient_temperature) "
+                    f"VALUES('{SENSOR}',strftime('%Y-%m-%dT%H:%M:%fZ','now','{age}'),1)")
+
+    LOSE = "DELETE FROM gateway_health_samples WHERE sampled_at LIKE '%01:00.000Z'"
+
+    def lost_row(self, name, cut):
+        """The control every cut needs: it takes a row that was on the card long before."""
+        after = self.after_cut
+        self.after_cut = lambda: (after(), self.vm.sql(self.LOSE))
+        cut()
+        self.assertEqual(self.red(), [f'{name}: rows older than a minute are still there'])
 
     def unjudged(self):
         return [u['name'] for u in self.gate.unjudged]
 
 
 class AfterACut(CutCase):
+    def setUp(self):
+        super().setUp()
+        self.bench.remember()
+
+    def test_only_old_rows_are_asked_for(self):
+        self.reading('-59 seconds')
+        self.reading('-61 seconds')
+        before = len(self.bench.rows)
+        self.assertEqual(len(self.bench.remember()), before + 1)
+
+    def test_control_an_id_that_is_given_out_again_is_another_row(self):
+        self.vm.sql(self.LOSE + "; UPDATE gateway_health_samples SET sampled_at='2026-01-01T00:02:00.000Z'")
+        gate7.recovered(self.bench, 'x')
+        self.assertEqual(self.red(), ['x: rows older than a minute are still there'])
+        self.assertIn('2 of 2', next(c['detail'] for c in self.gate.checks if not c['ok']))
+
+    def test_without_an_old_row_nothing_is_judged(self):
+        self.bench.rows.clear()
+        with self.assertRaisesRegex(NotJudged, 'no row was old enough'):
+            gate7.recovered(self.bench, 'x')
+
+    def test_control_a_marked_log_line_is_lost_at_a_later_cut(self):
+        self.bench.lines = {10.0, 20.0}
+        self.vm.answers['marked lines'] = (0, 'x osi-gate7: line 10.00\nx osi-gate7: line 20.00')
+        gate7.recovered(self.bench, 'x')
+        self.assertEqual(self.red(), [])
+        self.vm.answers['marked lines'] = (0, 'x osi-gate7: line 20.00')
+        gate7.recovered(self.bench, 'x')
+        self.assertEqual(self.red(), ['x: the marked log lines from before the idle cut are still there'])
+        gate7.recovered(self.bench, 'y')        # the next cut answers for its own losses
+        self.assertEqual(len(self.red()), 1)
+
     def test_a_healthy_gateway_passes(self):
         self.assertTrue(gate7.recovered(self.bench, 'x'))
         self.assertEqual(self.red(), [])
@@ -106,8 +150,6 @@ class AfterACut(CutCase):
 class Idle(CutCase):
     def setUp(self):
         super().setUp()
-        self.vm.sql("INSERT INTO gateway_health_samples(gateway_device_eui,sampled_at) VALUES('g','2026-01-01T00:00:00.000Z'),"
-                    "('g','2026-01-01T00:01:00.000Z')")
         self.vm.answers.update({'quiet': (0, '200.00'), 'log file': (0, gate7.LOG_FILE), 'mark log': self.mark,
                                 'marked lines': lambda shell: (0, '\n'.join(self.lines))})
         self.uptime, self.lines = 100.0, []
@@ -127,11 +169,34 @@ class Idle(CutCase):
         gate7.cut_idle(self.bench)
         self.assertEqual((self.red(), self.unjudged()), ([], []))
         self.vm.stop.assert_called_once_with(cut=True)
+        # The youngest marked line was written just before the cut, after the long call.
+        ages = self.gate.facts['system log: age in seconds of the lines before the cut that are there']
+        self.assertEqual((len(ages), ages[0]), (16, 20))
+        self.assertEqual(self.bench.lines, {105.0 + 5*i for i in range(8)})     # 60 s and older at the cut
 
     def test_control_an_old_row_is_lost(self):
-        self.after_cut = lambda: self.vm.sql("DELETE FROM gateway_health_samples WHERE sampled_at LIKE '%01:00.000Z'")
-        gate7.cut_idle(self.bench)
-        self.assertEqual(self.red(), ['idle: rows older than a minute are still there'])
+        self.lost_row('idle', lambda: gate7.cut_idle(self.bench))
+
+    def test_without_an_old_row_there_is_no_cut(self):
+        self.vm.sql('DELETE FROM gateway_health_samples')
+        with self.assertRaisesRegex(NotJudged, 'no row is old enough'):
+            gate7.cut_idle(self.bench)
+        self.vm.stop.assert_not_called()
+
+    def test_an_open_command_or_a_waiting_frame_is_not_idle(self):
+        waiting = types.SimpleNamespace(items=('frame',), error='')
+        with mock.patch.object(gate7, '_chirpstack_queue', lambda *a: waiting), self.assertRaises(NotJudged):
+            gate7.cut_idle(self.bench)
+        self.vm.sql("INSERT INTO valve_actuation_expectations(expectation_id,device_eui,commanded_at,"
+                    "commanded_duration_seconds,expected_close_at,volume_source,created_at) "
+                    f"VALUES('e','{VALVE}','x',600,'x','none','x')")
+        with self.assertRaises(NotJudged):
+            gate7.cut_idle(self.bench)
+        self.vm.stop.assert_not_called()
+
+    def test_a_log_without_an_old_line_is_not_judged(self):
+        with self.assertRaisesRegex(NotJudged, 'no marked log line was old enough'):
+            gate7.judge_log(self.gate, {150.0}, {150.0}, 200.0)
 
     def test_quiet_means_two_equal_readings_of_the_log(self):
         del self.vm.answers['quiet']
@@ -187,7 +252,7 @@ class Idle(CutCase):
 class Uplink(CutCase):
     def setUp(self):
         super().setUp()
-        self.reading()
+        self.reading('-5 minutes')
         self.patch(gate7.threading, 'Timer', lambda seconds, call, args: mock.Mock(start=lambda: call(*args)))
 
     def test_pass(self):
@@ -195,13 +260,22 @@ class Uplink(CutCase):
         self.assertEqual((self.red(), self.unjudged()), ([], []))
 
     def test_the_last_reading_may_be_lost_but_not_the_one_before(self):
-        lose = "DELETE FROM device_data WHERE rowid>(SELECT max(rowid)-{} FROM device_data)"
-        self.after_cut = lambda: self.vm.sql(lose.format(1))
+        lose = "DELETE FROM device_data WHERE id=(SELECT {}(id) FROM device_data)"
+        self.after_cut = lambda: self.vm.sql(lose.format('max'))
         gate7.cut_uplink(self.bench)
         self.assertEqual(self.red(), [])
-        self.after_cut = lambda: self.vm.sql(lose.format(3))
+        self.assertIn('no (', self.gate.facts['uplink: the reading itself survived'])
+
+    def test_control_an_earlier_reading_is_lost_and_the_last_one_is_there(self):
+        """As many readings as before, but not the same ones."""
+        self.after_cut = lambda: self.vm.sql('DELETE FROM device_data WHERE id=(SELECT min(id) FROM device_data)')
         gate7.cut_uplink(self.bench)
-        self.assertEqual(self.red(), ['uplink: earlier readings are still there'])
+        self.assertEqual(self.red(), ['uplink: rows older than a minute are still there',
+                                      'uplink: earlier readings are still there'])
+        self.assertEqual(self.gate.facts['uplink: the reading itself survived'], 'yes')
+
+    def test_control_an_old_row_is_lost(self):
+        self.lost_row('uplink', lambda: gate7.cut_uplink(self.bench))
 
     def test_missed_cuts(self):
         for answer in ((None, (b'uplink', b'10.00 13.50')), (None, (b'boot', b'10.00 10.10')), (1, '')):
@@ -213,20 +287,24 @@ class Uplink(CutCase):
         self.assertEqual(self.red(), [])
 
 
-class TimedOpen(CutCase):
+class Opening(CutCase):
+    """The valve gets `frame` when it is asked for, on any path."""
+    frame = OPEN
+
     def setUp(self):
         super().setUp()
-        self.vm.answers['open valve'] = (0, '')
         self.valve.listen.side_effect = self.listen
         self.valve.send.side_effect = self.report
-        self.record = True
+        self.arrives = True
+        self.queue = types.SimpleNamespace(items=('frame',), error='')
+        self.patch(gate7, '_chirpstack_queue', lambda *a: self.queue)
 
     def listen(self, seconds):
         self.clock.sleep(seconds)
-        if self.valve.frames or not self.record:
+        if self.valve.frames or not self.arrives:
             return []
-        self.valve.frames.append(OPEN)
-        return [OPEN]
+        self.valve.frames.append(self.frame)
+        return [self.frame]
 
     def report(self, payload):
         state = 'OPEN' if payload == gate7.OPENED else 'CLOSED'
@@ -234,15 +312,32 @@ class TimedOpen(CutCase):
         if state == 'CLOSED':
             self.vm.sql("UPDATE valve_actuation_expectations SET observed_close_at='x' WHERE observed_open_at IS NOT NULL")
 
-    def expectation(self, opened="'x'"):
+    def expectation(self, opened="'x'", minutes=10, transport='{"attempted_at":"x"}', key='e'):
         self.vm.sql("INSERT INTO valve_actuation_expectations(expectation_id,device_eui,commanded_at,"
-                    "commanded_duration_seconds,expected_close_at,volume_source,created_at,observed_open_at) "
-                    f"VALUES('e','{VALVE}','x',600,'x','none','x',{opened})")
+                    "commanded_duration_seconds,expected_close_at,volume_source,created_at,observed_open_at,transport_json) "
+                    f"VALUES('{key}','{VALVE}','x',{60*minutes},'x','none','x',{opened},'{transport}')")
 
-    def run_cut(self):
-        with mock.patch.object(gate7, 'http', lambda *a, **k: (200, '')):
+
+class TimedOpen(Opening):
+    def run_cut(self, status=200):
+        with mock.patch.object(gate7, 'http', lambda *a, **k: (status, '')):
             gate7.cut_timed_open(self.bench)
         return self.red()
+
+    def test_control_an_old_row_is_lost(self):
+        self.expectation()
+        self.lost_row('timed open', self.run_cut)
+
+    def test_an_open_that_is_refused_is_not_cut(self):
+        with self.assertRaisesRegex(NotJudged, 'not accepted'):
+            self.run_cut(409)
+        self.vm.stop.assert_not_called()
+
+    def test_control_the_open_valve_is_not_shown_after_the_boot(self):
+        self.expectation()
+        report = self.report
+        self.valve.send.side_effect = lambda payload: payload == gate7.OPENED or report(payload)
+        self.assertEqual(self.run_cut(), ['timed open: the gateway shows the open valve after the boot'])
 
     def test_pass(self):
         self.expectation()
@@ -269,15 +364,96 @@ class TimedOpen(CutCase):
         self.after_cut = lambda: self.valve.frames.append((8, 2, '40'))
         self.assertEqual(self.run_cut(), ['timed open: the valve gets one timed open and no other command'])
 
-    def test_a_lost_record_is_a_finding(self):
-        self.assertEqual(self.run_cut(), [])
-        self.assertEqual(len(self.gate.findings), 1)
+    def test_control_a_bare_close_after_the_boot(self):
+        self.expectation()
+        self.after_cut = lambda: self.valve.frames.append((8, 1, '30'))
+        self.assertEqual(self.run_cut(), ['timed open: the valve gets one timed open and no other command'])
+
+    def test_a_lost_record_follows_the_opening_rule(self):
+        name = 'timed open: the record of the open is still there'
+        for rule, red, findings, unjudged in (('before', [], 1, []), (CHANGE, [name], 0, []), (None, [], 0, [name])):
+            self.gate.checks, self.gate.findings, self.gate.unjudged = [], [], []
+            self.valve.frames.clear()
+            self.bench.rule = rule
+            self.assertEqual((self.run_cut(), len(self.gate.findings), self.unjudged()), (red, findings, unjudged))
 
     def test_an_open_that_never_arrives_is_not_cut(self):
-        self.record = False
+        self.arrives = False
         with self.assertRaises(NotJudged):
             self.run_cut()
         self.vm.stop.assert_not_called()
+
+
+class OtherOpenings(Opening):
+    """The open comes by the timed action, from the cloud, from a one-time schedule or from the daily check."""
+
+    def setUp(self):
+        super().setUp()
+        self.bench.rule = CHANGE
+        self.patch(gate7, 'http', lambda *a, **k: (200, ''))
+        self.vm.answers.update({'stop service': (0, ''), 'set clock': (0, ''), 'start service': (0, ''),
+                                'gateway eui': (0, '0016c001f1000001')})
+
+    def each(self):
+        for name, (minutes, _) in gate7.OPENINGS.items():
+            if name != 'timed open':
+                self.gate.checks = []
+                self.valve.frames.clear()
+                self.frame = (7, 2, f'41{minutes:02X}')
+                self.vm.sql('DELETE FROM valve_actuation_expectations')
+                self.expectation(minutes=minutes)
+                yield name, minutes
+
+    def test_pass(self):
+        for name, _ in self.each():
+            gate7.STEPS[name](self.bench)
+            self.assertEqual((self.red(), self.unjudged()), ([], []), name)
+        self.assertEqual(self.vm.stop.call_count, 4)
+        self.assertEqual([c['payload']['duration_minutes'] for c in self.cloud.commands.values()], [2])
+        self.assertEqual(self.vm.sql("SELECT duration_minutes FROM valve_schedules WHERE kind='ONCE' AND "
+                                     "once_state='PENDING' AND enabled=1"), '3')
+        self.assertEqual(self.vm.sql('SELECT duration_minutes FROM irrigation_schedules'), '4')
+
+    def test_control_second_frame_or_lost_or_second_record(self):
+        for name, minutes in self.each():
+            again = [lambda: self.valve.frames.append((8, 2, f'41{minutes:02X}')),
+                     lambda: self.vm.sql('DELETE FROM valve_actuation_expectations'),
+                     lambda: self.vm.sql("UPDATE valve_actuation_expectations SET transport_json='{}'"),
+                     lambda: self.expectation(minutes=minutes, key='second')]
+            for what, red in zip(again, ('the valve gets one timed open and no other command',
+                                         *['the record of the open is still there']*2, 'the gateway knows of one open')):
+                self.gate.checks = []
+                self.valve.frames.clear()
+                self.vm.sql('DELETE FROM valve_actuation_expectations')
+                self.expectation(minutes=minutes)
+                self.after_cut = what
+                gate7.STEPS[name](self.bench)
+                self.assertEqual(self.red(), [f'{name}: {red}'])
+                self.vm.sql(self.UNSTAGE)
+            self.after_cut = lambda: None
+
+    UNSTAGE = ("DELETE FROM valve_schedules; DELETE FROM irrigation_schedules; "
+                    "DELETE FROM device_data WHERE deveui='A840410000000005'; DELETE FROM devices WHERE "
+                    "deveui='A840410000000005'; UPDATE devices SET irrigation_zone_id=NULL; DELETE FROM irrigation_zones")
+
+    def test_control_an_old_row_is_lost(self):
+        for name, _ in self.each():
+            self.bench.rows.clear()
+            self.vm.sql("INSERT OR REPLACE INTO gateway_health_samples(id,gateway_device_eui,sampled_at) "
+                        "VALUES(2,'g','2026-01-01T00:01:00.000Z')")
+            self.after_cut = lambda: None
+            self.lost_row(name, lambda: gate7.STEPS[name](self.bench))
+
+    def test_an_open_that_never_reaches_chirpstack_is_not_cut(self):
+        self.queue = EMPTY
+        with self.assertRaisesRegex(NotJudged, 'no open reached ChirpStack'):
+            gate7.STEPS['cloud open'](self.bench)
+        self.vm.stop.assert_not_called()
+
+    def test_every_path_of_the_source_has_a_cut(self):
+        calls = [line for path in SOURCES.glob('*.go') if not path.name.endswith('_test.go')
+                 for line in path.read_text().splitlines() if '.dispatchValve(' in line]
+        self.assertEqual(len(calls), len(gate7.OPENINGS))
 
 
 class Sync(CutCase):
@@ -285,7 +461,7 @@ class Sync(CutCase):
         super().setUp()
         self.vm.sql('DELETE FROM sync_outbox;' + ''.join(
             "INSERT INTO sync_outbox(event_uuid,aggregate_type,aggregate_key,op,payload_json,occurred_at) "
-            f"VALUES('{i}','ZONE','z','ZONE_UPSERTED','{{}}','x');" for i in 'abc'))
+            f"VALUES('{i}','ZONE','z','ZONE_UPSERTED','{{}}','2026-01-01T00:00:00.000Z');" for i in 'abc'))
 
     def batch(self, ids, done=False):
         return request('/api/v1/sync/edge/events', {'events': [{'eventUuid': i} for i in ids]}, done, self.clock.now)
@@ -310,6 +486,14 @@ class Sync(CutCase):
     def test_pass(self):
         self.assertEqual((self.run_cut('abc'), self.unjudged()), ([], []))
         self.assertIsNone(self.cloud.hold)
+
+    def test_control_an_old_row_is_lost(self):
+        self.lost_row('sync', lambda: self.run_cut('abc'))
+
+    def test_an_event_of_the_last_minute_may_be_lost(self):
+        self.vm.sql("UPDATE sync_outbox SET occurred_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','-50 seconds') "
+                    "WHERE event_uuid='c'")
+        self.assertEqual(self.run_cut('ab'), [])
 
     def test_control_a_lost_event(self):
         self.assertEqual(self.run_cut('ab'), ['sync: every event that waited at the cut reaches the server afterwards',
@@ -341,6 +525,14 @@ class Boot(CutCase):
         self.run_cut()
         self.assertEqual((self.red(), self.unjudged()), ([], []))
 
+    def test_control_an_old_row_is_lost(self):
+        self.lost_row('boot', self.run_cut)
+
+    def test_control_the_gateway_does_not_come_back(self):
+        self.vm.answers['api up'] = (1, '')
+        self.run_cut()
+        self.assertEqual(self.red(), ['boot: the gateway boots and its dashboard server answers'])
+
     def test_a_server_that_answers_already_is_a_missed_cut(self):
         self.run_cut(api='printf 401')
         self.assertEqual((self.red(), self.unjudged()), ([], ['cut at boot']))
@@ -360,8 +552,16 @@ class Order(CutCase):
         with self.assertRaises(NotJudged):
             gate7.judge_guest(self.bench, {'idle': lambda bench: None, 'boot': self.fail})
 
-    def test_the_five_points(self):
-        self.assertEqual(tuple(gate7.STEPS), gate7.CUTS)
+    def test_the_points_and_the_openings(self):
+        self.assertEqual(list(gate7.STEPS), ['idle', 'uplink', 'timed open', 'sync', 'boot', 'timed action',
+                                             'cloud open', 'one-time open', 'daily open'])
+        self.assertLessEqual(set(gate7.OPENINGS), set(gate7.STEPS))
+
+    def test_without_the_opening_rule_the_run_is_not_judged(self):
+        self.bench.rule = None
+        gate7.judge_guest(self.bench, {}, {})
+        self.gate.check('everything else', True)
+        self.assertEqual(self.gate.code(), gatelib.UNJUDGED)
 
     def test_a_fault_that_is_not_judged_does_not_stop_the_next(self):
         ran = []
@@ -438,7 +638,7 @@ class FiveKills(FaultCase):
         keeper = self.procd()
         gate7.five_kills(self.bench)
         self.assertEqual((self.red(), keeper.runs), ([], 6))
-        kills = next(iter(self.gate.facts.values()))
+        kills = self.gate.facts['five kills: uptime of the kill, killed process, new process, uptime of its appearance']
         self.assertEqual(len({killed for _, killed, _, _ in kills}), 5)
 
     def test_control_the_respawn_rule_of_the_image_today(self):
