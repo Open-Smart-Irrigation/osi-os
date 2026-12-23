@@ -40,7 +40,8 @@ from radio_suite import (Channel, JOIN_DRAIN_WINDOW, LSN50, Radio, SENSOR, STREG
 LOOPBACK_URL = 'http://127.0.0.1:18080'
 WINDOW = 45          # seconds to listen after an uplink
 OPEN_PORT = 2        # STREGA timed action: 41 and the minutes, closes by itself
-COMMAND_PORTS = (1, OPEN_PORT)      # port 1 carries a bare open or close
+# Every port whose frames move the valve: a bare open or close, the timed action, partial opening, flushing.
+COMMAND_PORTS = (1, OPEN_PORT, 27, 28)
 # The first channel of each region the radio model can run.
 CHANNELS = {'EU868': Channel(868100000, 125000, 7), 'US915': Channel(902300000, 125000, 7)}
 SEND_TRIES = 6
@@ -403,16 +404,21 @@ def judge_open(gate, name, answers, frames, stored=None, owner=True, rule=None):
         gate.check(f'{name}: the answer is not "applied"', first['result'] != 'APPLIED', first)
 
 
-def queue_open(cloud, gateway, minutes, actor):
-    """Offer a timed open at every poll from now on; its id."""
+def queue_command(cloud, gateway, actor, kind, effect, **payload):
+    """Offer a command for the valve at every poll from now on; its id."""
     event = str(uuid.uuid4())
-    key = f'irrigation:manual:{VALVE}:cloud:{event}'
-    payload = {'device_eui': VALVE, 'duration_minutes': minutes, 'effect_key': key}
+    key = f'{effect}:{event}'
+    payload = {'device_eui': VALVE, 'effect_key': key, **payload}
     outer = {'eventUuid': event, 'effectKey': key, 'leasedToGateway': gateway, 'aggregateType': 'DEVICE',
              'aggregateKey': VALVE}
     if actor:
         outer['actorUserUuid'] = payload['actor_user_uuid'] = actor
-    return cloud.queue('OPEN_FOR_DURATION', payload, **outer)
+    return cloud.queue(kind, payload, **outer)
+
+
+def queue_open(cloud, gateway, minutes, actor):
+    return queue_command(cloud, gateway, actor, 'OPEN_FOR_DURATION', f'irrigation:manual:{VALVE}:cloud',
+                         duration_minutes=minutes)
 
 
 # phase of the open | stored result | answers waiting
