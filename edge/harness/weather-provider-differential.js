@@ -5,7 +5,7 @@
 // the golden that TestWeatherProviderModuleDifferential compares the Go port
 // with.
 //
-// node weather-provider-differential.js OUT PRELOAD CHECKER NODE_MODULES
+// node weather-provider-differential.js OUT PRELOAD CHECKER NODE_MODULES [--writers]
 //
 // Run it under the pinned Node 20.18.3, in a box with no network but lo, with
 // PRELOAD loaded first (--require). OUT must not exist; its parent must.
@@ -29,7 +29,8 @@ const NODE_RED = path.join(ROOT, 'conf/full_raspberrypi_bcm27xx_bcm2712/files/us
 const MODULE = path.join(NODE_RED, 'osi-weather-provider/index.js');
 const DB_HELPER = path.join(NODE_RED, 'osi-db-helper');
 const SEED = path.join(ROOT, 'database/farming.db');
-const SCENARIOS = path.join(ROOT, 'edge/go/cmd/osi-edge/testdata/weather-provider/scenarios.json');
+const writers = process.argv.at(-1) === '--writers';
+const SCENARIOS = path.join(ROOT, 'edge/go/cmd/osi-edge/testdata', writers ? 'weather-writers' : 'weather-provider', 'scenarios.json');
 // osi-weather-provider/index.js at f7466016 (and at dc878ef9).
 const MODULE_BLOB = '0ab6b38b11fd1af0cf2451b15d1c944a65f659fb';
 const NODE_VERSION = 'v20.18.3';
@@ -118,7 +119,7 @@ async function parent() {
     fs.mkdirSync(dir);
     const log = path.join(dir, 'guard.jsonl');
     const env = { PATH: '/usr/bin', HOME: dir, TZ: 'UTC', LANG: 'C.UTF-8', NODE_PATH: NODE_MODULES, NODE_EXTRA_CA_CERTS: CA, OSI_WEATHER_GUARD_LOG: log, OSI_WEATHER_GUARD_TARGET: TARGET };
-    const child = spawn(process.execPath, ['--require', PRELOAD, __filename, '--child', String(index), dir], { env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+    const child = spawn(process.execPath, ['--require', PRELOAD, __filename, '--child', String(index), dir, ...(writers ? ['--writers'] : [])], { env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
     let stdout = '', stderr = '', results = null, seenRequests = 0;
     child.stdout.on('data', (d) => { stdout += d; });
     child.stderr.on('data', (d) => { stderr += d; });
@@ -174,7 +175,12 @@ async function child() {
   const setup = new osiDb.Database(dbPath);
   for (const sql of scenario.sql) await setup.run(sql, []);
   const results = [];
-  for (const nowIso of scenario.ticks) {
+  for (const [index, nowIso] of scenario.ticks.entries()) {
+    if (writers) {
+      for (const sql of scenario.before[index]) await setup.run(sql, []);
+      results.push(await writerTick(setup, nowIso, scenario.deploymentDefault));
+      continue;
+    }
     await ipc('begin', 'begun');
     // weather-provider-fn (flows.json), with node.warn recorded.
     const warnings = [];
@@ -205,4 +211,23 @@ async function child() {
     results.push({ now: nowIso, summary, thrown, warnings, requests, tables });
   }
   process.send({ op: 'result', results }, () => process.exit(0));
+}
+
+// Feed the downstream stages prefilled provider rows. No provider runs.
+async function writerTick(db, nowIso, deploymentDefault) {
+  const station = require(path.join(NODE_RED, 'osi-station-hours'));
+  const daily = require(path.join(NODE_RED, 'osi-agronomy-daily'));
+  const warnings = [];
+  const params = { db, nowIso, deploymentDefault, warn: (message) => warnings.push(message) };
+  const stationSummary = await station.aggregateStationHours(params);
+  const hours = await db.all('SELECT * FROM weather_station_hours ORDER BY deveui, hour_start', []);
+  const events = async () => {
+    const rows = await db.all("SELECT aggregate_key, op, payload_json, sync_version FROM sync_outbox WHERE aggregate_type='ZONE_AGRONOMY' ORDER BY rowid", []);
+    return rows.map(({ aggregate_key, op, payload_json, sync_version }) =>
+      ({ aggregate_key, op, payload: JSON.parse(payload_json), sync_version }));
+  };
+  const afterStation = await events();
+  const dailySummary = await daily.runDaily(params);
+  const days = await db.all('SELECT * FROM zone_daily_agronomy ORDER BY zone_id, date', []);
+  return { nowIso, hours, days, afterStation, afterDaily: await events(), stationSummary, dailySummary, warnings };
 }

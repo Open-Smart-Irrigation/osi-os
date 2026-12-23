@@ -1,6 +1,6 @@
 {
   "schema": "osi-node-inventory-gaps/2",
-  "version": 16,
+  "version": 17,
   "_comment": "Known gaps between the pinned Node-RED flows.json and the production Go code. Checked by edge/harness/verify-node-inventory.js: the observed gaps must equal this list exactly (a new gap fails, a closed gap left here fails, a held gap that production Go serves fails as a hold violation). Edit by hand and raise version; never regenerate to make a run pass.",
   "pins": {
     "node": {
@@ -535,28 +535,7 @@
       ]
     }
   },
-  "findings": [
-    {
-      "id": "unported station-hours-fn",
-      "at": "edge/go/cmd/osi-edge/weather_provider_tick.go:46",
-      "reason": "In 0.9 the inject weather-provider-tick runs weather-provider-fn and then station-hours-fn (osi-station-hours aggregateStationHours), which writes weather_station_hours. The Go timer serves the inject but ports only weather-provider-fn, so Go writes no weather_station_hours row.",
-      "action": "port station-hours-fn, or have the 1.0 scope exclude it",
-      "present": [
-        { "at": "edge/go/cmd/osi-edge/weather_provider_tick.go:46", "text": "registerTimer(\"weather-provider-tick\"" }
-      ],
-      "refs": { "INTO weather_station_hours": 0 }
-    },
-    {
-      "id": "unported agronomy-daily-fn",
-      "at": "edge/go/cmd/osi-edge/weather_provider_tick.go:46",
-      "reason": "In 0.9 station-hours-fn is followed by agronomy-daily-fn (osi-agronomy-daily runDaily), which writes zone_daily_agronomy; on a linked gateway the table's triggers then queue ZONE_AGRONOMY_UPSERTED. It is not ported, so Go writes no zone_daily_agronomy row and queues no such event.",
-      "action": "port agronomy-daily-fn, or have the 1.0 scope exclude it",
-      "present": [
-        { "at": "edge/go/cmd/osi-edge/weather_provider_tick.go:46", "text": "registerTimer(\"weather-provider-tick\"" }
-      ],
-      "refs": { "INTO zone_daily_agronomy": 0 }
-    }
-  ],
+  "findings": [],
   "gaps": [
     {
       "id": "http OPTIONS /api/*",

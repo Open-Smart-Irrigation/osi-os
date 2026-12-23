@@ -10664,6 +10664,102 @@
           "status": "ok"
         }
       ]
+    },
+    {
+      "id": "weather-provider-tick",
+      "entry": {
+        "kind": "timer",
+        "name": "weather-provider-tick",
+        "go": "edge/go/cmd/osi-edge/weather_provider_tick.go:87",
+        "goExcerpt": "func (b *backend) weatherProviderTick("
+      },
+      "effects": [
+        "outbox"
+      ],
+      "boundary": "Station hours feed daily agronomy. Only the zone_daily_agronomy triggers enqueue ZONE_AGRONOMY_UPSERTED, for a linked gateway and a live zone with a UUID.",
+      "checks": [
+        {
+          "id": "station",
+          "what": "Aggregate completed station hours before daily, including after a failed provider fetch",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-station-hours/index.js:85",
+          "jsExcerpt": "async function aggregateStationHours",
+          "go": "edge/go/cmd/osi-edge/weather_provider_tick.go:110",
+          "goExcerpt": "b.stationHours(ctx, clock()",
+          "order": 1,
+          "probe": "go:edge/go/cmd/osi-edge#TestWeatherWriterStageOrder",
+          "status": "ok"
+        },
+        {
+          "id": "clock",
+          "what": "A store more than 24 hours ahead stops the daily writes",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-agronomy-daily/index.js:320",
+          "jsExcerpt": "if (bounds.newest &&",
+          "go": "edge/go/cmd/osi-edge/weather_daily.go:383",
+          "goExcerpt": "writerBehind(bounds[0]",
+          "order": 2,
+          "probe": "go:edge/go/cmd/osi-edge#TestWeatherWritersDifferential",
+          "status": "ok"
+        },
+        {
+          "id": "source",
+          "what": "Prefer a usable station day, then a complete provider day, then station temperatures",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-agronomy-daily/index.js:179",
+          "jsExcerpt": "function resolveDay(",
+          "go": "edge/go/cmd/osi-edge/weather_daily.go:132",
+          "goExcerpt": "func (data dailyHours) resolve(",
+          "order": 3,
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestWeatherWritersDifferential",
+            "go:edge/go/cmd/osi-edge#TestWeatherEveningCarry",
+            "go:edge/go/cmd/osi-edge#TestWeatherWriterBoundaries"
+          ],
+          "status": "ok"
+        },
+        {
+          "id": "retract",
+          "what": "Retract future rows once inside the zone transaction",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-agronomy-daily/index.js:391",
+          "jsExcerpt": "await tx.all(RETRACT_SQL",
+          "go": "edge/go/cmd/osi-edge/weather_daily.go:226",
+          "goExcerpt": "queryValues(ctx, tx, dailyRetract",
+          "order": 4,
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestWeatherWritersDifferential",
+            "go:edge/go/cmd/osi-edge#TestWeatherWriterBoundaries"
+          ],
+          "status": "ok",
+          "effect": "outbox"
+        },
+        {
+          "id": "crop",
+          "what": "Keep the crop snapshot on an existing row and use one-based stage days for new snapshots",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-agronomy-daily/index.js:230",
+          "jsExcerpt": "function snapshotFor(",
+          "go": "edge/go/cmd/osi-edge/weather_daily.go:200",
+          "goExcerpt": "if n := stored.Get(\"kc\");",
+          "order": 5,
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestCropStageDay",
+            "go:edge/go/cmd/osi-edge#TestWeatherWriterBoundaries"
+          ],
+          "status": "ok"
+        },
+        {
+          "id": "version",
+          "what": "Only changed values advance the version and fire the update trigger. Roll back all days for a failed zone.",
+          "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-agronomy-daily/index.js:394",
+          "jsExcerpt": "await tx.all(UPSERT_SQL",
+          "go": "edge/go/cmd/osi-edge/weather_daily.go:240",
+          "goExcerpt": "queryValues(ctx, tx, dailyUpsert",
+          "order": 6,
+          "probes": [
+            "go:edge/go/cmd/osi-edge#TestWeatherWritersDifferential",
+            "go:edge/go/cmd/osi-edge#TestWeatherWriterBoundaries"
+          ],
+          "status": "ok",
+          "effect": "outbox"
+        }
+      ]
     }
   ]
 }

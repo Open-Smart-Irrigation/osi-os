@@ -97,7 +97,7 @@ Node-RED oracle recordings at the inventory's `checkedAt` commit; cassettes are 
 
 ## Status
 
-96 entries, 580 checks: 580 ok, 0 open. Probes: 469 scenario (parity), 413 go, 1 sh. A check is open when Go has no counterpart yet (go is null) or the probe is missing; the verifier fails until every check is ok.
+97 entries, 586 checks: 586 ok, 0 open. Probes: 469 scenario (parity), 424 go, 1 sh. A check is open when Go has no counterpart yet (go is null) or the probe is missing; the verifier fails until every check is ok.
 
 ## Entries
 
@@ -201,6 +201,7 @@ Paths: `NR/` is `conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/
 | [valve-observe-tick](#valve-observe-tick) | timer | `valve-observe-tick` | `GO/valve_observe_tick.go:32` | history, outbox | 13 ok / 0 open |
 | [strega-reconciliation-tick](#strega-reconciliation-tick) | timer | `strega-reconciliation-tick` | `GO/valve_observe_tick.go:452` | history, outbox | 7 ok / 0 open |
 | [conditional-due-tick](#conditional-due-tick) | timer | `conditional-due-tick` | `GO/conditional_due_tick.go:30` | history, outbox | 6 ok / 0 open |
+| [weather-provider-tick](#weather-provider-tick) | timer | `weather-provider-tick` | `GO/weather_provider_tick.go:87` | outbox | 6 ok / 0 open |
 
 ### valve-manual
 
@@ -1453,3 +1454,16 @@ timer `conditional-due-tick`, Go `GO/conditional_due_tick.go:30`. Effects: histo
 | 4 | — | [history] last_trusted_tick_at advances only with no deferred, not-due or failed candidate | `NR/osi-irrigation-policy/worker.js:753` | `GO/policy_due.go:252` | `go:GO#TestConditionalDueTickStock`<br>`go:GO#TestConditionalDueStockKeepsOwnersDeferred`<br>`item6a-valve-ticks.json#due-decides` | ok |
 | 5 | — | [outbox] After runDue returns, even with a refused clock, the projections are reconciled with a fresh runtime clock status; a projection failure only warns | `flows.json:15559` | `GO/policy_due.go:195` | `go:GO#TestConditionalDueProjections`<br>`item6a-valve-ticks.json#due-decides` | ok |
 | 6 | — | A runDue throw is node.error only; the Valve Control tab has no Record Error catch | `flows.json:15559` | `GO/conditional_due_tick.go:37` | `go:GO#TestConditionalDueProjections` | ok |
+
+### weather-provider-tick
+
+timer `weather-provider-tick`, Go `GO/weather_provider_tick.go:87`. Effects: outbox. Station hours feed daily agronomy. Only the zone_daily_agronomy triggers enqueue ZONE_AGRONOMY_UPSERTED, for a linked gateway and a live zone with a UUID.
+
+| # | Row | Check | JS | Go | Probe | Status |
+|---|---|---|---|---|---|---|
+| 1 | — | Aggregate completed station hours before daily, including after a failed provider fetch | `NR/osi-station-hours/index.js:85` | `GO/weather_provider_tick.go:110` | `go:GO#TestWeatherWriterStageOrder` | ok |
+| 2 | — | A store more than 24 hours ahead stops the daily writes | `NR/osi-agronomy-daily/index.js:320` | `GO/weather_daily.go:383` | `go:GO#TestWeatherWritersDifferential` | ok |
+| 3 | — | Prefer a usable station day, then a complete provider day, then station temperatures | `NR/osi-agronomy-daily/index.js:179` | `GO/weather_daily.go:132` | `go:GO#TestWeatherWritersDifferential`<br>`go:GO#TestWeatherEveningCarry`<br>`go:GO#TestWeatherWriterBoundaries` | ok |
+| 4 | — | [outbox] Retract future rows once inside the zone transaction | `NR/osi-agronomy-daily/index.js:391` | `GO/weather_daily.go:226` | `go:GO#TestWeatherWritersDifferential`<br>`go:GO#TestWeatherWriterBoundaries` | ok |
+| 5 | — | Keep the crop snapshot on an existing row and use one-based stage days for new snapshots | `NR/osi-agronomy-daily/index.js:230` | `GO/weather_daily.go:200` | `go:GO#TestCropStageDay`<br>`go:GO#TestWeatherWriterBoundaries` | ok |
+| 6 | — | [outbox] Only changed values advance the version and fire the update trigger. Roll back all days for a failed zone. | `NR/osi-agronomy-daily/index.js:394` | `GO/weather_daily.go:240` | `go:GO#TestWeatherWritersDifferential`<br>`go:GO#TestWeatherWriterBoundaries` | ok |

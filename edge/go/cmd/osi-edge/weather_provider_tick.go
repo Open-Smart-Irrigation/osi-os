@@ -8,9 +8,8 @@ package main
 // weather_locations and weather_provider_hours. URLs, SQL, windows and
 // messages are those of index.js; line numbers below refer to it.
 //
-// Not ported: the two nodes the flow runs after this one (station-hours-fn
-// and agronomy-daily-fn, open findings in edge/harness/node-inventory-gaps.json),
-// node.status and msg.payload.
+// The same timer runs station-hours-fn and agronomy-daily-fn after the
+// provider. Their summaries stay local, as do node.status and msg.payload.
 //
 // The module's inFlight skip is the timer's TryLock: a tick that fires while
 // one runs returns before any database call. The two MeteoSwiss rules that
@@ -68,8 +67,9 @@ const (
 
 // weatherProviderState is the module state of index.js:373-374 and 418.
 type weatherProviderState struct {
-	recentReadAt     map[string]string // station id -> nowIso of the last h_recent read
-	silentExclusions map[string]weatherExclusion
+	stationProblems, dailyProblems weatherProblems
+	recentReadAt                   map[string]string // station id -> nowIso of the last h_recent read
+	silentExclusions               map[string]weatherExclusion
 }
 
 type weatherExclusion struct{ stationID, until string }
@@ -92,13 +92,35 @@ func (b *backend) weatherProviderTick(ctx context.Context) error {
 	fetch := func(ctx context.Context, url string) ([]byte, error) {
 		return weatherGet(ctx, rt, url, weatherIdleTimeout, weatherDeadline)
 	}
-	_, err := b.runWeatherTick(ctx, eventTraceNow(), os.Getenv("OSI_WEATHER_PROVIDER_DEFAULT"), fetch,
+	b.weatherStages(ctx, eventTraceNow, os.Getenv("OSI_WEATHER_PROVIDER_DEFAULT"), fetch)
+	return nil
+}
+
+func (b *backend) weatherStages(ctx context.Context, clock func() time.Time, deployment string, fetch weatherFetch) {
+	_, err := b.runWeatherTick(ctx, clock(), deployment, fetch,
 		func(message string) { log.Printf("weather provider tick: %s", message) })
 	if err != nil && ctx.Err() == nil {
-		// weather-provider-fn's catch; the downstream nodes are not ported.
+		// A provider failure still passes the message to the station writer.
 		log.Printf("weather provider tick failed: %s", weatherErrorMessage(err))
 	}
-	return nil
+	if ctx.Err() != nil {
+		return
+	}
+	err = b.weatherLocked(func() error {
+		_, err := b.stationHours(ctx, clock(), func(s string) { log.Printf("station hours: %s", s) })
+		return err
+	})
+	if ctx.Err() != nil {
+		return
+	}
+	if err != nil {
+		log.Printf("station hours failed: %s", zoneDBMessage(err))
+	}
+	// Station clock skips and failures do not suppress the daily guard.
+	b.weatherLocked(func() error {
+		b.agronomyDaily(ctx, clock(), deployment, func(s string) { log.Printf("agronomy daily: %s", s) })
+		return nil
+	})
 }
 
 // weatherGet is httpDeps' request (index.js:437-474): User-Agent set, an
@@ -1072,8 +1094,10 @@ func (s *weatherProviderState) excludedStationIDs(key, nowIso string) []string {
 
 // ---- runTickOnce (index.js:485-668) ----
 
-const weatherZoneSQL = "SELECT iz.id, iz.latitude, iz.longitude, iz.timezone, iz.weather_source, iz.crop_type, iz.phenological_stage, iz.gateway_device_eui, " +
-	"gl.latitude AS gateway_latitude, gl.longitude AS gateway_longitude " +
+const weatherZoneColumns = "SELECT iz.id, iz.latitude, iz.longitude, iz.timezone, iz.weather_source, iz.crop_type, iz.phenological_stage, iz.gateway_device_eui, "
+const weatherZoneSQL = weatherZoneColumns + weatherZoneJoin
+const dailyZoneSQL = weatherZoneColumns + "iz.stage_started_on, gl.altitude_m, " + weatherZoneJoin
+const weatherZoneJoin = "gl.latitude AS gateway_latitude, gl.longitude AS gateway_longitude " +
 	"FROM irrigation_zones iz " +
 	"LEFT JOIN gateway_locations gl ON gl.gateway_device_eui = iz.gateway_device_eui " +
 	"WHERE iz.deleted_at IS NULL " +
@@ -1124,38 +1148,47 @@ func (b *backend) weatherZoneLocations(ctx context.Context, deploymentDefault st
 	byKey := map[string]*weatherLocation{}
 	eligible := 0
 	for _, zone := range zones {
-		lat, okLat := weatherFiniteNumber(zone.Get("latitude"))
-		lon, okLon := weatherFiniteNumber(zone.Get("longitude"))
-		if !okLat || !okLon {
-			lat, okLat = weatherFiniteNumber(zone.Get("gateway_latitude"))
-			lon, okLon = weatherFiniteNumber(zone.Get("gateway_longitude"))
-			if !okLat || !okLon {
-				continue
-			}
-		}
-		provider := weatherResolveProvider(zone.Get("weather_source"), deploymentDefault)
-		if provider == "" {
+		loc := weatherZoneLocation(zone, deploymentDefault)
+		if loc == nil || loc.provider == "" {
 			continue
 		}
 		eligible++
-		latText, lonText := weatherFixed2(lat), weatherFixed2(lon)
-		key := provider + ":" + latText + ":" + lonText
-		if byKey[key] != nil {
-			continue
+		if byKey[loc.key] == nil {
+			byKey[loc.key] = loc
+			order = append(order, loc)
 		}
-		timezone := "UTC"
-		if tz := zone.Get("timezone"); tz.Truthy() {
-			timezone = tz.MustString()
-		}
-		if timezone = jsvalue.Trim(timezone); timezone == "" {
-			timezone = "UTC"
-		}
-		loc := &weatherLocation{key: key, provider: provider, timezone: timezone,
-			latitude: jsvalue.Str(latText).MustNumber(), longitude: jsvalue.Str(lonText).MustNumber()}
-		byKey[key] = loc
-		order = append(order, loc)
 	}
 	return order, eligible, nil
+}
+
+// Daily agronomy also uses coordinates from zones with no online provider.
+func weatherZoneLocation(zone jsvalue.Value, deploymentDefault string) *weatherLocation {
+	lat, okLat := weatherFiniteNumber(zone.Get("latitude"))
+	lon, okLon := weatherFiniteNumber(zone.Get("longitude"))
+	if !okLat || !okLon {
+		lat, okLat = weatherFiniteNumber(zone.Get("gateway_latitude"))
+		lon, okLon = weatherFiniteNumber(zone.Get("gateway_longitude"))
+		if !okLat || !okLon {
+			return nil
+		}
+	}
+	provider := weatherResolveProvider(zone.Get("weather_source"), deploymentDefault)
+	latText, lonText := weatherFixed2(lat), weatherFixed2(lon)
+	key := ""
+	if provider != "" {
+		key = provider + ":" + latText + ":" + lonText
+	}
+	return &weatherLocation{key: key, provider: provider, timezone: writerTimezone(zone),
+		latitude: jsvalue.Str(latText).MustNumber(), longitude: jsvalue.Str(lonText).MustNumber()}
+}
+
+func writerTimezone(zone jsvalue.Value) string {
+	if tz := zone.Get("timezone"); tz.Truthy() {
+		if name := jsvalue.Trim(tz.MustString()); name != "" {
+			return name
+		}
+	}
+	return "UTC"
 }
 
 // runWeatherTick is runTickOnce. An error is what runTick throws: the flow's
