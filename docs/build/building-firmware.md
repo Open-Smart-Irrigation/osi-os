@@ -291,13 +291,13 @@ All paths are from the repository root. Every command below runs inside the 1.0 
    mkdir -p tmp
    cd openwrt
    make defconfig
-   cmp .config ../conf/full_raspberrypi_bcm27xx_bcm2712/.config
+   git diff --exit-code -- ../conf/full_raspberrypi_bcm27xx_bcm2712/.config
    make OSI_EDGE_BINARY=/path/to/osi-edge download
    CARGO_BUILD_JOBS=2 make OSI_EDGE_BINARY=/path/to/osi-edge -j4 > ../tmp/build-pi5-1.0.log 2>&1
    cd ..
    ```
 
-   `make defconfig` leaves its result as a regular file `openwrt/.config`; the profile's committed `.config` is not touched. If the two differ, the committed one is not in `defconfig` form: move the result into the profile, read the diff, commit it as the profile's `.config`, and start again from a clean tree. A1 carried the profiles' configuration to 24.10.7 without a `defconfig`, so the first build is where this comparison is first made.
+   `openwrt/.config` is a link to the profile's committed `.config`, and `make defconfig` writes through it. Comparing the two files compares one with itself, so the check asks git. If it shows a difference, stop: the committed profile is not in `defconfig` form. Read the diff, commit it as the profile's `.config`, and start again from a clean tree. Both 1.0 profiles are committed in that form.
 
    The host job that starts the guest and runs that flow holds the heavy gate, in the background class, as the 0.9 job does.
 
