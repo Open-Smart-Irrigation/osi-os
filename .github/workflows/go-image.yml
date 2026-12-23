@@ -35,10 +35,10 @@ jobs:
       - name: First-boot scripts, in dash
         run: |
           sh scripts/persistent-log-defaults.test.sh
-          sh scripts/tailscale-off-without-login.test.sh
+          timeout 120 sh scripts/tailscale-off-without-login.test.sh
           sh scripts/osi-bootstrap-fresh.test.sh
           sh scripts/verify-go-image.test.sh
       - name: Tailscale scripts, in the shell family of the image
-        run: OSI_TEST_SHELL='busybox ash' sh scripts/tailscale-off-without-login.test.sh
+        run: OSI_TEST_SHELL='busybox ash' timeout 120 sh scripts/tailscale-off-without-login.test.sh
       - name: Source checks of the 1.0 image
         run: sh scripts/verify-go-image.sh --source .
