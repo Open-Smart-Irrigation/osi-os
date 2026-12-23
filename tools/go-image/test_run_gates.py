@@ -116,6 +116,11 @@ class Runner(unittest.TestCase):
         self.assertEqual(self.rows['5']['status'], 'pass with test link')
         self.assertIn('# Emulator gates: pass with test link', self.table)
         self.assertIn('test link: nginx file', self.table)
+        # An extra check with a test link is no plain pass either.
+        for script in ('gate5_timers.py', 'gate6_interrupted_command.py', 'gate7_power_cut.py'):
+            self.script(script)
+        self.script('check_card_sheet.py', 4, extra=link)
+        self.assertEqual(self.run_all(), 4)
         # A change nobody agreed to, such as rewritten profiles, weighs more.
         self.script('gate6_interrupted_command.py', 3, extra={**link, 'deviations': ['profiles rewritten']})
         self.assertEqual(self.run_all(), 3)

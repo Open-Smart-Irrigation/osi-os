@@ -113,7 +113,7 @@ def run(image, board, out, only=None, extra=None, scripts=HERE, gates=GATES):
     if sha256(image) != digest:
         raise SystemExit('the image changed during the run; the results do not belong to it')
     seven = [key for key, _, _, counts in gates if counts]
-    ends = {codes.get(key) for key in seven}
+    ends = {codes.get(key) for key in seven} | set(codes.values())     # the extra checks that ran count too
     status = (FAIL if FAIL in codes.values() else PASS if ends == {PASS} else
               LINKED if ends <= {PASS, LINKED} else CHANGED if ends <= {PASS, LINKED, CHANGED} else UNJUDGED)
     (out/'results.md').write_text(table(rows, image, digest, board, started, status))

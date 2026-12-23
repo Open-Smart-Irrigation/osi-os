@@ -81,7 +81,7 @@ class CutCase(GateCase):
         after = self.after_cut
         self.after_cut = lambda: (after(), self.vm.sql(self.LOSE))
         cut()
-        self.assertEqual(self.red(), [f'{name}: rows older than a minute are still there'])
+        self.assertEqual(self.red(), [f'{name}: rows of gateway_health_samples and device_data older than a minute are still there'])
 
     def unjudged(self):
         return [u['name'] for u in self.gate.unjudged]
@@ -101,7 +101,7 @@ class AfterACut(CutCase):
     def test_control_an_id_that_is_given_out_again_is_another_row(self):
         self.vm.sql(self.LOSE + "; UPDATE gateway_health_samples SET sampled_at='2026-01-01T00:02:00.000Z'")
         gate7.recovered(self.bench, 'x')
-        self.assertEqual(self.red(), ['x: rows older than a minute are still there'])
+        self.assertEqual(self.red(), ['x: rows of gateway_health_samples and device_data older than a minute are still there'])
         self.assertIn('2 of 2', next(c['detail'] for c in self.gate.checks if not c['ok']))
 
     def test_without_an_old_row_nothing_is_judged(self):
@@ -277,7 +277,7 @@ class Uplink(CutCase):
         """As many readings as before, but not the same ones."""
         self.after_cut = lambda: self.vm.sql('DELETE FROM device_data WHERE id=(SELECT min(id) FROM device_data)')
         gate7.cut_uplink(self.bench)
-        self.assertEqual(self.red(), ['uplink: rows older than a minute are still there',
+        self.assertEqual(self.red(), ['uplink: rows of gateway_health_samples and device_data older than a minute are still there',
                                       'uplink: earlier readings are still there'])
         self.assertEqual(self.gate.facts['uplink: the reading itself survived'], 'yes')
 
@@ -498,23 +498,26 @@ class OtherOpenings(Opening):
         self.bench.rule = 'before'
         for name in self.each():
             earlier, reason = ((2, '4102'), gate7.EXPECTED) if name != 'cloud open' else ((2, '4101'), gate7.UNEXPECTED)
+            self.bench.started = ['timed action', 'cloud open']
             self.after_cut = lambda: self.valve.frames.append((8, *earlier))
             gate7.STEPS[name](self.bench)
             self.assertEqual(self.red(), [f'{name}: the valve gets the opening once and no other command'])
             self.assertIn(reason, next(c['detail'] for c in self.gate.checks if not c['ok']))
             self.after_cut = lambda: None
 
-    def test_another_command_has_no_reason(self):
+    def test_another_command_is_never_expected(self):
         self.bench.rule = 'before'
-        for name in self.each():
+        for name, again in ((name, again) for name in self.each() for again in (0, 1)):
             if name not in ('timed action', 'flushing'):
                 continue
             for other in ((1, '30'), (1, '31'), (2, '4105'), (27, '3164'), (28, '3064')):
                 self.prepare()
-                self.after_cut = lambda: self.valve.frames.append((8, *other))
+                self.after_cut = lambda: self.valve.frames.extend(
+                    [(8, *other)] + again*[(9, *self.frame[1:])])
                 gate7.STEPS[name](self.bench)
                 self.assertEqual(self.red(), [f'{name}: the valve gets the opening once and no other command'])
-                self.assertNotIn('Go batch 2', next(c['detail'] for c in self.gate.checks if not c['ok']))
+                detail = next(c['detail'] for c in self.gate.checks if not c['ok'])
+                self.assertEqual((gate7.EXPECTED in detail, gate7.UNEXPECTED in detail), (False, True))
             self.after_cut = lambda: None
 
     UNSTAGE = ("DELETE FROM valve_schedules; DELETE FROM irrigation_schedules; "
@@ -578,7 +581,9 @@ SENDS = {
     'sync_cloud_valve.go sendCloudValve dispatchValve': ('cloud open',),       # each command for a timed open, and a close
     'valve_once.go processValveOnce dispatchValve': ('one-time open',),
     'daily_schedule.go evaluateDailyZone dispatchValve': ('daily open',),
-    # Also the reporting interval and the magnet mode. It refuses a bare open on port 1 (actuatingValveEffect).
+    # Also the reporting interval and the magnet mode. It refuses a bare open on port 1 (actuatingValveEffect). OPEN in a
+    # source before Go batch 2: a cloud command for the magnet mode or the interval can name port 27 or 28, and its
+    # frame, for the magnet mode '31', is sent there. Batch 2 changes this.
     'sync_settings_dispatch.go sendCloudStregaSetting sendStregaSetting': ('partial opening', 'flushing'),
     'strega_routes.go putStregaPartialOpening sendStregaOpaqueRoute': SAME_SENDER,
     'strega_routes.go putStregaFlushing sendStregaOpaqueRoute': SAME_SENDER,
@@ -590,8 +595,12 @@ SENDS = {
     'valve_plan_push.go enqueuePlanPushAttempt enqueueValveFrame': SAME_PLAN,
     'valve_timers.go syncValveClock enqueueValveFrame': 'the time of day on port 12 or 13',
     'valve_cancel.go cancelSelectedValve Enqueue':
-        'puts back what a cancel flushed, but no opening (valveIsQueuedOpen, valveIsUnboundedQueueItem). It starts with '
-        'a request to the dashboard server and no code repeats it',
+        'puts back what a cancel flushed and ChirpStack had not marked as pending, except timed opens, flushings and '
+        'partial openings (valveIsQueuedOpen, valveIsUnboundedQueueItem). Before Go batch 2 a timed close can be among '
+        'it, and the valve can open at its end; batch 2 changes this. A bare open on port 1 is not filtered either, but nothing in osi-edge can queue one: '
+        'dispatchValve builds every open as "port, frame := uint32(2), []byte{0x41, byte(minutes)}" '
+        '(valve_transport.go:340), and a setting that names port 1 is refused, see the permanent open. A cancel starts '
+        'with a request to the dashboard server and no code repeats it',
     'conditional_due_eventtrace.go sendDueOwner Enqueue':
         'the conditional opening. Its file is built only with the tag eventtrace, and edge/package/verify-binary.sh '
         'refuses such a program for an image',
@@ -607,20 +616,21 @@ def listed(found):
 
 
 def sends(folder):
-    """Every place that names a sending function: "file function called" -> how often. A name without a call counts too."""
-    names = {'Enqueue'} | {site.split()[1] for site, what in SENDS.items() if what == PASSED_ON}
-    named, found = re.compile(rf'\.({"|".join(sorted(names))})\b'), collections.Counter()
+    """Every place that names a sending function: "file function called" -> how often. A name without a call counts too.
+
+    A search in the text, also over a line break, so it can be deceived. TestEveryValveEnqueueSiteClassified of batch 2
+    reads the syntax tree instead, but knows no Invoke."""
+    names = {'Enqueue', 'Invoke'} | {site.split()[1] for site, what in SENDS.items() if what == PASSED_ON}
+    named, found = re.compile(rf'^func (?:\([^)]*\) )?(\w+)|^(}})$|\.\s*({"|".join(sorted(names))})\b', re.M), collections.Counter()
     for path in folder.rglob('*.go'):
         if path.name.endswith('_test.go'):
             continue
         function = 'outside'
-        for line in path.read_text().splitlines():
-            if start := re.match(r'func (?:\([^)]*\) )?(\w+)', line):
-                function = start[1]
-            for name in named.findall(re.sub(r'(^|\s)//.*', '', line)):
+        for start, end, name in named.findall(re.sub(r'(^|[ \t])//.*', '', path.read_text(), flags=re.M)):
+            if name:
                 found[f'{path.name} {function} {name}'] += 1
-            if line == '}':
-                function = 'outside'
+            else:
+                function = start or 'outside'
     return found
 
 
@@ -657,13 +667,16 @@ class Sends(unittest.TestCase):
                            ('b.dispatchValveOpaque(ctx, radio, eui, id, 27, frame, nil)', 'new.go sendNew dispatchValveOpaque'),
                            ('b.sendStregaSetting(ctx, eui, id, 28, frame, nil)', 'new.go sendNew sendStregaSetting'),
                            ('b.sendStregaOpaqueRoute(w, r, req, cmd, nil)', 'new.go sendNew sendStregaOpaqueRoute'),
-                           ('go later(radio.Enqueue)', 'new.go sendNew Enqueue')):
+                           ('go later(radio.Enqueue)', 'new.go sendNew Enqueue'),
+                           ('radio.\n\t\tEnqueue(ctx, item)', 'new.go sendNew Enqueue'),
+                           ('conn.Invoke(ctx, "/api.DeviceService/Enqueue", item, reply)', 'new.go sendNew Invoke')):
             with self.subTest(call), tempfile.TemporaryDirectory() as folder:
                 shutil.copytree(SOURCES, folder, dirs_exist_ok=True, ignore=lambda d, names: [
                     n for n in names if not n.endswith('.go') or n.endswith('_test.go')])
                 self.assertEqual(set(sends(Path(folder))) - set(SENDS), set())
                 (Path(folder)/'new.go').write_text(f'package main\n\nfunc (b *backend) sendNew() {{\n\t{call}\n}}\n')
-                self.assertEqual(set(sends(Path(folder))) - set(SENDS), {site})
+                found = sends(Path(folder))
+                self.assertEqual(set(found) - set(listed(found)), {site})
 
     def test_control_a_second_send_beside_a_listed_one(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -758,6 +771,91 @@ class Boot(CutCase):
     def test_a_server_that_answers_already_is_a_missed_cut(self):
         self.run_cut(api='printf 401')
         self.assertEqual((self.red(), self.unjudged()), ([], ['cut at boot']))
+
+
+class WholeRun(CutCase):
+    """What arrives after the judgement of its cut, or between two cuts."""
+    SECOND = 'whole run: no second '
+    OTHER = 'whole run: no command but the openings'
+
+    def setUp(self):
+        super().setUp()
+        self.late = []      # frames that the valve gets while the gate listens at the end
+        self.valve.listen.side_effect = lambda seconds: self.valve.frames.extend(self.late)
+
+    def opening(self, name):
+        def step(bench):
+            bench.started.append(name)
+            self.valve.frames.append((len(self.valve.frames), *gate7.OPENINGS[name][:2]))
+        return step
+
+    def judge(self, *steps, rule='before'):
+        self.bench.rule = rule
+        gate7.judge_guest(self.bench, {str(n): step if callable(step) else self.opening(step)
+                                       for n, step in enumerate(steps)}, {})
+        return self.red()
+
+    def detail(self, name):
+        return next(c['detail'] for c in self.gate.checks if c['name'] == name)
+
+    def test_pass(self):
+        self.valve.frames.append((0, 12, '00'))     # the time of the day is no opening
+        self.assertEqual((self.judge(*gate7.OPENINGS), self.unjudged(), self.gate.code()), ([], [], gatelib.PASS))
+        self.valve.listen.assert_called_once_with(150)
+        gate6.deliver_queue.assert_called_once_with(self.vm, self.valve)
+        self.assertEqual([c['name'] for c in self.gate.checks if 'whole run' in c['name']],
+                         [self.SECOND + name for name in gate7.OPENINGS] + [self.OTHER])
+
+    def test_control_the_last_opening_comes_again_late(self):
+        for rule in ('before', CHANGE, None):
+            self.gate.checks, self.bench.started, self.valve.frames[:] = [], [], []
+            self.late = [(9, 2, '4102')]
+            self.assertEqual(self.judge('timed action', 'cloud open', rule=rule), [self.SECOND + 'cloud open'])
+            self.assertEqual((self.gate.code(), gate7.EXPECTED in self.detail(self.SECOND + 'cloud open')),
+                             (gatelib.FAIL, rule == 'before'))
+
+    def test_control_a_repeat_that_only_the_last_report_fetches(self):
+        gate6.deliver_queue.side_effect = lambda vm, valve: valve.frames.append((9, 2, '4102'))
+        self.assertEqual(self.judge('cloud open'), [self.SECOND + 'cloud open'])
+
+    def test_control_a_repeat_between_two_openings(self):
+        between = lambda bench: self.valve.frames.append((9, 2, '4101'))
+        self.assertEqual(self.judge('timed action', between, 'cloud open'), [self.SECOND + 'timed action'])
+        self.assertIn(gate7.UNEXPECTED, self.detail(self.SECOND + 'timed action'))
+
+    def test_control_a_late_foreign_frame(self):
+        for frame in ((1, '31'), (1, '30'), (2, '4105'), (2, '4103'), (27, '3164'), (28, '3064')):
+            self.gate.checks, self.bench.started, self.valve.frames[:] = [], [], []
+            self.late = [(9, *frame)]
+            self.assertEqual(self.judge('cloud open'), [self.OTHER])
+            self.assertIn(gate7.UNEXPECTED, self.detail(self.OTHER))
+
+    def test_what_was_seen_stays_red_when_the_end_cannot_be_judged(self):
+        gate6.deliver_queue.side_effect = NotJudged('still holds commands')
+        for late, red in (([], []), ([(9, 2, '4102')], [self.SECOND + 'cloud open']), ([(9, 1, '31')], [self.OTHER])):
+            self.gate.checks, self.gate.unjudged, self.bench.started, self.valve.frames[:] = [], [], [], []
+            self.late = late
+            self.assertEqual((self.judge('cloud open'), self.unjudged()), (red, ['openings of the whole run']))
+            self.assertEqual(self.gate.code(), gatelib.FAIL if red else gatelib.UNJUDGED)
+            self.assertFalse([c for c in self.gate.checks if 'whole run' in c['name'] and c['ok']])
+
+    def test_a_second_opening_is_red_when_the_radio_is_gone(self):
+        self.valve.listen.side_effect = ConnectionError('radio disconnected')
+        self.valve.frames.append((9, 2, '4102'))
+        self.assertEqual((self.judge('cloud open'), self.unjudged()),
+                         ([self.SECOND + 'cloud open'], ['openings of the whole run']))
+
+    def test_the_end_is_judged_after_the_faults_and_when_the_gateway_is_down(self):
+        self.late = [(9, 2, '4102')]
+        gate7.judge_guest(self.bench, {'cloud open': self.opening('cloud open')},
+                          {'late broker': lambda bench: self.valve.listen.assert_not_called()})
+        self.assertEqual((self.red(), self.unjudged()), ([self.SECOND + 'cloud open'], []))
+        self.gate.checks, self.bench.started, self.valve.frames[:] = [], [], []
+        self.vm.answers['api up'] = (1, '')
+        self.valve.listen.side_effect = lambda seconds: self.valve.frames.extend(self.late) or self.fail('the radio is gone')
+        with self.assertRaisesRegex(NotJudged, 'down after the cut'):
+            self.judge('cloud open')
+        self.assertEqual(self.red(), [self.SECOND + 'cloud open'])
 
 
 class Order(CutCase):

@@ -67,6 +67,10 @@ class Rules(GateCase):
             self.assertEqual(self.judged([answer(result)], frames), [self.FRAMES])
             self.assertEqual(self.judged([answer(result)], frames, answer(result)), [self.FRAMES])
 
+    def test_control_a_status_that_does_not_belong_to_the_result(self):
+        for status, result, frames in (('NACKED', 'APPLIED', ONE), ('ACKED', 'REJECTED_PERMANENT', [])):
+            self.assertEqual(self.judged([answer(result, status=status)], frames), [self.FRAMES])
+
     def test_control_uncertain_although_the_outcome_was_stored(self):
         self.assertEqual(self.judged([answer()], ONE, answer()), [self.FRAMES])
 
@@ -526,6 +530,7 @@ esac""")
     def test_the_login_after_the_link_uses_the_password_of_the_server(self):
         # Seen with osi-edge at 5b0136fb9 on the host: the local password is refused once auth_mode is 'server'.
         self.run_link(lambda cloud: cloud.password)
+        self.assertIn('server_host, mqtt_password and mqtt_broker_url', self.gate.facts['test input'][0])
         with self.assertRaisesRegex(NotJudged, 'no login after the link'):
             self.run_link(lambda cloud: 'local')
 

@@ -208,6 +208,8 @@ def link(gate, vm, cloud, password):
         'serverUrl': LOOPBACK_URL, 'action': 'login', 'username': cloud.username, 'password': cloud.password}, auth=True)
     if status != 200:
         raise NotJudged(f'the gateway does not link to the test server: HTTP {status} {answer[:300]}')
+    test_input(gate, 'the account link writes server_host, mqtt_password and mqtt_broker_url of the test server into '
+                     'osi-server.cloud')
     if not gatelib.poll(lambda: cloud.sent('/pending-commands'), 420):
         raise NotJudged('the linked gateway does not ask for commands')
     # From here on osi-edge checks the server's password (auth_mode 'server').
@@ -397,8 +399,8 @@ def judge_open(gate, name, answers, frames, stored=None, owner=True, rule=None):
     if stored is not None:
         gate.check(f'{name}: the answer is the stored one', first == facts(stored), f'stored {facts(stored)}, sent {first}')
     # What the server is told must be what the valve got.
-    fits = {'APPLIED': len(frames) == 1, 'REJECTED_PERMANENT': not frames}.get(
-        first['result'], stored is None and uncertain(answers[0]))
+    fits = {('ACKED', 'APPLIED'): len(frames) == 1, ('NACKED', 'REJECTED_PERMANENT'): not frames}.get(
+        (first['status'], first['result']), stored is None and uncertain(answers[0]))
     gate.check(f'{name}: the answer agrees with the frames', fits, f'{first}, {len(frames)} frame(s)')
     if not owner and rule not in (None, 'before'):
         gate.check(f'{name}: the answer is not "applied"', first['result'] != 'APPLIED', first)

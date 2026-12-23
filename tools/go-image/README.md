@@ -38,7 +38,9 @@ These gates link the gateway to the test server over plain HTTP on its own loopb
 
 Gates 6 and 7 also need `--open-rule`. It says which rule holds for an opening whose record or answer an interruption removed: `before` when the image does not have the Go change that stores an opening safely before it is sent, or the full commit of that change when it has it. Without the option the gates end with exit 2.
 
-A second opening after a cut is red under every value. With `before` the result adds the reason: it is expected on the first image, because the durable opening comes with Go batch 2. Only openings from the cloud and from schedules get that reason, because `osi-edge` can send them again by itself. No code repeats an opening by hand or by the local timed action, so there the result says that batch 2 does not explain it.
+A second opening after a cut is red under every value. With `before` the result adds the reason: it is expected on the first image, because the durable opening comes with Go batch 2. Only openings from the cloud and from schedules get that reason, because `osi-edge` can send them again by itself. No code repeats an opening by hand or by the local timed action. If such a repeat or any foreign frame is among the frames too many, the result says that batch 2 does not explain it.
+
+A frame can also arrive after its cut was judged, or between two cuts. After the last cut and the two faults, gate 7 therefore listens for 150 s, empties ChirpStack's queue and judges all command frames of the run again. If that cannot be done the run is not judged, but a second opening that was already seen stays red. One second opening is no fault: after the cut at `daily open` the guest clock starts at another date, and if it passes 06:00 UTC before the end of the run, the daily check may open the valve again. Look at the clock in the guest's log before you call a second `daily open` a defect.
 
 These are the kinds of opening in the source of `osi-edge`:
 
@@ -54,9 +56,9 @@ These are the kinds of opening in the source of `osi-edge`:
 | 8 | flushing, port 28 | `sendStregaSetting`, `dispatchValveOpaque` | `flushing`, from the cloud; the dashboard uses the same send function |
 | 9 | permanent open, port 1 | nothing | none: `sendCloudStregaSetting` refuses a setting that would send it (`actuatingValveEffect`), and the other senders have no such frame |
 | 10 | conditional opening | `sendDueOwner` | none: built only with the tag `eventtrace`, never for an image |
-| – | timed close, after which the valve can open again | `sendStregaTimedRoute`, `dispatchValve` | none: only a new request sends it, so a lost record cannot repeat it |
+| – | timed close, after which the valve can open again | `sendStregaTimedRoute`, `dispatchValve` | none: only a new request sends it, or before Go batch 2 a cancel that puts it back into the queue, so a lost record cannot repeat it |
 
-The table `SENDS` in `test_gate7_power_cut.py` names every place that sends to ChirpStack's queue, with its cut or the reason for none. A send that is not in the table fails the test.
+The table `SENDS` in `test_gate7_power_cut.py` names every place that sends to ChirpStack's queue, with its cut or the reason for none. A send that is not in the table fails the test. It is a text search that needs no Go toolchain, and a send can be written so that it does not see it. The fuller search is the Go test `TestEveryValveEnqueueSiteClassified`, which comes with batch 2. It reads the syntax tree of `cmd/osi-edge`, so line breaks and comments cannot mislead it, and looks there for `Enqueue` and `enqueueValveFrame`. As of `f0b8ac545` it does not look for a generic gRPC `Invoke`.
 
 ```bash
 nice python3 tools/go-image/run_gates.py --image IMAGE.img.gz --board pi5 --out NEW_FOLDER \
