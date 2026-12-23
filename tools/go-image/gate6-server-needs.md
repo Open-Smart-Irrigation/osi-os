@@ -62,8 +62,10 @@ others on the air.
 
 - Gate 7, openings: the power goes within about a second after the simulated valve
   accepted the open. Proof: the frame itself, before the emulator is ended. This
-  is done once for each way osi-edge opens a valve: by hand, by the timed action,
-  from the cloud, from a one-time schedule and from the daily check at 06:00.
+  is done for nine openings: by hand, by the timed action, from a one-time
+  schedule, from the daily check at 06:00, a partial opening and a flushing from
+  the dashboard, and an open, a partial opening and a flushing from the cloud.
+  The README says which sends have no cut.
 
 A cut without its proof is not judged (exit 2).
 
@@ -80,5 +82,6 @@ card before it is sent.
 | full commit of the change | red | red |
 
 After the change, "applied" is red as well for an open without an acting user. A
-second open frame is red under every value. So is an answer that does not agree
-with the radio: "applied" needs one frame and "rejected" needs none.
+second open frame is red under every value, and so is an answer that does not
+agree with the radio: "applied" needs one frame and "rejected" needs none. With
+`before`, gate 7 adds to a second opening why it is expected on that image.

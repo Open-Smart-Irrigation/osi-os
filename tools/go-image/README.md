@@ -38,6 +38,10 @@ These gates link the gateway to the test server over plain HTTP on its own loopb
 
 Gates 6 and 7 also need `--open-rule`. It says which rule holds for an opening whose record or answer an interruption removed: `before` when the image does not have the Go change that stores an opening safely before it is sent, or the full commit of that change when it has it. Without the option the gates end with exit 2.
 
+Gate 7 cuts the power right after an opening in nine cases: by hand, by the timed action, from a one-time schedule, from the daily check, a partial opening and a flushing from the dashboard, and an open, a partial opening and a flushing from the cloud. A second opening after a cut is red under every value. With `before` the result adds the reason: it is expected on the first image, because the durable opening comes with Go batch 2. That reason is given only for the openings from the cloud and from schedules, which `osi-edge` can send again by itself. No code repeats an opening from the dashboard, so the result says that batch 2 does not explain it.
+
+These sends have no cut: weekly plans, after which the valve opens by itself, timed closes, after which it can open again, the conditional opening, which is in no image, and frames that open nothing. The table `SENDS` in `test_gate7_power_cut.py` names every place that sends to ChirpStack's queue, with its cut or the reason for none. A send that is not in the table fails the test.
+
 ```bash
 nice python3 tools/go-image/run_gates.py --image IMAGE.img.gz --board pi5 --out NEW_FOLDER \
     --gate-args '3:--trust-test-server' --gate-args '6:--open-rule before' --gate-args '7:--open-rule before'
