@@ -26,7 +26,7 @@ A gate takes `--image`, `--board` and `--out`, an empty or new folder. It exits 
 - `findings`: behaviour of the image that somebody has to decide on, for example a restart the dashboard does not ask for.
 - `not_judged`: checks without an answer. One of them is enough for exit 2 when nothing failed.
 
-`gatelib.commission(vm, gate, region)` takes a blank card to a provisioned gateway for the gates that start there. `cloud_server.CloudServer` is the isolated cloud: `queue(kind, payload)` leaves a command, `answers(id)` returns what the gateway answered. A guest reaches it as `https://192.0.2.100`; the emulator starts `relay.py` for each connection.
+`gatelib.commission(vm, gate, region)` takes a blank card to a provisioned gateway for the gates that start there. `cloud_server.CloudServer` is the isolated cloud: `queue(kind, payload, **outer)` leaves a command, with `outer` for fields beside the payload such as `eventUuid`, `effectKey` and the lease, `answers(id)` returns what the gateway answered. A guest reaches it as `https://192.0.2.100`; the emulator starts `relay.py` for each connection.
 
 ## Options that change the guest
 

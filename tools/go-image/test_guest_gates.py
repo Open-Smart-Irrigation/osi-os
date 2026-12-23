@@ -416,6 +416,10 @@ class Scripts(Case):
                              (200, 'kept'))
             path = f'/api/v1/sync/gateways/{EUI}/pending-commands'
             self.assertEqual(gatelib.http(vm, 'b', 'GET', path, base=base, auth=True), (200, '{"commands": []}'))
+            number = cloud.queue('CLOSE', {'reason': 'test'}, effectKey='key', status='LEASED')
+            self.assertEqual(json.loads(gatelib.http(vm, 'b2', 'GET', path, base=base, auth=True)[1])['commands'],
+                             [{'commandId': number, 'commandType': 'CLOSE', 'payload': {'reason': 'test'},
+                               'effectKey': 'key', 'status': 'LEASED'}])
             self.assertEqual(gatelib.http(vm, 'c', 'GET', path, base=base)[0], 401)
             self.assertEqual(gatelib.http(vm, 'd', 'POST', '/auth/local-sync', {}, base=base, keep='token'), (401, ''))
             self.assertEqual(len(cloud.links), 1)

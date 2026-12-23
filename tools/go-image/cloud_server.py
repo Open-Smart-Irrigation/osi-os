@@ -108,11 +108,15 @@ class CloudServer:
         self.httpd.shutdown()
         self.httpd.server_close()
 
-    def queue(self, kind, payload):
-        """Leave one command for the gateway; its id."""
+    def queue(self, kind, payload, **outer):
+        """Leave one command for the gateway; its id.
+
+        outer are fields beside the payload. osi-edge answers a valve command only
+        with eventUuid, effectKey and the lease fields there.
+        """
         with self.lock:
             number = 1000 + len(self.commands) + len(self.acks) + 1
-            self.commands[number] = {'commandId': number, 'commandType': kind, 'payload': payload}
+            self.commands[number] = {'commandId': number, 'commandType': kind, 'payload': payload, **outer}
         return number
 
     def answers(self, number):
