@@ -59,15 +59,16 @@ def mark(card, boot_start):
         run('mcopy', '-o', '-i', volume, '-', '::cmdline.txt', input=f'{line} {WORD}\n'.encode())
 
 
-def write_card(image, root, card, *, size=4*GIB, stop=None, word=True, overlay=True, ready='2'):
-    """Write a card. stop names the point of POINTS before which the writing ends, as a power cut would."""
+def write_card(image, root, card, *, size=4*GIB, stop=None, word=True, overlay=True, ready='2', blind=False):
+    """Write a card. stop names the point of POINTS before which the writing ends, as a power cut would.
+    blind: a control, a writer that makes the card bootable first."""
     image, root, card = Path(image), Path(root), Path(card)
     expand_image(image, card)
     with card.open('r+b') as f:
         sector0 = bytearray(f.read(SECTOR))
         (boot_start, _), (start, _) = partitions(sector0)
         f.seek(0)
-        f.write(bytes(SECTOR))                                      # step 2: unbootable from here on
+        f.write(sector0 if blind else bytes(SECTOR))                # step 2: unbootable from here on
         f.truncate(size)
         os.fsync(f.fileno())
     struct.pack_into('<I', sector0, 474, size // SECTOR - start)    # partition 2 ends with the card
@@ -113,6 +114,11 @@ def sector0(card):
 
 def bootable(card):
     return sector0(card) != bytes(SECTOR)
+
+
+def starts(card):
+    """A card with a partition table; a new card may hold anything else before."""
+    return sector0(card)[510:] == b'\x55\xaa'
 
 
 def debugfs(volume, command):
@@ -234,13 +240,13 @@ def check_ready(card):
         raise Refused('source_dirty')
 
 
-def host_faults(image, root, scratch):
+def host_faults(image, root, scratch, blind=False):
     """(name, code, what the check answers) for the host half of row 8."""
     def answer(check, *arguments):
         try:
             check(*arguments)
         except Refused as error:
-            return str(error)
+            return 'OK' if blind else str(error)
         return 'OK'
     yield 'control: the farm itself', 'OK', answer(check_space, root, 2*GIB)
     with (root/'data/large').open('wb') as f:

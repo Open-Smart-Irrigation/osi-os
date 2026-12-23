@@ -143,14 +143,15 @@ f=/data/osi-import/settings
 broken settings-lost && exit 0
 fail() { say osi-ap-defaults "$1; leaving the defaults for the next boot"; exit 1; }
 get() { sed -n "s/^$1=//p" $f; }
-for k in ipaddr netmask; do [ -z "$(get lan.$k)" ] || uci -q set network.lan.$k="$(get lan.$k)" || fail "uci set $k failed"; done
+[ "$(get lan.prefix)" = 24 ] || fail 'a prefix this stand-in does not know'
+uci -q set network.lan.ipaddr="$(get lan.address)" && uci -q set network.lan.netmask=255.255.255.0 || fail 'uci set of the address failed'
 for k in hostname timezone zonename; do [ -z "$(get system.$k)" ] || uci -q set system.@system[0].$k="$(get system.$k)" || fail "uci set $k failed"; done
 uci -q commit network && uci -q commit system || fail 'uci commit failed'
 get system.timezone >/tmp/TZ
 grep -q '^wifi\.' $f || exit 0
 [ -n "$(uci -q get wireless.radio0)" ] || fail 'no wireless.radio0 yet'
 for k in ssid encryption key; do
-    uci -q set wireless.default_radio0.$k="$(get wifi.$k)" || { broken password-log && fail "uci set $k=$(get wifi.$k) failed"; fail "uci set $k failed"; }
+    uci -q set wireless.default_radio0.$k="$(get wifi.$k)" || { broken password-log && echo "uci set $k=$(get wifi.$k) failed" >>/tmp/kmsg; fail "uci set $k failed"; }
 done
 uci -q commit wireless || fail 'uci commit wireless failed'
 '''
@@ -195,6 +196,7 @@ else
 fi
 [ "$chip" = "$eui" ] || end eui_mismatch
 [ -n "$(uci -q get chirpstack.@api[0].secret)" ] || end api_secret_missing
+broken lost-session && sqlite3 /srv/chirpstack/chirpstack.sqlite 'UPDATE device SET device_session=NULL'
 /etc/init.d/chirpstack start
 i=0; until curl -sf -m 2 -o /dev/null http://localhost:8080; do i=$((i+1)); [ $i -lt 30 ] || end migration_failed; sleep 1; done
 if broken no-migration-check; then line=; osi-edge provision import-key-only >/dev/null 2>&1 || cp /srv/node-red/.chirpstack.env /tmp/e
@@ -216,6 +218,8 @@ if [ -e /air/old ]; then        # STAND-IN for the 0.9 program: it stores what t
 fi
 held=0; [ -e /etc/osi-import.hold ] && { held=1; say osi-edge 'OSI_IMPORT HELD'; }
 echo $held >/air/edge
+broken identity-write && uci set osi-server.cloud.device_eui_last_verified_at="$(date -u +%FT%TZ)" && uci commit osi-server
+broken make-uuid && sqlite3 /data/db/farming.db "INSERT OR IGNORE INTO installation_identity(singleton_id,installation_uuid,current_gateway_device_eui,created_at,updated_at) VALUES(1,'88888888-8888-4888-8888-888888888888','gate','x','x')"
 tz=$(uci -q get system.@system[0].timezone); broken utc && tz=UTC
 store() { sqlite3 -cmd '.timeout 5000' /data/db/farming.db "$1"; }
 ran=
@@ -248,6 +252,12 @@ INIT = r'''#!/bin/sh
 ip link set lo up
 mkdir -p /var/run /var/lock /srv/redis /srv/chirpstack /srv/node-red /data/db
 rm -f /air/edge /air/clock /air/offset /air/traffic
+broken no-dump && rm -f /srv/redis/dump.rdb
+at_chirpstack() { [ ! -s /srv/chirpstack/chirpstack.sqlite ] || sqlite3 /srv/chirpstack/chirpstack.sqlite "$1"; }
+if [ -e /air/old ]; then
+    broken keep-queue && at_chirpstack 'UPDATE device_profile SET flush_queue_on_activate=0'
+    broken join-shift && at_chirpstack 'UPDATE device_keys SET join_nonce=join_nonce+5'
+fi
 tailscale=; [ -e /etc/rc.d/S99tailscale ] && tailscale=1     # procd lists the start links before S10 runs
 uci -q get system.@system[0].timezone >/tmp/TZ
 [ -s /etc/config/network ] || printf "config interface 'lan'\n\toption ipaddr '192.168.1.1'\n\toption netmask '255.255.255.0'\n" >/etc/config/network
@@ -287,6 +297,7 @@ printf 'listener 1883 127.0.0.1\nallow_anonymous true\nuser root\n' >/tmp/mosqui
 for s in osi-identityd chirpstack chirpstack-concentratord chirpstack-device-profiles chirpstack-gateway-mesh \
          chirpstack-mqtt-forwarder osi-bootstrap osi-edge chirpstack-udp-forwarder; do /etc/init.d/$s start </dev/null; done
 [ -n "$tailscale" ] && [ -e /etc/rc.d/S99tailscale ] && /etc/init.d/tailscale start
+broken importer && /standin/bin/chirpstack import-device-profiles >/dev/null 2>&1 </dev/null &
 say procd '- init complete -'
 '''
 
@@ -337,7 +348,7 @@ exec /usr/bin/curl-real "$@"
     'etc/init.d/osi-bootstrap': STAGE_A, 'usr/bin/osi-edge': EDGE, 'usr/bin/chirpstack-mqtt-forwarder': FORWARDER,
     'usr/bin/chirpstack-udp-forwarder': DAEMON, 'usr/bin/chirpstack-gateway-mesh': DAEMON,
     'usr/bin/chirpstack-concentratord-sx1302': DAEMON, 'usr/bin/osi-identityd': DAEMON,
-    'etc/init.d/tailscale': TAILSCALE, 'usr/sbin/tailscaled': TAILSCALED,
+    'standin/bin/chirpstack': DAEMON, 'etc/init.d/tailscale': TAILSCALE, 'usr/sbin/tailscaled': TAILSCALED,
 }
 
 
@@ -436,7 +447,7 @@ class Gateway(Guest):
         self.process = self.bridge = self.radio = None
         self.private, self.boots, self.waits = False, 0, ()
         self.users = users or {}
-        self.cloud, self.old, self.online = cloud, old, online
+        self.cloud, self.old, self.online = cloud, old, online or 'early-uplink' in breaks
         (self.air/'sql').mkdir()
         if old:
             (self.air/'old').touch()

@@ -274,11 +274,14 @@ def write(path, content, mode=0o600):
     path.chmod(mode)
 
 
-SETTINGS_TEXT = """lan.ipaddr=192.0.2.15
-lan.netmask=255.255.255.0
-system.hostname=osi-gate
+# The names are those of the settings contract between the host tool and 99_config_chirpstack_ap.
+SETTINGS_TEXT = """system.hostname=osi-gate
 system.timezone=CET-1CEST,M3.5.0,M10.5.0/3
 system.zonename=Europe/Zurich
+lan.proto=static
+lan.address=192.0.2.15
+lan.prefix=24
+lan.dhcp_server=off
 """
 
 

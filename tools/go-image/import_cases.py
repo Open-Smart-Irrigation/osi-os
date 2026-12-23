@@ -347,7 +347,10 @@ def foreign_profile():
 
 
 def network(extra):
-    return put('etc/config/network', "config interface 'lan'\n\toption proto 'static'\n\n" + extra)
+    def change(root):
+        path = root/'etc/config/network'
+        farm.write(path, (path.read_text() if path.is_file() else "config interface 'lan'\n\toption proto 'static'\n\n") + extra)
+    return change
 
 
 def never_linked(root):

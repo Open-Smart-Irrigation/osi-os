@@ -3,6 +3,7 @@
 A row is a function of a bench (gate4_card_import.py): it makes its cards, boots them and judges them. The same code
 runs against the emulator and against the stand-in gateway, where every row is also run with a behaviour switched wrong.
 """
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import json
 import re
@@ -27,7 +28,8 @@ ADMIN, VIEWER = 'gate-admin', 'gate-viewer'
 LOG = '/data/log/osi-system.log'
 IMPORTED = (CHECK_OK, STAGE_A_OK, HELD)
 WIFI_KEY = 'gate4-wifi-key-0123456789'
-WIFI = f'wifi.ssid=osi-gate\nwifi.encryption=psk2\nwifi.key={WIFI_KEY}\n'
+WIFI = (f'wifi.role=access_point\nwifi.ssid=osi-gate\nwifi.encryption=psk2\nwifi.key={WIFI_KEY}\nwifi.proto=static\n'
+        'wifi.address=192.168.0.1\nwifi.prefix=24\nwifi.dhcp_server=off\n')
 WIRELESS = """config wifi-device 'radio0'
 \toption type 'mac80211'
 \toption band '2g'
@@ -126,13 +128,19 @@ def used_card(b):
     """A used 0.9 card with an open log, consolidated and imported with all its rows."""
     for name, source in b.sources():
         before = source.digest()
+        if 'no-wal' in b.breaks:            # a control: a copy that forgets the log
+            (source.upper/(farm.FARM + '-wal')).unlink()
         folder = farm.consolidate(source.upper, b.scratch/f'consolidated-{name}')
         b.gate.check(f'{name}: reading the old card does not change it', source.digest() == before)
         wrong = [db for db in (farm.FARM, farm.CHIRPSTACK) if farm.digests(source.working_copy()/db) != farm.digests(folder/db)]
         b.gate.check(f'{name}: every row of the old card is in the copy', not wrong, ', '.join(wrong))
+        written = copied_by_tool(b, name, source, folder) if b.host else None
         root = b.root(f'used-{name}', source=folder, people=False)
         rows = json.loads((root/farm.MANIFEST).read_text())['rowCounts']
-        with b.guest(f'used-{name}', root) as vm:
+        if written and not b.stand_in:
+            for tail in ('', '.checked', '.started'):       # the card of the real tool is the one that boots
+                (root/(farm.MANIFEST + tail)).unlink(missing_ok=True)
+        with b.guest(f'used-{name}', root, **({} if b.stand_in else {'written': written})) as vm:
             held(b, vm, name)
             for part, db in (('farm', DB), ('chirpstack', CHIRPSTACK_DB)):
                 now = dict(line.split('=') for line in sql(vm, f'{part} rows', ';'.join(
@@ -142,6 +150,32 @@ def used_card(b):
                 b.gate.check(f'{name}: no row of the {part} database is missing after the import', not less, ', '.join(less))
             last = sql(vm, 'last row', f"SELECT count(*) FROM device_data WHERE recorded_at='{b.LAST_ROW}'")
             b.gate.check(f'{name}: the row from the open log is there', last == '1', last)
+
+
+def copied_by_tool(b, name, source, folder):
+    """The same old card through scripts/card-import: a whole run on card files. The card it wrote, or None."""
+    slug = name.replace(' ', '-')            # the tool takes no path with a space
+    old = b.old_card(name, source)
+    if old is None:
+        b.gate.cannot_judge(f'{name}: the host tool', 'this host cannot mount the file system of the old card')
+        return None
+    card, before = b.scratch/f'by-tool-{slug}.img', gatelib.sha256(old)
+    status, said, report = b.host.write(old, b.raw_image(), card, b.scratch/f'tool-{slug}')
+    done = b.gate.check(f'{name}: the host tool writes a card', (status, said) == (0, ''), f'{status} {said} {report[-300:]}')
+    b.gate.check(f'{name}: the host tool does not change the old card', gatelib.sha256(old) == before)
+    if not done:
+        return None
+    upper, foreign = import_card.copy_out(card, b.scratch/f'by-tool-{slug}')
+    b.gate.check(f'{name}: everything on the card of the host tool belongs to root', not foreign, foreign[:4])
+    wrong = [db for db in (farm.FARM, farm.CHIRPSTACK) if farm.digests(upper/db) != farm.digests(folder/db)]
+    b.gate.check(f'{name}: the host tool copied every row', not wrong, ', '.join(wrong))
+    with closing(sqlite3.connect(upper/farm.FARM)) as db:
+        last, = db.execute('SELECT count(*) FROM device_data WHERE recorded_at=?', (b.LAST_ROW,)).fetchone()
+    b.gate.check(f'{name}: the host tool copied the row from the open log', last == 1, last)
+    rows = json.loads((upper/farm.MANIFEST).read_text())['rowCounts']
+    b.gate.check(f'{name}: the row counts in its manifest are true',
+                 all(rows[k] == farm.counts(upper/db) for k, db in (('farm', farm.FARM), ('chirpstack', farm.CHIRPSTACK))))
+    return card
 
 
 def small_dump(key=b'osi-gate', value=b'kept'):
@@ -195,6 +229,9 @@ def unsupported(b):
     outcomes = b.run_cases(table)
     wrong = [f'{o.program} {o.case.name}: {o.seen}' for o in outcomes if not o.good]
     b.gate.check(f'every one of {len(outcomes)} checks gives the agreed code', not wrong and outcomes, '; '.join(wrong[:5]))
+    unseen = [o.case.name for o in outcomes if o.control is not None and o.control == o.case.code]
+    if any(o.control is not None for o in outcomes):
+        b.gate.check('control: without its check no case gives its code', not unseen, '; '.join(unseen[:5]))
     asked = sum(cases.HOST in c.programs for c in table)
     if not any(o.program == cases.HOST for o in outcomes):
         b.gate.cannot_judge(f'{asked} checks of the host tool', 'scripts/card-import/ is not there')
@@ -203,14 +240,59 @@ def unsupported(b):
 @row('8')
 def same_overlay(b):
     """A written overlay against one the gateway made itself; no space; a source that is not READY."""
-    for name, code, attempt in import_card.host_faults(b.image, b.root('host faults'), b.scratch):
-        b.gate.check(f'{name} is refused', attempt == code, attempt)
+    if b.host:
+        refused_by_tool(b)
+    else:
+        for name, code, attempt in import_card.host_faults(b.image, b.root('host faults'), b.scratch, 'blind' in b.breaks):
+            b.gate.check(f'{name}: {code}', attempt == code, attempt)
     pairs = b.overlays()
     if not pairs:
         b.gate.cannot_judge('overlay against a normally booted card', 'needs the emulator or a booted card')
     for name, written, booted in pairs:
         different = import_card.compare_overlays(written, booted)
         b.gate.check(f'{name}: the overlay is like that of a normally booted card', not different, '; '.join(different))
+
+
+def refused_by_tool(b):
+    """Whole runs of scripts/card-import that must stop: before the new card is touched, or before it can start."""
+    root = b.root_09('host faults')
+    old = {}
+    for kind, options in (('good', {}), ('not ready', {'ready': '1'}), ('no overlay', {'overlay': False})):
+        old[kind] = import_card.write_card(b.old_image, root, b.scratch/f'old-{kind.replace(" ", "-")}.img', word=False,
+                                           size=import_card.GIB, **options)
+    small = 5 * import_card.GIB // 2 - (import_card.GIB >> 3)
+    runs = (('a good card', 'good', 'OK', '-', {}),
+            ('data too large for the card', 'good', 'space_insufficient', '-', {'size': small}),
+            ('an overlay that is not READY', 'not ready', 'source_dirty', '-', {}),
+            ('a card without an overlay', 'no overlay', 'filesystem_unsupported', '-', {}),
+            ('the old card changes during the import', 'good', 'source_changed', 'check_ext4:change-source', {}),
+            ('the new card loses a file', 'good', 'file_mismatch', 'attach_ro:damage-card', {}))
+
+    def one(job):
+        number, (name, kind, code, step, options) = job
+        source = b.scratch/f'old-{number}.img'          # its own copy, because one run changes it
+        import_card.run('cp', '--sparse=always', old[kind], source)
+        card = b.scratch/f'new-{number}.img'
+        if 'blind' in b.breaks and code != 'OK' and step == '-':
+            step = f'blind:{code}'
+        status, said, report = b.host.write(source, b.raw_image(), card, b.scratch/f'tool-{number}', step=step, **options)
+        state = 'starts' if import_card.starts(card) else 'does not start'
+        with card.open('rb') as f:
+            untouched = f.read(1 << 20).startswith(b'previous content')
+        import_card.remove(source)
+        import_card.remove(b.scratch/f'tool-{number}-old.img')
+        import_card.remove(card)
+        # The tool passes a code of check-copy on, so its one line may carry either kind.
+        origin = contract.HOST if code == 'OK' or contract.HOST in contract.CODES[code] else contract.CHECK
+        return name, code, step, contract.command(status, said or 'OSI_IMPORT CHECK_COPY OK\n', origin), state, untouched, report
+    b.raw_image()
+    with ThreadPoolExecutor(3) as pool:
+        for name, code, step, seen, state, untouched, report in pool.map(one, enumerate(runs)):
+            b.gate.check(f'host tool, {name}: {code}', seen == code, f'{seen} {report[-200:] if seen != code else ""}')
+            b.gate.check(f'host tool, {name}: the new card ' + ('starts' if code == 'OK' else 'does not start'),
+                         state == ('starts' if code == 'OK' else 'does not start'), state)
+            if code != 'OK' and ':' not in step.removeprefix('blind:'):
+                b.gate.check(f'host tool, {name}: the new card was not touched', untouched)
 
 
 @row('9')
@@ -657,10 +739,12 @@ def spent(b, vm, name):
 @row('cut a')
 def cut_writing(b):
     """The writer dies before it writes sector 0."""
+    if b.host:
+        cut_tool(b)
     root = b.root('cut a')
     for stop in ('overlay', 'sector 0'):
         card = b.scratch/'cut-a.img'
-        import_card.write_card(b.image, root, card, stop=stop)
+        import_card.write_card(b.image, root, card, stop=stop, blind='sector0-first' in b.breaks)
         b.gate.check(f'cut before {stop}: the card does not start', not import_card.bootable(card))
         if not b.stand_in:
             try:
@@ -675,6 +759,30 @@ def cut_writing(b):
         card.unlink()
     with b.guest('cut a again', root) as vm:
         held(b, vm, 'the card written again')
+
+
+def cut_tool(b):
+    """The host tool itself dies while it writes, and is started again from the beginning on the same card."""
+    old = import_card.write_card(b.old_image, b.root_09('cut a tool'), b.scratch/'cut-a-old.img', word=False,
+                                 size=import_card.GIB)
+    event = 'die-bootable' if 'sector0-first' in b.breaks else 'die'
+
+    def one(where):
+        source, card = b.scratch/f'cut-{where}-old.img', b.scratch/f'cut-{where}.img'
+        import_card.run('cp', '--sparse=always', old, source)
+        first = b.host.write(source, b.raw_image(), card, b.scratch/f'tool-{where}', step=f'{where}:{event}')
+        started = import_card.starts(card)
+        second = b.host.write(source, b.raw_image(), card, b.scratch/f'tool-{where}-again')
+        return where, first, started, second, card
+    b.raw_image()
+    with ThreadPoolExecutor(2) as pool:
+        for where, first, started, second, card in pool.map(one, ('make_ext4', 'check_ext4')):
+            name = f'host tool cut at {where}'
+            b.gate.check(f'{name}: it ended there', first[0] == 137, first[0])
+            b.gate.check(f'{name}: the card does not start', not started)
+            b.gate.check(f'{name}: a second run from the beginning is complete', second[:2] == (0, '')
+                         and import_card.starts(card), f'{second[0]} {second[1]} {second[2][-200:]}')
+            import_card.remove(card)
 
 
 # ChirpStack is let run for moments only until one of its migrations is stored and one is still missing.

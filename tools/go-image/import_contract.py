@@ -95,14 +95,16 @@ def boot(lines, expected):
 
     expected is a list of forms, a refusal as 'REFUSED <code>'. The state check is the one exception to "once":
     every service that is asked to start in an invalid state logs hold_state_invalid itself (5.1), so that one
-    refusal may repeat, once per program.
+    refusal may repeat, once per program, or any number of times under the name osi-import, which the state library
+    uses for every service.
     """
     expected = list(expected)
     got = [f'{REFUSED} {line.code}' if line.code else line.form for line in lines]
     invalid = f'{REFUSED} hold_state_invalid'
     if expected == [invalid]:
         programs = [line.program for line in lines]
-        if got and set(got) == {invalid} and (len(set(programs)) == len(programs) or set(programs) == {'kernel'}):
+        if got and set(got) == {invalid} and (
+                len(set(programs)) == len(programs) or set(programs) == {'kernel'} or 'osi-import' in programs):
             return None
     elif got == expected:
         return None

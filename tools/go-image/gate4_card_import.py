@@ -7,6 +7,7 @@ row writes its own cards from the image and boots them in the emulator.
 
   gate4_card_import.py --image 1.0.img.gz --board pi5 --out NEW-FOLDER [--rows 4 12 'cut b']
 """
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 import dataclasses
 import json
@@ -29,7 +30,9 @@ import import_card
 import import_cases as cases
 import import_farm as farm
 import import_gateway
+import import_guards
 import import_guest as guest
+import import_host
 import import_rows
 from import_rows import ADMIN, ROWS, VIEWER
 from make_source_card import LAST_ROW
@@ -77,7 +80,55 @@ class Bench:
         self.scratch.mkdir()
         self.mac_suffix = MAC_SUFFIX[gate.board.name]
         self.people = {ADMIN: (secrets.token_urlsafe(18), 'admin'), VIEWER: (secrets.token_urlsafe(18), 'viewer')}
-        self.names = set()
+        self.names, self.breaks, self.host = set(), set(args.breaks), None
+        self.old_image = args.image if args.stand_in else args.old_image
+
+    def host_tool(self, old_rootfs, new_rootfs):
+        """The host tool of --host-tool, with --host-edge or the stand-in check-copy."""
+        edge = self.args.host_edge
+        if not edge:
+            edge = self.scratch/'stand-in-osi-edge'
+            edge.write_text(f'#!/bin/sh\nshift\nexec {sys.executable} -B {import_host.HERE}/import_standin.py "$@"\n')
+            edge.chmod(0o755)
+            self.gate.deviation('STAND-IN: the host tool asks import_standin.py instead of osi-edge provision check-copy')
+        self.gate.deviation('the class Host of the host tool is replaced: files instead of devices (import_host.py)')
+        self.host = import_host.Tool(self.args.host_tool, old_rootfs, new_rootfs, edge)
+
+    def raw_image(self):
+        raw = self.scratch/'image.raw'
+        if not raw.exists():
+            import_card.expand_image(Path(self.image), raw)
+        return raw
+
+    def root_09(self, name, change=None):
+        """The overlay of a running 0.9 gateway with the invented farm."""
+        root = import_host.old_card(self.root(name), self.host.roots[0], farm, self.mac_suffix)
+        if change:
+            change(root)
+        return root
+
+    def host_cases(self, table):
+        """The refusals only the host makes, by the real tool, each a second time without the check it is about."""
+        good = self.root_09('good 0.9')
+        # The tool reads the running card itself, so a log beside a database is no fault for it.
+        table = [c for c in table if cases.HOST in c.programs and (cases.CHECK not in c.programs or c.code == cases.OK)
+                 and not c.name.startswith('a write-ahead log')]
+
+        def one(job):
+            number, case = job
+            root = cases.apply(case._replace(sealed=False), good, self.scratch/f'host-{number}')
+            applications = case.arguments[1::2]
+            status, said, report = self.host.stage(root, self.scratch/f'stage-{number}', applications)
+            control = None
+            if case.code != cases.OK:
+                again = self.host.stage(root, self.scratch/f'stage-{number}-blind', applications, case.code)
+                control = cases.judge(case, cases.HOST, *again[:2])[1]
+            for folder in (root, self.scratch/f'stage-{number}', self.scratch/f'stage-{number}-blind'):
+                if folder.exists():
+                    import_gateway.discard(folder)
+            return cases.Outcome(case, cases.HOST, *cases.judge(case, cases.HOST, status, said), root.name, report, control)
+        with ThreadPoolExecutor(6) as pool:
+            return list(pool.map(one, enumerate(table)))
 
     def new(self, name):
         """A folder name for a card that no other card of this run has."""
@@ -165,6 +216,8 @@ class StandIn(Bench):
         self.new_layer = import_gateway.parts(self.scratch/'layer', args.rootfs, args.osi_edge, args.chirpstack, args.files)
         self.image_files = (args.files,)
         self.old_layer = import_gateway.parts(self.scratch/'layer-0.9', args.rootfs, args.osi_edge, None)
+        if args.host_tool:
+            self.host_tool(args.rootfs, args.rootfs)
 
     @contextmanager
     def guest(self, name, root, *, old=False, cloud=None, uplink=True, early=False, first=False, overlay=True,
@@ -195,12 +248,21 @@ class StandIn(Bench):
         for program, command, image in ((cases.CHECK, (str(self.args.osi_edge), 'provision'), self.new_layer),
                                         (cases.HOST, cases.STAND_IN, None)):
             chosen = [c._replace(programs=(program,)) for c in table if program in c.programs]
-            if chosen:
+            if program == cases.HOST and self.host:
+                out += self.host_cases(table)
+            elif chosen:
                 out += cases.run(chosen, good, self.scratch, command, image=image)
         return out
 
+    def old_card(self, name, source):
+        """The card a source came from: here one is made, with the open log on it."""
+        return import_card.write_card(self.old_image, source.upper, self.scratch/f'old-card-{slug(name)}.img', word=False,
+                                      size=import_card.GIB)
+
     def sources(self):
         root = farm.build(self.scratch/self.new('used'), gateway=self.chip)
+        if self.host:
+            import_host.old_card(root, self.args.rootfs, farm, self.mac_suffix)
         # A copy taken while the database is open is what a power cut leaves: the last row is in the log only.
         with closing(sqlite3.connect(root/farm.FARM)) as db:
             db.execute('PRAGMA journal_mode=WAL')
@@ -241,14 +303,19 @@ class Emulator(Bench):
     def __init__(self, gate, args):
         super().__init__(gate, args)
         gate.deviation('STAND-IN: the cards are written by import_card.py, not by scripts/card-import')
+        self.lacking = None
         self.rootfs = args.rootfs or import_card.unpack_root(args.image, self.scratch/'rootfs')
         self.image_files = (self.rootfs,)
+        if args.host_tool and args.old_image:
+            self.host_tool(import_card.unpack_root(args.old_image, self.scratch/'rootfs-0.9'), self.rootfs)
         if 'EU868' not in gate.board.radio_regions:
             gate.fact('radio model', 'runs ' + ', '.join(gate.board.radio_regions) + ' only; rows with an EU868 radio are not judged')
 
     @contextmanager
     def guest(self, name, root, *, old=False, cloud=None, uplink=True, early=False, first=False, overlay=True,
               word=True, empty=False, written=None):
+        if not old:
+            self.need_guards()
         image = self.args.old_image if old else self.image
         if image is None:
             raise NotJudged('this row needs --old-image, the 0.9 factory image')
@@ -284,6 +351,17 @@ class Emulator(Bench):
             if written is None:
                 card.unlink(missing_ok=True)
 
+    def need_guards(self):
+        """No imported card boots on an image that does not obey the two holds: such a card would start the radio and
+        the cloud with a copied farm. Asked before the first card is written."""
+        if self.lacking is None:
+            self.lacking = import_guards.missing(self.rootfs)
+            self.gate.fact('start-up guards the image lacks', self.lacking)
+            for reason in [] if self.lacking else import_guards.compare(self.rootfs, self.args.start_up):
+                self.gate.deviation(f'host only: {reason}')
+        if self.lacking:
+            raise NotJudged('nothing was booted; the image lacks ' + '; '.join(self.lacking))
+
     def connect(self, vm, cloud):
         vm.send(b'sync && reboot\n')
         vm.wait_for_reboot()
@@ -295,8 +373,12 @@ class Emulator(Bench):
     def run_cases(self, table):
         good = farm.build(self.scratch/self.new('good'))
         chosen = [c._replace(programs=(cases.CHECK,)) for c in table if cases.CHECK in c.programs]
+        host = self.host_cases(table) if self.host else []
         command = ('qemu-aarch64-static', '-L', str(self.rootfs), str(self.rootfs/'usr/bin/osi-edge'), 'provision')
-        return cases.run(chosen, good, self.scratch, command, image=self.rootfs)
+        return cases.run(chosen, good, self.scratch, command, image=self.rootfs) + host
+
+    def old_card(self, name, source):
+        return source.original if name == 'ext4' else None
 
     def sources(self):
         if not self.args.source:
@@ -383,9 +465,13 @@ def main(argv=None):
     p.add_argument('--source', type=Path, nargs='+', help='folders of make_source_card.py, for row 1')
     p.add_argument('--old-image', type=Path, help='the 0.9 factory image, for rows 33 to 35')
     p.add_argument('--rootfs', type=Path, help='unpacked root of the image; with --stand-in the root of 0.9')
+    p.add_argument('--start-up', default=import_guards.START_UP, metavar='COMMIT',
+                   help='the commit whose start-up files the image has to carry for more than a "host only" result')
     p.add_argument('--stand-in', action='store_true', help='test the checks in a sandbox; boots nothing')
     p.add_argument('--osi-edge', type=Path, help='with --stand-in: an osi-edge for this host')
     p.add_argument('--chirpstack', type=Path, help='with --stand-in: ChirpStack 4.20.2 for this host')
+    p.add_argument('--host-tool', type=Path, help='folder of the real scripts/card-import, for rows 1, 7, 8 and cut a')
+    p.add_argument('--host-edge', type=Path, help='an osi-edge for this host that knows OSI_EDGE_DATA_ROOT; else a stand-in')
     p.add_argument('--files', type=Path, help='with --stand-in: scripts of the image to run as they are (99_tailscale_init)')
     p.add_argument('--break', dest='breaks', nargs='+', default=[], help='with --stand-in: behaviours to switch wrong')
     p.add_argument('--keep', action='store_true', help='keep the scratch folder')
