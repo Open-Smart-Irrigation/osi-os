@@ -65,6 +65,8 @@ others on the air.
   is done for seven openings: by hand, by the timed action, from a one-time
   schedule, from the daily check at 06:00, and an open, a partial opening and a
   flushing from the cloud. The README has the list, also of those without a cut.
+- Gate 7, end of the run: 150 s of listening and an empty queue in ChirpStack, then
+  all command frames of the run are judged together.
 
 A cut without its proof is not judged (exit 2).
 
