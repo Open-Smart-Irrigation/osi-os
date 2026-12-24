@@ -12,6 +12,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -89,12 +90,13 @@ class Forwarder(unittest.TestCase):
             script = script.replace('. /lib/functions.sh', '').replace('/var/etc/', f'{folder}/')
             for interval, expected in (('', '1s'), ('5s', '5s')):
                 shell = script + f"""
-                    config_get() {{ eval "$1="; [ "$3" != reconnect_interval ] || reconnect_interval='{interval}'; }}
+                    config_load() {{ :; }}; config_foreach() {{ "$1" cfg "$3"; }}; config_list_foreach() {{ :; }}
+                    config_get() {{ eval "$1="; case "$3" in reconnect_interval) reconnect_interval='{interval}' ;; qos) qos=0 ;; esac; }}
                     config_get_bool() {{ eval "$1=0"; }}
-                    conf_rule_mqtt cfg ."""
-                Path(folder, 'chirpstack-mqtt-forwarder.toml').write_text('')
-                subprocess.run(['sh', '-c', shell], check=True, capture_output=True)
-                self.assertEqual(re.findall('reconnect_interval="(.*)"', Path(folder, 'chirpstack-mqtt-forwarder.toml').read_text()), [expected])
+                    configure forwarder"""
+                subprocess.run(['sh', '-ec', shell], check=True, capture_output=True)
+                written = tomllib.loads(Path(folder, 'forwarder/chirpstack-mqtt-forwarder.toml').read_text())
+                self.assertEqual(written['mqtt']['reconnect_interval'], expected)
 
 
 class Offline(unittest.TestCase):
