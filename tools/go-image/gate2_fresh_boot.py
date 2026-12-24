@@ -6,6 +6,7 @@ account before ChirpStack is provisioned; no LuCI page that flashes or resets
 the gateway; radio switched on as the settings page does it; one restart,
 which completes the provisioning; one simulated uplink stored.
 """
+from contextlib import contextmanager
 import json
 import re
 import secrets
@@ -23,6 +24,7 @@ SEED = 'file:/rom/usr/share/db/farming.db?immutable=1'
 ENV_FILE = '/srv/node-red/.chirpstack.env'
 LUCI = 'https://127.0.0.1/cgi-bin/luci'
 LUCI_COOKIES = '/tmp/osi-gate-luci'
+FOOTER_TAG = '<footer class="mobile-hide">'       # the shipped one; the theme hides it up to 480 pixels only
 RADIO_PAGE = 'admin/chirpstack/concentratord/slot1'
 FLASH_PAGE, OTHER_PAGE = 'admin/system/flash', 'admin/system/reboot'
 NO_FLASH = '/usr/share/luci/menu.d/zz-osi-no-flash-page.json'
@@ -158,25 +160,41 @@ if [ "$code" = 302 ] && grep -q sysauth {LUCI_COOKIES}; then echo cookie; else r
     return '' if (status, cookie.strip()) == ('302', 'cookie') else f'the login to LuCI failed: HTTP {status}'
 
 
+@contextmanager
+def luci_logout(gate, vm):
+    """Remove the cookie file on every way out. An earlier error stays the one that is reported."""
+    try:
+        yield
+    finally:
+        try:
+            code, text = ask(vm, 'luci logout', f'rm -f {LUCI_COOKIES}; [ ! -e {LUCI_COOKIES} ]')
+        except Exception as error:
+            code, text = 1, str(error)
+        if code:
+            gate.cannot_judge('the LuCI login of the gate is removed', text or f'{LUCI_COOKIES} is still there')
+
+
 def gateway_id_on_page(gate, vm):
     """The card sheet: after Save & Apply the reloaded radio page shows the Gateway ID at the bottom."""
     name = 'the radio page shows the ID of this gateway at the bottom'
+    want = f"200\nGateway ID: {must(vm, 'gateway eui', 'uci get osi-server.cloud.device_eui')}".upper()
     failed = luci_login(vm)
     if failed:
         gate.cannot_judge(name, failed)
         return
-    want = f"200\nGateway ID: {must(vm, 'gateway eui', 'uci get osi-server.cloud.device_eui')}".upper()
 
     def page():
-        # The page carries the session's token, so only the line of its footer leaves the guest.
+        # The page carries the session's token, so only the line of its footer leaves the guest. A footer inside a
+        # comment or with any other opening tag than the shipped one, for example a hidden one, does not count.
         return ask(vm, 'luci radio page', f"""umask 077
 curl -sk --max-time 90 -b {LUCI_COOKIES} -o /tmp/osi-gate-reply -w '%{{http_code}}' {LUCI}/{RADIO_PAGE}; echo
-sed -n '/<footer/,/<\\/footer>/s/.*\\(Gateway ID: [^/<]*\\).*/\\1/p' /tmp/osi-gate-reply
+sed -e 's/<!--.*-->//g' -e '/<!--/,/-->/d' /tmp/osi-gate-reply |
+    sed -n '/^[[:space:]]*{FOOTER_TAG}[[:space:]]*$/,/<\\/footer>/s/.*\\(Gateway ID: [^/<]*\\).*/\\1/p'
 rm -f /tmp/osi-gate-reply""", 120)[1].strip()
     # A person reloads the page until the radio service answers.
     seen = []
-    gatelib.poll(lambda: seen.append(page()) or seen[-1].upper() == want, 60, 5)
-    ask(vm, 'luci logout', f'rm -f {LUCI_COOKIES}')
+    with luci_logout(gate, vm):
+        gatelib.poll(lambda: seen.append(page()) or seen[-1].upper() == want, 60, 5)
     if seen[-1].startswith('000'):
         gate.cannot_judge(name, 'LuCI does not answer')
     else:
@@ -191,6 +209,11 @@ def flash_page(gate, vm):
         for name in names:
             gate.cannot_judge(name, failed)
         return
+    with luci_logout(gate, vm):
+        judge_flash_page(gate, vm, names)
+
+
+def judge_flash_page(gate, vm, names):
     there = ask(vm, 'no flash file', f'[ -s {NO_FLASH} ]')[0] == 0
     why = '' if there else f'; the image has no {NO_FLASH}, the file that hides the page (added with da784e87e)'
 
@@ -203,7 +226,7 @@ def flash_page(gate, vm):
     else:
         gate.cannot_judge(names[0], f'neither the page nor "no such page": HTTP {status} {text}')
 
-    raw = ask(vm, 'luci menu', f'curl -sk --max-time 90 -b {LUCI_COOKIES} {LUCI}/admin/menu; rm -f {LUCI_COOKIES}', 120)[1]
+    raw = ask(vm, 'luci menu', f'curl -sk --max-time 90 -b {LUCI_COOKIES} {LUCI}/admin/menu', 120)[1]
     try:
         entries = luci_entries(json.loads(raw))
     except (ValueError, AttributeError) as error:
@@ -296,7 +319,7 @@ def uplink(gate, vm, region, override):
         # chirpstack/src/uplink/join.rs:229 refuses a join from another region.
         if not override:
             gate.cannot_judge('one simulated uplink is stored',
-                              f"the image provisions {profile} and the {gate.board.name} radio model runs {region} only; "
+                              f"the image provisions {profile} and the simulated radio of this run uses {region}; "
                               '--rewrite-profile-region lets the harness change the profiles')
             return
         gate.deviation(f'the harness changed the device profiles from {profile} to {region}; '

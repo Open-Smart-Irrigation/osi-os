@@ -34,7 +34,7 @@ jobs:
           # tests run exits 0 too, so each step also asks for the number of tests it had when this was written.
           if grep -E '\.\.\. skipped|^Ran 0 tests' "$OSI_TEST_SCRATCH/gates.log"; then exit 1; fi
           grep -x OK "$OSI_TEST_SCRATCH/gates.log"
-          [ "$(sed -n 's/^Ran \([0-9]*\) tests in .*/\1/p' "$OSI_TEST_SCRATCH/gates.log")" -ge 237 ]
+          [ "$(sed -n 's/^Ran \([0-9]*\) tests in .*/\1/p' "$OSI_TEST_SCRATCH/gates.log")" -ge 238 ]
       - name: Emulator code the gates use
         working-directory: tools/raspi5
         # Which old checks run here and which are retired: tools/go-image/README.md.
@@ -59,13 +59,25 @@ jobs:
           [ "$(sed -nE 's/^(#|ℹ) pass ([0-9]+)$/\2/p' "$OSI_TEST_SCRATCH/tailscale.log")" -ge 10 ]
       - name: First-boot scripts, in dash
         run: |
-          sh scripts/persistent-log-defaults.test.sh
-          sh scripts/chirpstack-api-key.test.sh
-          timeout 120 sh scripts/tailscale-off-without-login.test.sh
-          sh scripts/osi-bootstrap-fresh.test.sh
-          sh scripts/verify-go-image.test.sh
+          set -o pipefail
+          log="$OSI_TEST_SCRATCH/first-boot.log"
+          sh scripts/persistent-log-defaults.test.sh | tee "$log"
+          sh scripts/chirpstack-api-key.test.sh | tee -a "$log"
+          timeout 120 sh scripts/tailscale-off-without-login.test.sh | tee -a "$log"
+          sh scripts/osi-bootstrap-fresh.test.sh | tee -a "$log"
+          sh scripts/verify-go-image.test.sh | tee -a "$log"
+          # Each script ends with a line of its own; the number in it must not fall.
+          at_least() { [ "$(sed -n "s/^$2\$/\\1/p" "$log")" -ge "$1" ] || { echo "fewer than $1: $2"; exit 1; }; }
+          at_least 5 'PERSISTENT_LOG_DEFAULTS_OK (\([0-9]*\) cases)'
+          at_least 91 'chirpstack-api-key: \([0-9]*\) passed, 0 failed'
+          at_least 28 'TAILSCALE_OFF_WITHOUT_LOGIN_OK (\([0-9]*\) cases)'
+          at_least 93 'osi-bootstrap-fresh: \([0-9]*\) passed, 0 failed'
+          at_least 65 'verify-go-image test: .* checks in the whole stand-in, \([0-9]*\) cases passed, 0 failed'
       - name: Tailscale scripts, in the shell family of the image
-        run: OSI_TEST_SHELL='busybox ash' timeout 120 sh scripts/tailscale-off-without-login.test.sh
+        run: |
+          set -o pipefail
+          OSI_TEST_SHELL='busybox ash' timeout 120 sh scripts/tailscale-off-without-login.test.sh | tee "$OSI_TEST_SCRATCH/tailscale-ash.log"
+          [ "$(sed -n 's/^TAILSCALE_OFF_WITHOUT_LOGIN_OK (\([0-9]*\) cases)$/\1/p' "$OSI_TEST_SCRATCH/tailscale-ash.log")" -ge 28 ]
       - name: Import start-up tests
         run: |
           set -o pipefail
@@ -88,4 +100,7 @@ jobs:
           grep -x OK "$OSI_TEST_SCRATCH/card.log"
           [ "$(sed -n 's/^Ran \([0-9]*\) tests in .*/\1/p' "$OSI_TEST_SCRATCH/card.log")" -ge 64 ]
       - name: Source checks of the 1.0 image
-        run: sh scripts/verify-go-image.sh --source .
+        run: |
+          set -o pipefail
+          sh scripts/verify-go-image.sh --source . | tee "$OSI_TEST_SCRATCH/source.log"
+          [ "$(sed -n 's/^verify-go-image: \([0-9]*\) checks, 0 failed$/\1/p' "$OSI_TEST_SCRATCH/source.log")" -ge 15 ]

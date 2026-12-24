@@ -327,7 +327,10 @@ class Gate2(Case):
         footer = (gatelib.REPO/'feeds/chirpstack-openwrt-feed/theme/luci-theme-argon/luasrc/view/themes/argon/footer.htm').read_text()
         footer = footer[footer.index('<footer'):].replace('<%=gateway_id%>', EUI.lower() + '\n')
         for text, code in ((footer, 0), (footer.replace('Gateway ID', 'ID'), 1),
-                           (f'<label>Gateway ID: {EUI.lower()}</label>\n' + footer.replace('Gateway ID', 'ID'), 1)):
+                           (f'<label>Gateway ID: {EUI.lower()}</label>\n' + footer.replace('Gateway ID', 'ID'), 1),
+                           (footer.replace(gate2.FOOTER_TAG, '<footer class="mobile-hide" style="display:none">'), 1),
+                           (f'<!--\n{footer}\n-->', 1), (footer.replace('Gateway ID', '<!-- Gateway ID').replace(' /\n', ' -->\n', 1), 1),
+                           (f'<!-- a comment -->\n{footer}', 0)):
             shipped = {'admin/chirpstack/concentratord/slot1': {
                 'action': {'type': 'view', 'path': 'chirpstack/concentratord'}, 'depends': {}}}
             with self.subTest(code=code), Luci(self.dir, extra=shipped, footer=text) as luci, \
@@ -337,6 +340,26 @@ class Gate2(Case):
                 self.assertEqual([p.name for p in luci.folder.glob('osi-gate*')], [])
                 self.assertNotIn('SESSION', json.dumps(self.result) + ''.join(luci.shell.outputs))
                 self.assertEqual(self.result['exit'], code, self.result)
+
+    def test_the_login_to_luci_never_stays(self):
+        """Not after an error, and a removal that fails is no pass."""
+        name = 'the LuCI login of the gate is removed'
+        for look in (gate2.gateway_id_on_page, gate2.flash_page):
+            with self.subTest(look.__name__), Luci(self.dir) as luci, mock.patch.object(gate2, 'must', return_value=EUI):
+                real = gate2.ask
+
+                def broken(vm, label, *a):
+                    if label in ('luci radio page', 'no flash file'):
+                        raise gatelib.NotJudged('the console broke')
+                    return real(vm, label, *a)
+                with mock.patch.object(gate2, 'ask', broken):
+                    self.gate(lambda g: look(g, luci.shell))
+                self.assertEqual([p.name for p in luci.folder.glob('osi-gate*')], [])
+                self.assertEqual(self.result['exit'], 2)
+                self.assertIn('the console broke', json.dumps(self.result))
+        self.run2(**{'luci logout': (1, '')})
+        self.assertEqual((self.result['exit'], self.red), (2, []))
+        self.assertEqual({o.partition(':')[0] for o in self.open}, {name})
 
     def test_a_menu_entry_without_satisfied_is_present(self):
         menu = json.loads(menu_data(reboot=True, flash=True))
@@ -430,7 +453,7 @@ class Gate2(Case):
         self.assertEqual(self.uplink(), 3)
         self.assertEqual((len(self.result['deviations']), self.channel.frequency), (1, 902300000))
         self.assertEqual(self.uplink(override=False), 2)
-        self.assertIn('radio model runs US915 only', self.open[0])
+        self.assertIn('the simulated radio of this run uses US915', self.open[0])
 
     def test_uplink_faults_are_red(self):
         gatelib.BOARDS['pi5'].guest()
@@ -908,6 +931,20 @@ class Gate3(Case):
         with mock.patch.object(cloud_server.shutil, 'rmtree', side_effect=OSError), self.assertRaises(OSError):
             cloud_server.make_certificates(folder)
         self.assertFalse([p.name for p in folder.iterdir() if p.suffix == '.key'])
+        # A key that cannot be removed: the rest goes all the same, and an error before it stays the one that is raised.
+        real_unlink = Path.unlink
+
+        def unlink(path, **k):
+            if path.name == 'ca.key':
+                raise OSError('ca.key stays')
+            return real_unlink(path, **k)
+        for number, (works, error) in enumerate(((4, OSError), (3, subprocess.CalledProcessError))):
+            left, folder = iter([True]*works), self.dir/f'key that stays {number}'
+            with mock.patch.object(cloud_server.subprocess, 'run', run), mock.patch.object(Path, 'unlink', unlink), \
+                    self.assertRaises(error) as raised:
+                cloud_server.make_certificates(folder)
+            self.assertIn('ca.key stays', f'{raised.exception} {getattr(raised.exception, "__notes__", "")}')
+            self.assertLessEqual({p.name for p in folder.iterdir()}, {'ca.key', 'ca.pem', 'server.pem'})
         folder = self.dir/'with a space'
         cloud_server.make_certificates(folder)
         self.assertEqual({p.name for p in folder.iterdir()}, {'ca.pem', 'server.pem', 'server.key'})

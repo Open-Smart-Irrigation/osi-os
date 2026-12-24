@@ -223,11 +223,13 @@ class Offline(unittest.TestCase):
             'Enabled': replace(radio, "_('Enabled')", "_('On')"),
             'a tab for each chipset': replace(radio, 'm.tabbed = true', 'm.tabbed = false'),
             'Save & Apply': replace('www/luci-static/resources/ui.js', 'Save & Apply', 'Store'),
-            'Gateway ID: the bottom': replace(check_card_sheet.FOOTER, 'Gateway ID: <%=gateway_id%> /', ''),
-            'Gateway ID: the bottom of': replace(check_card_sheet.FOOTER, 'sh /usr/bin/gateway-id.sh', 'cat /etc/hostname'),
+            'argon/footer.htm is not the file': replace(check_card_sheet.FOOTER, 'Gateway ID: <%=gateway_id%> /', ''),
+            'argon/footer.htm is not': replace(check_card_sheet.FOOTER, 'sh /usr/bin/gateway-id.sh', 'cat /etc/hostname'),
+            'argon/footer.htm is': replace(check_card_sheet.FOOTER, 'class="mobile-hide"', 'class="mobile-hide" style="display:none"'),
             'Gateway ID: the theme': replace(check_card_sheet.THEME, 'mediaurlbase=/luci-static/argon',
                                              'mediaurlbase=/luci-static/bootstrap'),
-            'Gateway ID: no /usr/bin': lambda r: (r/check_card_sheet.ID_SCRIPT).unlink(),
+            'Gateway ID: /usr/bin/gateway-id.sh is not the file': lambda r: (r/check_card_sheet.ID_SCRIPT).unlink(),
+            'Gateway ID: /usr/bin/gateway-id.sh is not': replace(check_card_sheet.ID_SCRIPT, '/usr/bin/gateway-id -c', '/bin/false -c'),
         }
         for name, change in defects.items():
             with self.subTest(name):

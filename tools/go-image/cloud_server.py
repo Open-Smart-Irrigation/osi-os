@@ -24,6 +24,17 @@ URL = f'https://{ADDRESS}'
 MAX_BODY = 32 << 20
 
 
+def remove_all(*paths):
+    """Remove files and folders, each one whatever happens to the others; the first error, or None."""
+    first = None
+    for path in paths:
+        try:
+            shutil.rmtree(path) if path.is_dir() else path.unlink(missing_ok=True)
+        except OSError as error:
+            first = first or error
+    return first
+
+
 def make_certificates(folder):
     """A test authority and a certificate for ADDRESS; (authority PEM, chain file, key file)."""
     folder = Path(folder)
@@ -62,16 +73,17 @@ authorityKeyIdentifier = keyid
                              '-keyfile', folder/'ca.key', '-startdate', '20240101000000Z', '-enddate', '20400101000000Z',
                              '-in', work/'request', '-out', folder/f'{name}.pem']):
                 subprocess.run(['openssl', *command], check=True, capture_output=True)
-    except BaseException:       # nobody uses the server's key then, and the caller removes it only after a run
-        (folder/'server.key').unlink(missing_ok=True)
+    except BaseException as error:
+        # Nobody uses the server's key then, and the caller removes it only after a run.
+        left = remove_all(folder/'ca.key', folder/'server.key', work)
+        if left:
+            error.add_note(f'not removed: {left}')
         raise
-    finally:            # the folder is evidence: the authority's key must not stay in it, whatever failed
-        (folder/'ca.key').unlink(missing_ok=True)
-        try:
-            shutil.rmtree(work)
-        except OSError:
-            (folder/'server.key').unlink(missing_ok=True)
-            raise
+    # The folder is evidence: the authority's key must not stay in it.
+    left = remove_all(folder/'ca.key', work)
+    if left:
+        remove_all(folder/'server.key')
+        raise left
     return (folder/'ca.pem').read_bytes(), folder/'server.pem', folder/'server.key'
 
 

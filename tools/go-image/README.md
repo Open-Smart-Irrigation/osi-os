@@ -89,7 +89,7 @@ The page "Backup / Flash Firmware" flashes or resets the gateway, and both lose 
 
 ## The Gateway ID in gate 2
 
-The card sheet has a person reload the radio page after Save & Apply and read the Gateway ID at the bottom. LuCI's theme prints it there, for every radio chip, and hides it on screens up to 480 pixels wide. After the radio is on, the gate asks for that page for up to a minute and compares the line with the ID the gateway has stored.
+The card sheet has a person reload the radio page after Save & Apply and read the Gateway ID at the bottom. LuCI's theme prints it there, for every radio chip, and hides it on screens up to 480 pixels wide. After the radio is on, the gate asks for that page for up to a minute and compares the line with the ID the gateway has stored. It reads the text and does not draw the page: a footer in a comment or with a changed opening tag does not count, and the sheet check compares the two files behind the line with the source tree. A style sheet that hides the line would go unnoticed.
 
 ## The emulator
 

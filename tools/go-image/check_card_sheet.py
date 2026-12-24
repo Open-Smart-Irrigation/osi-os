@@ -23,6 +23,9 @@ RADIO = ('www/luci-static/resources/chirpstack-concentratord.js',
 THEME = 'etc/uci-defaults/30_luci-theme-argon'
 FOOTER = 'usr/lib/lua/luci/view/themes/argon/footer.htm'
 ID_SCRIPT = 'usr/bin/gateway-id.sh'
+FEED = gatelib.REPO/'feeds/chirpstack-openwrt-feed'
+SOURCES = {FOOTER: FEED/'theme/luci-theme-argon/luasrc/view/themes/argon/footer.htm',
+           ID_SCRIPT: FEED/'chirpstack/chirpstack-concentratord/files/gateway-id.sh'}
 # (name on the sheet, menu path)
 MENUS = (('System', 'admin/system'), ('Administration', 'admin/system/admin'),
          ('ChirpStack', 'admin/chirpstack'), ('Concentratord', 'admin/chirpstack/concentratord'),
@@ -72,13 +75,11 @@ def differences(rootfs):
     if not label(base, 'Save & Apply'):
         odd.append(('Save & Apply', 'no such button in the LuCI base files'))
     # Gate 2 looks at the page in the guest. The SX1301 tab also has a field "Gateway ID", which only asks for one.
-    footer = read(rootfs, FOOTER)
     if '/luci-static/argon' not in ''.join(re.findall(r'^\s*set luci\.main\.mediaurlbase=(.*)', read(rootfs, THEME), re.M)):
         odd.append(('Gateway ID', 'the theme with the ID at the bottom is not switched on'))
-    elif not re.search(r'Gateway ID:\s*<%=\s*gateway_id\s*%>', footer) or f'sh /{ID_SCRIPT}' not in footer:
-        odd.append(('Gateway ID', 'the bottom of the page does not show the ID the radio service gives'))
-    elif not read(rootfs, ID_SCRIPT):
-        odd.append(('Gateway ID', f'no /{ID_SCRIPT}, which the bottom of the page asks'))
+    # The reviewed files show the ID. A changed one could hide the line or never get an ID, and still have the right words.
+    odd += [('Gateway ID', f'/{name} is not the file of the source tree')
+            for name, source in SOURCES.items() if read(rootfs, name) != source.read_text(errors='replace')]
     return odd
 
 
