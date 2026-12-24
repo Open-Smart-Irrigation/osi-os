@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import random
 import socket
 import sqlite3
 import sys
@@ -149,10 +150,16 @@ time.sleep(60)
 """
 
 
-def free_port():
-    with socket.socket() as s:
-        s.bind(('127.0.0.1', 0))
-        return s.getsockname()[1]
+def free_ports(number):
+    """Different free ports below 32768. The kernel gives the ports above to connecting clients, and one of those could hold a port until its server opens it."""
+    found = []
+    for port in random.sample(range(20000, 32000), 200):
+        with contextlib.suppress(OSError), socket.socket() as s:
+            s.bind(('127.0.0.1', port))
+            found.append(port)
+        if len(found) == number:
+            return found
+    raise OSError('no free ports')
 
 
 def small_catalogue(path, regions=('EU868', 'US915'), class_c=1):
@@ -187,7 +194,7 @@ class NoCardWithoutGuards(unittest.TestCase):
             named = gatelib.sha256(self.program)
 
         def observe(rootfs, kind, folder):
-            port, cloud, broker, own = free_port(), free_port(), free_port(), free_port()
+            port, cloud, broker, own = free_ports(4)
             return import_go_guards.observe(kind, folder, lambda root: [
                 sys.executable, self.program, root, str(port), f'http://127.0.0.1:{cloud}', str(broker), str(own)],
                 port, cloud, broker, own)
