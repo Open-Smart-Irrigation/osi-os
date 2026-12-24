@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import select
 import shutil
 import socket
 import socketserver
@@ -818,19 +819,20 @@ class Gateway(Guest):
                 try:
                     with socket.create_connection(('127.0.0.1', port), 10) as plain, \
                             (ssl._create_unverified_context().wrap_socket(plain) if tls else plain) as server:
-                        server.settimeout(60)
-
-                        def back():
-                            try:
-                                while data := server.recv(16384):
-                                    self.request.sendall(data)
-                            except OSError:
-                                pass
-                            finally:
-                                self.request.close()
-                        threading.Thread(target=back, daemon=True).start()
-                        while data := self.request.recv(16384):
-                            server.sendall(data)
+                        # One thread for both directions: two of them in one TLS connection lose data or crash.
+                        while ready := [server] if tls and server.pending() else select.select([self.request, server], [], [], 60)[0]:
+                            for one, other in (self.request, server), (server, self.request):
+                                if one not in ready:
+                                    continue
+                                one.settimeout(0)
+                                try:
+                                    data = one.recv(16384)
+                                except (BlockingIOError, ssl.SSLWantReadError):     # a TLS record without data
+                                    continue
+                                if not data:
+                                    return
+                                other.settimeout(60)
+                                other.sendall(data)
                 except OSError:
                     pass
 

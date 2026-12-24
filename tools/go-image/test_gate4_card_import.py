@@ -1,4 +1,5 @@
 """Host tests of gate 4: which result a row gets, and that no imported card boots on an image without guards."""
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import io
 import json
@@ -11,9 +12,11 @@ import types
 import unittest
 from unittest import mock
 
+import cloud_server
 import gate4_card_import as gate4
 import gatelib
 import import_farm as farm
+import import_gateway
 import import_go_guards
 import import_guards
 import import_rows
@@ -233,6 +236,32 @@ class SourceCard(unittest.TestCase):
             self.assertEqual(farm.wrong_catalogue(copy), '')
             Path(f'{copy}-wal').unlink()
             self.assertIn('has 0 profile templates', farm.wrong_catalogue(copy))
+
+
+class WayToTheServer(unittest.TestCase):
+    def test_no_request_is_lost(self):
+        """The stand-in's end of the way to the test server: each of many requests at once gets its answer."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder, cloud_server.CloudServer(Path(folder)/'server') as cloud:
+            way = types.SimpleNamespace(cloud=cloud, air=Path(folder), carried=0)
+            uplink = import_gateway.Gateway.pipe(way, 'cloud', True)
+
+            def ask(number):
+                with socket.socket(socket.AF_UNIX) as one:
+                    one.settimeout(20)
+                    one.connect(f'{folder}/cloud')
+                    one.sendall(f'GET /{number} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n'.encode())
+                    try:
+                        return one.recv(100).startswith(b'HTTP/1.1 ')
+                    except TimeoutError:
+                        return False
+            try:
+                with ThreadPoolExecutor(4) as pool:
+                    answers = list(pool.map(ask, range(400)))
+            finally:
+                uplink.shutdown()
+                uplink.server_close()
+            self.assertEqual(answers.count(False), 0)
+            self.assertEqual({r['path'] for r in cloud.requests}, {f'/{n}' for n in range(400)})
 
 
 if __name__ == '__main__':
