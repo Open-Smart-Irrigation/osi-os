@@ -18,6 +18,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import time
 import uuid
 
 import capture
@@ -79,8 +80,10 @@ uci set network.osi_gate.target=0.0.0.0/0
 uci set network.osi_gate.gateway=192.0.2.2
 uci add_list network.lan.dns={capture.RESOLVER}
 uci commit network""", 60)
+    start = time.monotonic()
     if not gatelib.wait_until(vm, 'network reload', 'ubus call network reload', NETWORK_SECONDS):
         raise NotJudged(f'the network of the guest does not run after {NETWORK_SECONDS} s')
+    gate.fact('seconds until the network of the guest runs', round(time.monotonic() - start))
     gate.allow('test bench', 'the harness set a default route and a resolver in the guest; the emulator offers none')
 
 

@@ -221,6 +221,7 @@ class Gate2(Case):
         self.assertEqual((self.result['exit'], self.red, self.open), (0, [], []))
         facts = self.result['facts']
         self.assertEqual(facts['restarts after the radio was switched on'], 1)
+        self.assertRegex(facts['end of the storage growth after the console answers'], r'^\d+ s$')
         self.assertEqual(len(facts['"will retry next boot" lines']), 1)
         self.assertEqual(facts['storage in bytes']['card'], 16 << 30)
         self.assertEqual(self.result['findings'], [])
@@ -451,11 +452,11 @@ class Gate2(Case):
         import lorawan  # on the path since gatelib gave the board's launcher
         import radio_suite
         case, eui = self, bytes.fromhex(gate2.SENSOR)
-        case.stored = []
+        case.stored, case.steps = [], []        # counters of the frames that arrived; what the gate did, in order
 
         class Air:
             def __init__(self, _):
-                self.last_stamp, self.reply, self.expected = None, None, None
+                self.last_stamp, self.reply, self.expected = None, None, {}
 
             def begin_case(self):
                 pass
@@ -465,6 +466,7 @@ class Gate2(Case):
                 known = bytes.fromhex(key or case.key)
                 if frame[:1] == b'\0':
                     server = lorawan.LoRaWAN10(bytes(8), eui, known, devnonce=int.from_bytes(frame[17:19], 'little'))
+                    case.steps.append('join')
                     if frame == server.join_request():
                         plain = bytes([1, 2, 3, 0, 0, 0, 4, 5, 6, 7, 0, 1])
                         block = plain + lorawan._cmac(known, b'\x20' + plain)[:4]
@@ -472,9 +474,10 @@ class Gate2(Case):
                             ['openssl', 'enc', '-d', '-aes-128-ecb', '-nopad', '-K', known.hex()], input=block,
                             stdout=subprocess.PIPE, check=True).stdout
                         server.accept_join(self.reply)
-                        self.expected = server.uplink(radio_suite.LSN50, 1, fport=11)
-                elif frame == self.expected:
-                    case.stored.append(frame)
+                        self.expected = {server.uplink(radio_suite.LSN50, n, fport=11): n for n in (1, 2)}
+                else:
+                    case.stored.append(self.expected[frame])
+                    case.steps.append(f'frame {self.expected[frame]}')
 
             def receive(self, seconds, matches):
                 if not self.reply or not matches(self.reply):
@@ -491,13 +494,16 @@ class Gate2(Case):
         answers = GOOD2 | {'profile region': lambda s: 'EU868' if sent_sql(s) == gatelib.OWN_REGIONS else (1, 'other rows'),
                            'rewrite profiles': lambda s: '' if gatelib.REWRITE_REGION.format(region) in s else (1, 'other rows'),
                            'add sensor': add,
-                           'stored uplink': lambda _: str(len(case.stored)), 'listen': '', 'second uplink': '1',
-                           'lost uplink: events ChirpStack published': 'application/1/device/2/event/up',
+                           'stored uplink': lambda _: str(len(case.stored)), 'listen': lambda _: case.steps.append('listen') or '',
+                           'second uplink': lambda s: str(case.stored.count(2)) if sent_sql(s).endswith('f_cnt=2') else '0',
+                           # The event holds the decoder of the profile, several kB; the script has to cut it off.
+                           'lost uplink: events ChirpStack published': lambda s: 'application/1/device/2/event/up' + (
+                               '' if 'payloadCodecScript.*//' in s else ' payloadCodecScript'),
                            'lost uplink: device in ChirpStack': 'A840410000000002', 'lost uplink: rows of the farm database': '',
                            'lost uplink: processes': 'osi-edge', 'lost uplink: log': 'one line'} | changes
         vm = StandInGuest(answers, self.dir)
         with mock.patch.object(radio_suite, 'Radio', Air), \
-                mock.patch.object(radio_suite, '_mark_attempt', lambda vm: 'marker'), \
+                mock.patch.object(radio_suite, '_mark_attempt', lambda vm: case.steps.append('mark') or 'marker'), \
                 mock.patch.object(radio_suite, '_concentratord_frames', lambda *a: frames), \
                 mock.patch.object(gatelib, 'poll', lambda test, *a: test()):
             self.gate(lambda g: gate2.uplink(g, vm, region, override))
@@ -508,6 +514,9 @@ class Gate2(Case):
         self.assertEqual(self.uplink(region='EU868', override=False), 0, self.result)
         self.assertEqual((self.result['deviations'], self.channel.frequency), ([], 868100000))
         self.assertIn('join-accept scheduled +5 s', self.result['checks'][2]['detail'])
+        # One frame, and nothing but the marker between the answer to the join and it.
+        self.assertEqual(self.steps, ['listen', 'mark', 'join', 'mark', 'frame 1'])
+        self.assertLess(self.result['facts']['seconds from the join answer to the first frame'], 5)
         self.assertEqual(self.uplink(region='EU868', rx=6000000), 0)
         # With changed profiles there is an answer, but no pass.
         self.assertEqual(self.uplink(), 3)
@@ -536,6 +545,7 @@ class Gate2(Case):
         self.assertEqual(self.result['evidence'], [])
         self.assertEqual(self.uplink(region='EU868', **{'stored uplink': '0'}), 1)
         self.assertEqual(self.result['facts']['a second frame of the same sensor is stored'], 'yes')
+        self.assertEqual(self.steps[-2:], ['frame 1', 'frame 2'])
         (path,) = self.result['evidence']
         text = Path(path).read_text()
         self.assertIn('== Concentratord\nConcentratord uplink_id 5 ', text)
@@ -783,6 +793,7 @@ class Gate3(Case):
         done = calls.read_text().splitlines()
         self.assertEqual((done[-4:], self.open), (['uci commit network'] + ['ubus call network reload'] * 3, []))
         self.assertEqual(len(gate.allowed), 1)
+        self.assertIn('seconds until the network of the guest runs', gate.facts)
         vm.tool('ubus', 'exit 1\n')
         with mock.patch.object(gate3, 'NETWORK_SECONDS', 1):
             self.gate(lambda g: gate3.give_network(g, vm))
@@ -1141,6 +1152,8 @@ INSERT INTO device_profile VALUES(10,{tenant},'own','{region}'),(11,NULL,'catalo
                 vm = HostShell(Path(tempfile.mkdtemp(dir=self.dir)), **{gatelib.CHIRPSTACK_DB: db})
                 script = next(s for label, s in self.asked if label == 'chirpstack rows')
                 self.assertEqual(vm.command(script), (0, counts))
+                ids = next(s for label, s in self.asked if label == 'chirpstack ids')
+                self.assertEqual(len(vm.command(ids)[1].splitlines()), sum(map(int, counts.split()[1:3])))
                 self.assertEqual(sorted(gatelib.sql(vm, 'r', gatelib.OWN_REGIONS, gatelib.CHIRPSTACK_DB).splitlines()), regions.split())
                 subprocess.run(['sqlite3', db, gatelib.REWRITE_REGION.format('XX9')], check=True)
                 self.assertEqual(gatelib.sql(vm, 'r', 'SELECT DISTINCT region FROM device_profile WHERE tenant_id IS NULL AND id > 10 ORDER BY 1',

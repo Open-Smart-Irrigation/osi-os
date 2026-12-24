@@ -301,7 +301,8 @@ sqlite3 -readonly {CHIRPSTACK_DB} "SELECT count(*) FROM $t"; done | tr '\\n' ' '
     # ChirpStack keeps an id as text or as a blob, depending on its version.
     rows = sql(vm, 'chirpstack ids', ' UNION ALL '.join(
         f"SELECT '{table}/'||name||'='||CASE typeof(id) WHEN 'blob' THEN lower(hex(id)) "
-        f"ELSE replace(lower(id),'-','') END FROM {table}" for table in ('application', 'device_profile')), CHIRPSTACK_DB)
+        f"ELSE replace(lower(id),'-','') END FROM {rows}" for table, rows in (('application', 'application'),
+                                                                               ('device_profile', OWN_PROFILES))), CHIRPSTACK_DB)
     held = [row.rpartition('=')[::2] for row in rows.splitlines()]
     wrong, seen = [], []
     for name, row in IDS.items():
@@ -358,9 +359,11 @@ for i in $(seq 1 60); do curl -sf --max-time 3 -o /dev/null http://127.0.0.1:808
     if not gate.check('a sensor can be added', status in (200, 201), status if status in (200, 201) else
                       f'{status} {answer[:300]}'):
         return
+    # Before the join, so that nothing but one step lies between its answer and the first frame.
+    must(vm, 'listen', f"(mosquitto_sub -v -t 'application/#' >{HEARD} 2>&1 </dev/null &); sleep 2")
     air = radio_suite.Radio(vm.radio)
     air.begin_case()
-    joined = False
+    joined = None
     for nonce in (1, 2, 3):
         session = LoRaWAN10(bytes(8), bytes.fromhex(SENSOR), key, devnonce=nonce)
         marker = radio_suite._mark_attempt(vm)
@@ -370,9 +373,9 @@ for i in $(seq 1 60); do curl -sf --max-time 3 -o /dev/null http://127.0.0.1:808
         except (TimeoutError, ValueError) as error:
             print(f'     join attempt {nonce}: {error}')
             continue
-        joined = True
+        joined = time.monotonic()
         break
-    if not gate.check('the simulated sensor joins', joined, channel):
+    if not gate.check('the simulated sensor joins', joined is not None, channel):
         return
     # Concentratord logs the counter value it sent the answer at; the frame's own counter ties the two.
     frames = radio_suite._concentratord_frames(vm, marker, channel)
@@ -382,8 +385,8 @@ for i in $(seq 1 60); do curl -sf --max-time 3 -o /dev/null http://127.0.0.1:808
     else:
         gate.check('the join answer goes out in a receive window',
                    any(d.kind == 'tx' and d.count == at for d in frames.downlinks), text)
-    must(vm, 'listen', f"(mosquitto_sub -v -t 'application/#' >{HEARD} 2>&1 </dev/null &); sleep 2")
     marker = radio_suite._mark_attempt(vm)
+    gate.fact('seconds from the join answer to the first frame', round(time.monotonic() - joined, 1))
     air.send(session.uplink(radio_suite.LSN50, 1, fport=11), channel)
     stored = gatelib.poll(lambda: sql(vm, 'stored uplink', 'SELECT count(*) FROM watermark_readings '
                                       f"WHERE upper(deveui)='{SENSOR}' AND soil_temp_c=12.5") == '1', 90, 3)
