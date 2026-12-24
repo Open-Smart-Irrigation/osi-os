@@ -268,9 +268,19 @@ func TestSyncBoundProvenRejection(t *testing.T) {
 	})
 	t.Run("F4", func(t *testing.T) {
 		h.t = t
+		// Without the key nothing proves the refusal: it stays unresolved.
 		h.reseed(proofR, "UPDATE applied_commands SET effect_key=NULL")
-		h.stop("owner key mismatch")
+		h.recovered("FAILED_RETRYABLE", "UNKNOWN")
 	})
+	for _, key := range []string{"''", "NULL"} {
+		t.Run("F4 record key "+key, func(t *testing.T) {
+			h.t = t
+			// Neither an empty key nor a second missing one matches it.
+			h.reseed(proofR, "UPDATE applied_commands SET effect_key=NULL", "UPDATE valve_actuation_expectations SET effect_key="+key)
+			h.recovered("FAILED_RETRYABLE", "UNKNOWN")
+			h.check("SELECT effect_key IS NULL FROM applied_commands WHERE command_id='9'", "1")
+		})
+	}
 	t.Run("F5", func(t *testing.T) {
 		h.t = t
 		h.reseed(proofR, "UPDATE applied_commands SET binding_hash='x'")

@@ -169,7 +169,7 @@ func TestSyncBoundPeer(t *testing.T) {
 func TestSyncBoundOwner(t *testing.T) {
 	h := newBoundRig(t)
 	for _, tc := range []struct{ edit, why string }{
-		{"command_type='CLOSE'", "owner type"}, {"device_eui='AA'", "owner device"}, {"effect_key=NULL", "owner key"}, {"binding_hash=''", "protected"}, {"intent_hash='hash'", "protected"},
+		{"command_type='CLOSE'", "owner type"}, {"device_eui='AA'", "owner device"}, {"effect_key='other'", "owner key"}, {"binding_hash=''", "protected"}, {"intent_hash='hash'", "protected"},
 	} {
 		for _, result := range []string{"IN_PROGRESS", "UNKNOWN"} {
 			h.manual("9", result, "")
@@ -407,7 +407,9 @@ func TestSyncBoundExpiry(t *testing.T) {
 	h.stop("fresh delivery")
 	h.now = h.now.Add(time.Hour)
 	h.change(ownerExpiry, "invalid")
-	h.stop("expiry not proven")
+	h.answer("REJECTED_PERMANENT")
+	h.check("SELECT json_extract(result_detail,'$.reason') FROM applied_commands WHERE command_id='9'", "invalid_expires_at")
+	historyRun(t, h.b, "DELETE FROM applied_commands WHERE command_id='9'", "DELETE FROM command_ack_outbox WHERE command_id='9' AND delivered_at IS NULL")
 	h.change("VALVE_COMMAND", "CLOSE")
 	h.stop("fresh delivery")
 	h.pollItem.raw = jwoTestParse(t, boundInput)
@@ -415,16 +417,26 @@ func TestSyncBoundExpiry(t *testing.T) {
 	h.check("SELECT count(*) FROM applied_commands WHERE result='EXPIRED' AND command_id='9'", "1")
 	h.answer("EXPIRED")
 }
+
+// A stored answer comes before the expiry: by command ID, then by effect key.
+// An expiry that is not text is no exception.
 func TestSyncBoundOrder(t *testing.T) {
-	h := newBoundRig(t)
-	h.change(`"expires_at":"`+ownerExpiry+`"`, `"expires_at":{"toString":null}`)
-	h.manual("9", "NACKED", "")
-	h.answer("NACKED")
-	h.b.historyExec(t, "DELETE FROM applied_commands")
-	h.manual("2", "APPLIED", "")
-	before := transportSnapshot(t, h.b, true)
-	if ack, err := h.run(); err == nil || ack.Kind != jsvalue.Null || !reflect.DeepEqual(before, transportSnapshot(t, h.b, true)) {
-		t.Fatal("expiry must fail before effects", err)
+	for _, expiry := range []string{`"bad"`, `[]`, `{"toString":null}`} {
+		h := newBoundRig(t)
+		h.change(`"expires_at":"`+ownerExpiry+`"`, `"expires_at":`+expiry)
+		h.manual("9", "NACKED", "")
+		h.answer("NACKED")
+		historyRun(t, h.b, "DELETE FROM applied_commands", "DELETE FROM command_ack_outbox WHERE command_id='9' AND delivered_at IS NULL")
+		h.manual("2", "APPLIED", "")
+		if ack := h.answer("APPLIED"); !ack.Get("duplicate").Bool {
+			t.Fatal(expiry, rainJSON(ack))
+		}
+		h.check("SELECT group_concat(command_id) FROM applied_commands", "2")
+		// Without one the delivery is refused.
+		historyRun(t, h.b, "DELETE FROM applied_commands", "DELETE FROM command_ack_outbox WHERE command_id='9' AND delivered_at IS NULL", "DELETE FROM valve_actuation_expectations")
+		if ack := h.answer("REJECTED_PERMANENT"); !stationString(ack.Get("reason"), "invalid_expires_at") {
+			t.Fatal(expiry, rainJSON(ack))
+		}
 	}
 }
 
@@ -754,6 +766,19 @@ func TestSyncBoundExpiryPrecision(t *testing.T) {
 		buf.Reset()
 		h.answer("FAILED_RETRYABLE")
 		if strings.Contains(buf.String(), "stored expiry differs") != tc.mismatch || !strings.Contains(buf.String(), "non-string phase") {
+			t.Fatal(tc, buf.String())
+		}
+	}
+	// The payload's expiry is compared, not the delivery's rounded one.
+	for _, tc := range []struct {
+		field    string
+		mismatch bool
+	}{{`"expiresAt":"`, false}, {`"expires_at":"`, true}} {
+		h.change(tc.field+ownerExpiry, tc.field+"2026-01-01T12:04:00.001Z")
+		h.manual("9", "IN_PROGRESS", "")
+		buf.Reset()
+		h.answer("FAILED_RETRYABLE")
+		if strings.Contains(buf.String(), "stored expiry differs") != tc.mismatch {
 			t.Fatal(tc, buf.String())
 		}
 	}

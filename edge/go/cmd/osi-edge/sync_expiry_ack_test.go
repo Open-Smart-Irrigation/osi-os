@@ -30,7 +30,7 @@ func runExpiryAck(t *testing.T, b *backend, raw, kind, gateway, clock string) (s
 		if prior != 0 {
 			return errors.New("prior delivery")
 		}
-		decision, err := valveCommandExpiry(env, kind, clock, time.UTC)
+		decision, err := valveCommandExpiry(env, kind, clock)
 		if err != nil || !decision.Get("terminal").Truthy() {
 			return err
 		}
@@ -78,7 +78,7 @@ func TestSyncExpiryAckExpired(t *testing.T) {
 }
 
 func TestSyncExpiryAckInvalid(t *testing.T) {
-	for _, item := range []string{`{"commandId":9,"expires_at":"bad"}`, `{"commandId":9,"expiresAt":"2025-01-01T00:00:00Z","payload":{"expiresAt":"2026-01-01T00:00:00Z"}}`} {
+	for _, item := range []string{`{"commandId":9,"expires_at":"bad"}`, `{"commandId":9,"payload":{"expires_at":"2025-01-01T00:00:00Z","expiresAt":"2026-01-01T00:00:00Z"}}`} {
 		b := supportFixture(t).b
 		out := checkExpiryAck(t, b, item, " ", expiryClock)
 		if out != `{"commandId":9,"eventUuid":null,"aggregateType":null,"aggregateKey":null,"commandType":"VALVE_COMMAND","effectKey":null,"status":"NACKED","result":"REJECTED_PERMANENT","appliedAt":"2026-07-29T10:00:00.000Z","appliedSyncVersion":null,"duplicate":false,"reason":"invalid_expires_at","detail":"invalid_expires_at"}` {

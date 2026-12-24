@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"osi-edge/internal/jsdate"
 	"osi-edge/internal/jsvalue"
 )
 
@@ -16,7 +17,10 @@ const expiryInvalid = `{"result":"REJECTED_PERMANENT","reason":"invalid_expires_
 func checkCommandExpiry(t *testing.T, env jsvalue.Value, kind, clock string, loc *time.Location, want string) {
 	t.Helper()
 	before := rainJSON(env)
-	got, err := valveCommandExpiry(env, kind, clock, loc)
+	zone := jsdate.ConfiguredProcessZone()
+	jsdate.SetProcessZone(loc)
+	defer jsdate.SetProcessZone(zone)
+	got, err := valveCommandExpiry(env, kind, clock)
 	if err != nil {
 		t.Fatal(kind, before, err)
 	}
@@ -52,7 +56,7 @@ func TestSyncCommandExpiryStops(t *testing.T) {
 }
 
 func TestSyncCommandExpiryMissing(t *testing.T) {
-	for _, raw := range []string{`{}`, `{"expiresAt":null,"expires_at":"  ","payload":{"expiresAt":"\u00a0","expires_at":""}}`, `{"payload":[{"expiresAt":"bad"}]}`, `{"payload":"bad","leaseExpiresAt":"2020-01-01T00:00:00Z"}`, `{"payload":null}`, `{"expiresAt":[]}`} {
+	for _, raw := range []string{`{}`, `{"expiresAt":null,"expires_at":"  ","payload":{"expiresAt":"\u00a0","expires_at":""}}`, `{"payload":[{"expiresAt":"bad"}]}`, `{"payload":"bad","leaseExpiresAt":"2020-01-01T00:00:00Z"}`, `{"payload":null}`} {
 		checkCommandExpiry(t, jwoTestParse(t, raw), "VALVE_COMMAND", "bad clock", time.UTC, "null")
 	}
 }
@@ -81,7 +85,7 @@ func TestSyncCommandExpiryPrecision(t *testing.T) {
 
 func TestSyncCommandExpiryZone(t *testing.T) {
 	loc := time.FixedZone("fixture", 2*3600)
-	env := jwoTestParse(t, `{"expiresAt":"2026-07-29T12:00:00","payload":{"expires_at":"2026-07-29T10:00:00Z"}}`)
+	env := jwoTestParse(t, `{"payload":{"expiresAt":"2026-07-29T12:00:00","expires_at":"2026-07-29T10:00:00Z"}}`)
 	checkCommandExpiry(t, env, "VALVE_COMMAND", "2026-07-29T12:00:00", loc, expiryEqual)
 	checkCommandExpiry(t, env, "VALVE_COMMAND", expiryClock, time.UTC, expiryInvalid)
 }
@@ -90,7 +94,28 @@ func TestSyncCommandExpiryInvalid(t *testing.T) {
 	for _, raw := range []string{
 		`{"expiresAt":"not-an-instant"}`,
 		`{"expiresAt":"2026-07-29T10:00:00Z","expires_at":"2026-07-29T10:00:01Z"}`,
-		`{"expires_at":"2026-07-29T10:00:00Z","payload":{"expiresAt":"2026-07-29T10:00:00.001Z"}}`,
+		`{"payload":{"expires_at":"2026-07-29T10:00:00Z","expiresAt":"2026-07-29T10:00:00.001Z"}}`,
+		`{"expiresAt":"2026-07-29T10:00:00Z","payload":{"expires_at":"bad"}}`,
+		// Only text is an expiry: 2030 is no year.
+		`{"payload":{"expires_at":2030}}`,
+		`{"expiresAt":2030}`,
+		`{"payload":{"expires_at":1900000000000}}`,
+		`{"payload":{"expires_at":0}}`,
+		`{"payload":{"expires_at":["2030-01-01T00:00:00Z"]}}`,
+		// These convert to blank text, or not at all, and are not absent.
+		`{"expiresAt":[]}`,
+		`{"expiresAt":[null]}`,
+		`{"expires_at":[" "]}`,
+		`{"expiresAt":{"toString":0}}`,
+		`{"expiresAt":"2030-01-01T00:00:00Z","payload":{"expires_at":[]}}`,
+		`{"payload":{"expires_at":[null],"expiresAt":"2030-01-01T00:00:00Z"}}`,
+		`{"payload":{"expires_at":"2030-01-01T00:00:00Z","expiresAt":{"toString":null}}}`,
+		`{"payload":{"expires_at":2030,"expiresAt":"2030-01-01T00:00:00Z"}}`,
+		`{"payload":{"expires_at":"2030-01-01T00:00:00Z","expiresAt":2030}}`,
+		// These pass the year 9999 in UTC.
+		`{"payload":{"expires_at":"9999-12-31T23:59:59-01:00"}}`,
+		`{"expiresAt":"9999-12-31T23:59:59-01:00"}`,
+		`{"payload":{"expires_at":"+010000-01-01T00:00:00Z"}}`,
 		`{"payload":{"expires_at":"2026-07-29T10:00:00Z","expiresAt":"bad"}}`,
 		`{"expiresAt":false}`,
 	} {
@@ -98,16 +123,51 @@ func TestSyncCommandExpiryInvalid(t *testing.T) {
 	}
 }
 
+// The payload's expiry decides. The delivery's counts only without one and is
+// never compared: the cloud writes the payload with nanoseconds, and its
+// database rounds the delivery's to microseconds.
+func TestSyncCommandExpiryPayloadDecides(t *testing.T) {
+	expired := func(at string, terminal bool) string {
+		return fmt.Sprintf(`{"result":"EXPIRED","reason":"effect_expired","expiresAt":%q,"terminal":%t}`, at, terminal)
+	}
+	for _, tc := range []struct{ raw, want string }{
+		{`{"expiresAt":"2026-07-29T10:05:00.124Z","payload":{"expires_at":"2026-07-29T10:05:00.123999700Z"}}`, expired("2026-07-29T10:05:00.123Z", false)},
+		{`{"expiresAt":"2026-07-29T10:00:00.001Z","payload":{"expires_at":"2026-07-29T10:00:00.000999700Z"}}`, expiryEqual},
+		{`{"expiresAt":"2026-07-29T09:00:00Z","payload":{"expiresAt":"2026-07-29T10:00:01Z"}}`, expired("2026-07-29T10:00:01.000Z", false)},
+		{`{"expiresAt":"2026-07-29T11:00:00Z","payload":{"expires_at":"2026-07-29T10:00:00Z"}}`, expiryEqual},
+		{`{"expiresAt":"bad","expires_at":"2026-07-29T11:00:00Z","payload":{"expires_at":"2026-07-29T10:00:00Z"}}`, expiryEqual},
+		{`{"expiresAt":"2026-07-29T10:00:00Z","payload":{"expires_at":null,"expiresAt":" "}}`, expiryEqual},
+		{`{"payload":{"expires_at":"9999-12-31T23:59:59.999Z"}}`, expired("9999-12-31T23:59:59.999Z", false)},
+	} {
+		for kind := range map[string]bool{valveOpen: true, "VALVE_COMMAND": true, "SET_STREGA_TIMED_ACTION": true, "SET_STREGA_FLUSHING": true} {
+			checkCommandExpiry(t, jwoTestParse(t, tc.raw), kind, expiryClock, time.UTC, tc.want)
+		}
+	}
+}
+
+// Java writes up to nine fraction digits. They are cut to milliseconds, never
+// rounded up, by the fence and by the reader of stored instants alike.
+func TestSyncCommandExpiryNanoseconds(t *testing.T) {
+	for _, tc := range []struct{ stamp, want string }{
+		{"2026-07-29T10:00:00.123999700Z", "2026-07-29T10:00:00.123Z"},
+		{"2026-07-29T10:00:00.999999999Z", "2026-07-29T10:00:00.999Z"},
+		{"2026-07-29T10:00:00.000000001Z", "2026-07-29T10:00:00.000Z"},
+		{"2026-07-29T10:00:00.100000000Z", "2026-07-29T10:00:00.100Z"},
+		{"2026-07-29T12:00:00.123999700+02:00", "2026-07-29T10:00:00.123Z"},
+	} {
+		v := jsvalue.Str(tc.stamp)
+		at, ok := parseCommandExpiry(v)
+		if effect := valveISO(valveEffectInstant(v)); !ok || valveISO(at) != tc.want || effect != tc.want {
+			t.Fatal(tc.stamp, valveISO(at), ok, effect, "want", tc.want)
+		}
+	}
+}
+
 func TestSyncCommandExpiryClock(t *testing.T) {
 	env := jwoTestParse(t, `{"expires_at":"2026-07-29T10:00:00Z"}`)
-	got, err := valveCommandExpiry(env, "OPEN_FOR_DURATION", "not-a-clock", time.UTC)
+	got, err := valveCommandExpiry(env, "OPEN_FOR_DURATION", "not-a-clock")
 	if err == nil || err.Error() != "invalid_runtime_clock" || got.Kind != jsvalue.Null {
 		t.Fatal(got, err)
-	}
-	// JS filters all supplied fields before it parses even the first one.
-	env = jwoTestParse(t, `{"expires_at":"bad","payload":{"expiresAt":{"toString":null}}}`)
-	if _, err = valveCommandExpiry(env, "OPEN_FOR_DURATION", expiryClock, time.UTC); err == nil {
-		t.Fatal("missed conversion error")
 	}
 }
 

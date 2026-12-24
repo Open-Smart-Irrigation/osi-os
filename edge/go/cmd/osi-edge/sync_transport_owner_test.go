@@ -183,7 +183,7 @@ func (o ownerProbe) inspect(ctx context.Context, tx *farmConn) (err error) {
 			return errors.New("link chronology unproven")
 		}
 	}
-	expiry, err := valveCommandExpiry(env, kind, valveISO(o.h.now), time.UTC)
+	expiry, err := valveCommandExpiry(env, kind, valveISO(o.h.now))
 	if err != nil {
 		return err
 	}

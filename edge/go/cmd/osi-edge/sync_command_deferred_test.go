@@ -85,10 +85,10 @@ func TestSyncPendingDeferredStockPoll(t *testing.T) {
 // Pre-upgrade rows. 0.9 stored no effect key for the six sensor kinds,
 // INTERVAL and MAGNET, and the device UNKNOWN for the sensor kinds. After an
 // upgrade, an admitted same-ID redelivery (genuine issuance, bound key,
-// lease) of such a row stops at checkOwner: no answer, frame, downlink, log
-// or ledger change, on every poll until the cloud lets the command expire.
-// The PARTIAL and FLUSHING rows 0.9 wrote carry the key and device, and are
-// answered from the ledger with nothing sent.
+// lease) of a sensor row stops at checkOwner on the device: no answer, frame,
+// downlink, log or ledger change, on every poll until the cloud lets the
+// command expire. The STREGA rows carry the device, INTERVAL and MAGNET
+// without a key; all are answered from the ledger with nothing sent.
 func deferredLegacyRows(t *testing.T) {
 	d := newDispatchJobs(t)
 	radio := startLoopbackRadio(t)
@@ -107,7 +107,6 @@ func deferredLegacyRows(t *testing.T) {
 		switch kind {
 		case stregaIntervalKind, stregaMagnetKind:
 			key = "NULL"
-			stops[fmt.Sprint(id)] = "owner key mismatch"
 		case stregaPartialKind, stregaFlushingKind:
 		default:
 			device, key = "UNKNOWN", "NULL"
@@ -116,7 +115,7 @@ func deferredLegacyRows(t *testing.T) {
 		detail := fmt.Sprintf(`{"commandId":%d,"eventUuid":%q,"aggregateType":"DEVICE","aggregateKey":%q,"commandType":%q,"status":"ACKED","result":"APPLIED","appliedAt":%q,"requestedSyncVersion":7,"appliedSyncVersion":7,"duplicate":false,"reason":null,"detail":null}`,
 			id, settingsEvent(id), dispatchDevice, kind, at)
 		rows = append(rows, fmt.Sprintf(`('%d','%s',%q,%s,'%s','APPLIED','%s','edge')`, id, device, kind, key, at, detail))
-		if key != "NULL" {
+		if device == dispatchDevice {
 			replays = append(replays, "devices/"+jwrTestGateway+"/command_ack "+detail)
 		}
 		items = append(items, settingsItem(id, kind, settingsFields[kind]))
@@ -143,7 +142,7 @@ func deferredLegacyRows(t *testing.T) {
 			t.Fatalf("command %s: %d stops (%s)\n%s", id, n, reason, logged.String())
 		}
 	}
-	// Only the keyed PARTIAL and FLUSHING rows answer, on every poll, with
+	// Only the four STREGA rows answer, on every poll, with
 	// their stored answer unchanged; the stopped ids answer nothing.
 	if n := d.notices(); !slices.Equal(n, slices.Concat(replays, replays, replays)) {
 		t.Fatal(n)

@@ -36,7 +36,7 @@ func runReplayFixture(t *testing.T, b *backend, env, recognized jsvalue.Value, r
 			return err
 		}
 		kind := upperTrim(env.Get("commandType").MustString())
-		decision, err := valveCommandExpiry(env, kind, jsdate.ISOString(now), time.UTC)
+		decision, err := valveCommandExpiry(env, kind, jsdate.ISOString(now))
 		if err != nil {
 			return err
 		}
@@ -181,16 +181,16 @@ func TestSyncActionReplayExpiry(t *testing.T) {
 	}
 }
 
-func TestSyncActionReplayExpiryBeforeEffect(t *testing.T) {
+// An expiry that is not text is refused only when no stored effect answers.
+func TestSyncActionReplayExpiryAfterEffect(t *testing.T) {
 	b := supportFixture(t).b
 	historyRun(t, b, seedExpiryQueue, actionReplayInsert+actionReplayOwner)
 	env := jwoTestParse(t, actionReplayRaw)
 	env.Set(jsvalue.Property("expiresAt", jwoTestParse(t, `{"toString":null}`)))
 	ack, err := runActionReplay(t, b, env, jsvalue.Bool(true))
-	if err == nil || err.Error() != jsvalue.PrimitiveConversionError || ack.Kind != jsvalue.Null || jwrDB(t, b, "SELECT count(*) FROM applied_commands") != "1" || jwrDB(t, b, "SELECT command_id FROM applied_commands") != "2" {
+	if err != nil || !ack.Get("duplicate").Bool || jwrDB(t, b, queuePending, "9") != rainJSON(ack) || jwrDB(t, b, "SELECT group_concat(command_id) FROM applied_commands") != "2" {
 		t.Fatal(err, ack)
 	}
-	assertReplayQueueUnchanged(t, b)
 }
 
 func checkActionRollback(t *testing.T, b *backend) {
