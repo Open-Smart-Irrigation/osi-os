@@ -868,6 +868,13 @@ class CardImportTest(unittest.TestCase):
                 self.assertEqual(card_data.parse_uci(new), card_data.parse_uci(radio.format(model, after)))
                 self.assertEqual(new == radio.format(model, gnss), gnss == after)       # untouched means byte for byte
                 self.assertEqual(f'GPS was set for {model}' in self.report, gnss != after)
+        with self.subTest('two concentrators'):
+            write(self.card, '/etc/config/chirpstack-concentratord', 2*radio.format('seeed_wm1302', '1'))
+            self.seed_target(b'')
+            self.assertEqual(self.run_tool(), '')
+            new = (self.new_card / 'upper/etc/config/chirpstack-concentratord').read_text()
+            self.assertEqual(card_data.parse_uci(new), card_data.parse_uci(2*radio.format('seeed_wm1302', '0')))
+            self.assertEqual(self.report.count('GPS was set for seeed_wm1302'), 2)
 
     def test_all_api_secrets_removed(self):
         write(self.card, '/etc/config/chirpstack', "config api\n option secret first\nconfig api\n option secret second\n")
