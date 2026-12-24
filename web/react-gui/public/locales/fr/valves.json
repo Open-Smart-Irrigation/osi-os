@@ -15,7 +15,7 @@
   "service": "Commandes de service",
   "deleteMenuItem": "Supprimer la vanne",
   "deleteConfirmTitle": "Supprimer cette vanne ?",
-  "deleteConfirmBody": "Elle sera retirée du tableau de bord. Les programmes déjà sur la vanne continuent de s'exécuter tant qu'elle n'est pas réajoutée.",
+  "deleteConfirmBody": "La passerelle demande à la vanne d'arrêter ses programmes. La demande peut ne pas parvenir à la vanne. Gardez l'arrivée d'eau fermée jusqu'à ce que vous ayez confirmé sur place que la vanne est fermée et que ses programmes sont désactivés.",
   "deleteConfirmButton": "Oui, supprimer",
   "neverSeen": "Jamais vue",
   "enclosure": "Boîtier de la vanne",
