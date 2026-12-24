@@ -30,9 +30,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"osi-edge/internal/jsvalue"
@@ -756,7 +759,7 @@ func TestSupportDeliveryTickSkipKeepsRetryState(t *testing.T) {
 
 // 0.9 warns 'Support delivery failed for <id>: <message>' after storing the
 // retry when its request or its status write throws. Go writes the same
-// line at the same point, with osi-cloud-http's wording where it has one.
+// line at the same point, with one of a fixed set of texts.
 func TestSupportDeliveryTickWarnings(t *testing.T) {
 	line := func(id, message string) string {
 		return "log Support delivery failed for " + id + ": " + message + " [retry 1]"
@@ -769,8 +772,7 @@ func TestSupportDeliveryTickWarnings(t *testing.T) {
 	}{
 		{"connection refused by the harness", func(r *supportTickRig) { r.guard.mapDefault = false },
 			func(r *supportTickRig, got []string) bool {
-				return len(got) == 1 && strings.HasPrefix(got[0], "log Support delivery failed for "+supportTestID+": ") &&
-					strings.Contains(got[0], errSupportGuard.Error()) && strings.HasSuffix(got[0], " [retry 1]")
+				return len(got) == 1 && got[0] == line(supportTestID, "transport error")
 			}},
 		{"plain http outside loopback", func(r *supportTickRig) { r.t.Setenv("OSI_CLOUD_SERVER_URL", "http://support.example.invalid") },
 			func(r *supportTickRig, got []string) bool {
@@ -778,13 +780,12 @@ func TestSupportDeliveryTickWarnings(t *testing.T) {
 			}},
 		{"unsupported protocol", func(r *supportTickRig) { r.t.Setenv("OSI_CLOUD_SERVER_URL", "ftp://127.0.0.1") },
 			func(r *supportTickRig, got []string) bool {
-				return len(got) == 1 && got[0] == line(supportTestID, "Unsupported cloud REST protocol: ftp:")
+				return len(got) == 1 && got[0] == line(supportTestID, "Unsupported cloud REST protocol")
 			}},
 		{"status write fails", func(r *supportTickRig) {
 			r.b.historyExec(r.t, `CREATE TRIGGER synthetic_status_fail BEFORE UPDATE ON improvement_requests BEGIN SELECT RAISE(ABORT, 'synthetic status write failure'); END`)
 		}, func(r *supportTickRig, got []string) bool {
-			return len(got) == 2 && got[0] == supportPost2(supportTestID) && strings.HasPrefix(got[1], "log Support delivery failed for "+supportTestID+": ") &&
-				strings.Contains(got[1], "synthetic status write failure") && strings.HasSuffix(got[1], " [retry 1]")
+			return len(got) == 2 && got[0] == supportPost2(supportTestID) && got[1] == line(supportTestID, "answer not stored")
 		}},
 	}
 	for _, tc := range cases {
@@ -807,7 +808,7 @@ func TestSupportDeliveryTickWarnings(t *testing.T) {
 		t.Logf("%s: %q", tc.name, got)
 	}
 
-	// The 0.9 timer text: the request timed out after the configured time.
+	// The request timed out after the configured time.
 	r := newSupportTickRig(t)
 	r.captureWarnings()
 	t.Setenv("OSI_CLOUD_REST_TIMEOUT_MS", "1000")
@@ -818,10 +819,9 @@ func TestSupportDeliveryTickWarnings(t *testing.T) {
 	defer release()
 	r.tick()
 	release()
-	if got := r.take(); len(got) != 2 || got[0] != supportPost2(supportTestID) || got[1] != line(supportTestID, "Cloud REST IPv4 request timed out after 1000ms") {
+	if got := r.take(); len(got) != 2 || got[0] != supportPost2(supportTestID) || got[1] != line(supportTestID, "request timed out") {
 		t.Fatalf("timeout: %q", got)
 	}
-	t.Log("timeout: Cloud REST IPv4 request timed out after 1000ms")
 
 	// The line comes after the failed request and before the next one.
 	r = newSupportTickRig(t)
@@ -834,6 +834,62 @@ func TestSupportDeliveryTickWarnings(t *testing.T) {
 		t.Fatalf("order: %q", got)
 	}
 	t.Logf("order: %q", got)
+}
+
+// Whatever a failed request or its error holds, the line is a fixed text, and
+// the report stays queued with its retry counted.
+func TestSupportDeliveryTickPrivateErrors(t *testing.T) {
+	fail := func(err error) cfTransport {
+		return func(*http.Request) (*http.Response, error) { return nil, err }
+	}
+	wrap := func(err error) error { return fmt.Errorf("%s: %w", transportPrivate, err) }
+	nested := func(err error) error {
+		return &url.Error{Op: "Post", URL: "https://host/" + transportPrivate, Err: &net.OpError{Op: "dial", Net: transportPrivate, Err: wrap(err)}}
+	}
+	for _, tc := range []struct {
+		name string
+		tr   http.RoundTripper
+		want string
+	}{
+		{"plain", fail(errors.New(transportPrivate)), "transport error"},
+		{"wrapped", fail(wrap(errors.New(transportPrivate))), "transport error"},
+		{"nested", fail(nested(errors.New(transportPrivate))), "transport error"},
+		{"wrapped refusal", fail(wrap(syscall.ECONNREFUSED)), "connection refused"},
+		{"nested reset", fail(nested(syscall.ECONNRESET)), "connection reset"},
+		{"lookup", fail(nested(&net.DNSError{Err: transportPrivate, Name: transportPrivate, Server: transportPrivate})), "host name lookup failed"},
+		{"certificate", fail(nested(x509.HostnameError{Certificate: &x509.Certificate{DNSNames: []string{transportPrivate}}, Host: transportPrivate})), "certificate does not match the host name"},
+		{"broken body", cfTransport(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(io.MultiReader(strings.NewReader(transportPrivate), iotest.ErrReader(errors.New(transportPrivate))))}, nil
+		}), errCloudReplyClosed.Error()},
+		{"long body", cycleAnswer(200, strings.Repeat("PRIVATE ", 1<<18)), errCloudReplyTooLong.Error()},
+		{"asks for a retry", cycleAnswer(503, `{"message":"PRIVATE"}`), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSupportTickRig(t)
+			r.captureWarnings()
+			r.b.cloudJobs.transport = tc.tr
+			r.tick()
+			var want []string
+			if tc.want != "" {
+				want = []string{"log Support delivery failed for " + supportTestID + ": " + tc.want + " [retry 1]"}
+			}
+			if got := r.take(); !slices.Equal(got, want) {
+				t.Fatalf("%q, want %q", got, want)
+			}
+			if r.status() != "QUEUED:-" || r.retries() != 1 || !r.b.cloudJobs.supportRetries[supportTestID].lastAttempt.Equal(r.now) {
+				t.Fatalf("%s %+v", r.status(), r.b.cloudJobs.supportRetries)
+			}
+		})
+	}
+
+	// The failed write of an accepted answer.
+	r := newSupportTickRig(t)
+	r.captureWarnings()
+	r.b.historyExec(t, `CREATE TRIGGER synthetic_status_fail BEFORE UPDATE ON improvement_requests BEGIN SELECT RAISE(ABORT, 'Bearer PRIVATE'); END`)
+	r.tick()
+	if got := r.take(); len(got) != 2 || got[1] != "log Support delivery failed for "+supportTestID+": answer not stored [retry 1]" || r.status() != "QUEUED:-" || r.retries() != 1 {
+		t.Fatalf("%q %s %d", got, r.status(), r.retries())
+	}
 }
 
 // Every path on which 0.9 does not warn stays silent: an answer that asks

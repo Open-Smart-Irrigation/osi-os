@@ -193,7 +193,7 @@ func TestSyncHistorySegmentOrder(t *testing.T) {
 	}
 }
 
-const historyPrivate = "?token=PRIVATE user:PRIVATE@host Authorization: Bearer PRIVATE <html>PRIVATE\nPRIVATE"
+const transportPrivate = "?token=PRIVATE user:PRIVATE@host Authorization: Bearer PRIVATE <html>PRIVATE\nPRIVATE"
 
 // The log line is one of a fixed set of texts, whatever the error holds.
 func TestSyncHistoryNoAnswerLog(t *testing.T) {
@@ -229,7 +229,7 @@ func TestSyncHistoryNoAnswerLog(t *testing.T) {
 		tr   cfTransport
 		want string // "" when the cloud did answer
 	}{
-		{"unknown", fail(errors.New(historyPrivate)), "transport error"},
+		{"unknown", fail(errors.New(transportPrivate)), "transport error"},
 		{"empty", fail(errors.New("")), "transport error"},
 		{"garbled", to(http.DefaultTransport, garbled.URL), "transport error"},
 		{"untrusted", to(http.DefaultTransport, secure.URL), "certificate not signed by a trusted root"},
@@ -244,18 +244,19 @@ func TestSyncHistoryNoAnswerLog(t *testing.T) {
 	}{
 		{errCloudURLInvalid, "Invalid URL"},
 		{errCloudURLParts, "Cloud REST URL with user, query or fragment refused"},
+		{errCloudProtocol, "Unsupported cloud REST protocol"},
 		{errCloudScheme, errCloudScheme.Error()},
 		{errAccountPending, errAccountPending.Error()},
 		{errGatewayUnlinked, errGatewayUnlinked.Error()},
-		{&net.DNSError{Err: historyPrivate, Name: historyPrivate, Server: historyPrivate}, "host name lookup failed"},
-		{&net.DNSError{Err: historyPrivate, IsTimeout: true}, "host name lookup failed"},
-		{x509.CertificateInvalidError{Reason: x509.Expired, Detail: historyPrivate}, "certificate expired or not yet valid"},
-		{x509.CertificateInvalidError{Reason: x509.NotAuthorizedToSign, Detail: historyPrivate}, "certificate invalid"},
-		{&tls.CertificateVerificationError{Err: errors.New(historyPrivate)}, "certificate invalid"},
-		{tls.RecordHeaderError{Msg: historyPrivate}, "no TLS answer"},
+		{&net.DNSError{Err: transportPrivate, Name: transportPrivate, Server: transportPrivate}, "host name lookup failed"},
+		{&net.DNSError{Err: transportPrivate, IsTimeout: true}, "host name lookup failed"},
+		{x509.CertificateInvalidError{Reason: x509.Expired, Detail: transportPrivate}, "certificate expired or not yet valid"},
+		{x509.CertificateInvalidError{Reason: x509.NotAuthorizedToSign, Detail: transportPrivate}, "certificate invalid"},
+		{&tls.CertificateVerificationError{Err: errors.New(transportPrivate)}, "certificate invalid"},
+		{tls.RecordHeaderError{Msg: transportPrivate}, "no TLS answer"},
 		{context.Canceled, "request canceled"},
 		{context.DeadlineExceeded, "request timed out"},
-		{cloudTimeoutError(historyPrivate), "request timed out"},
+		{cloudTimeoutError(transportPrivate), "request timed out"},
 		{os.ErrDeadlineExceeded, "request timed out"},
 		{syscall.ETIMEDOUT, "request timed out"},
 		{syscall.ECONNREFUSED, "connection refused"},
@@ -266,7 +267,7 @@ func TestSyncHistoryNoAnswerLog(t *testing.T) {
 		{io.EOF, "connection closed before an answer"},
 		{io.ErrUnexpectedEOF, "connection closed before an answer"},
 	} {
-		wrapped := fmt.Errorf("%s: %w", historyPrivate, kind.err)
+		wrapped := fmt.Errorf("%s: %w", transportPrivate, kind.err)
 		cases = append(cases, struct {
 			name string
 			tr   cfTransport
@@ -274,11 +275,11 @@ func TestSyncHistoryNoAnswerLog(t *testing.T) {
 		}{fmt.Sprintf("%T %s", kind.err, kind.want), fail(wrapped), kind.want})
 		for _, err := range []error{
 			kind.err,
-			&url.Error{Op: historyPrivate, URL: "https://host/" + historyPrivate, Err: kind.err},
-			&url.Error{Op: "Post", URL: historyPrivate, Err: &net.OpError{Op: "dial", Net: historyPrivate, Err: wrapped}},
-			errors.Join(errors.New(historyPrivate), wrapped),
+			&url.Error{Op: transportPrivate, URL: "https://host/" + transportPrivate, Err: kind.err},
+			&url.Error{Op: "Post", URL: transportPrivate, Err: &net.OpError{Op: "dial", Net: transportPrivate, Err: wrapped}},
+			errors.Join(errors.New(transportPrivate), wrapped),
 		} {
-			if got := historyErrorText(err); got != kind.want {
+			if got := syncTransportErrorText(err); got != kind.want {
 				t.Errorf("%T: %q, want %q", kind.err, got, kind.want)
 			}
 		}
@@ -329,7 +330,7 @@ func TestSyncHistoryTimeoutLog(t *testing.T) {
 	messages := quietLog(t)
 	h.firstHistory(cfTransport(func(r *http.Request) (*http.Response, error) {
 		<-r.Context().Done()
-		return nil, errors.New(historyPrivate)
+		return nil, errors.New(transportPrivate)
 	}))
 	if got := messages.String(); !strings.HasSuffix(got, " History batches delivery failed: request timed out\n") || strings.Contains(got, "PRIVATE") {
 		t.Fatalf("log %q", got)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -80,6 +81,7 @@ func syncJSONRequest(ctx context.Context, transport http.RoundTripper, method, t
 var (
 	errCloudURLInvalid   = errors.New("Invalid URL")
 	errCloudURLParts     = errors.New("Cloud REST URL with user, query or fragment refused")
+	errCloudProtocol     = errors.New("Unsupported cloud REST protocol")
 	errCloudReplyClosed  = errors.New("Cloud REST IPv4 response closed before completion")
 	errCloudReplyTooLong = errors.New("Cloud REST IPv4 response exceeds 1 MiB")
 )
@@ -109,7 +111,7 @@ func syncJSONExchange(ctx context.Context, transport http.RoundTripper, method, 
 	case err != nil || req.URL.Hostname() == "":
 		return 0, none, errCloudURLInvalid
 	case req.URL.Scheme != "https" && req.URL.Scheme != "http":
-		return 0, none, errors.New("Unsupported cloud REST protocol: " + req.URL.Scheme + ":")
+		return 0, none, fmt.Errorf("%w: %s:", errCloudProtocol, req.URL.Scheme)
 	case req.URL.User != nil || req.URL.RawQuery != "" || req.URL.Fragment != "":
 		return 0, none, errCloudURLParts
 	case !zoneEnvCloudEndpoint(req.URL):

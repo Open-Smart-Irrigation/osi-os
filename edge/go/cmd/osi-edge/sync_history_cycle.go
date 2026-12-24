@@ -104,7 +104,7 @@ func (b *backend) runSyncHistory(ctx context.Context, tr http.RoundTripper, cloc
 	endpoint := strings.TrimSuffix(jsvalue.Trim(current.url), "/") + "/api/v1/sync/edge/history/" + path
 	status, response, noAnswer := syncJSONExchange(ctx, historyTransport{tr}, http.MethodPost, endpoint, current.peer.token, body, false)
 	if noAnswer != nil {
-		log.Printf("History %s delivery failed: %s", path, historyErrorText(noAnswer))
+		log.Printf("History %s delivery failed: %s", path, syncTransportErrorText(noAnswer))
 	}
 	w.now = jsdate.ISOString(clock())
 	err = step(false, func(tx *farmConn) error {
@@ -119,12 +119,12 @@ func (b *backend) runSyncHistory(ctx context.Context, tr http.RoundTripper, cloc
 	return
 }
 
-// historyErrorText names a transport error for the gateway log with one of a
+// syncTransportErrorText names a transport error for the gateway log with one of a
 // fixed set of texts. The text of an error can hold the URL, the token or what
 // the peer sent, so it is never logged.
-func historyErrorText(err error) string {
+func syncTransportErrorText(err error) string {
 	for _, known := range []error{
-		errCloudURLInvalid, errCloudURLParts, errCloudScheme, errCloudReplyClosed, errCloudReplyTooLong,
+		errCloudURLInvalid, errCloudURLParts, errCloudProtocol, errCloudScheme, errCloudReplyClosed, errCloudReplyTooLong,
 		errAccountPending, errGatewayUnlinked,
 	} {
 		if errors.Is(err, known) {
