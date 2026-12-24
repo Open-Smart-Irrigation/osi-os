@@ -420,11 +420,12 @@ def uncertain(answer):
         answer.get('reason') == 'transport_pending' or answer.get('transportPhase') == 'UNKNOWN')
 
 
-def judge_open(gate, name, answers, frames, stored=None, owner=True, rule=None):
+def judge_open(gate, name, answers, frames, stored=None, owner=True, rule=None, unheard=''):
     """The rules of the gate for one interrupted open.
 
     stored is the answer that was stored before the cut, None when the open was
     still on its way. owner is False for a command without an acting user.
+    unheard says which frames of the run were lost on the air: then no frame here proves nothing against the answer.
     """
     gate.check(f'{name}: at most one open frame', len(frames) <= 1, f'{len(frames)} frame(s) {frames}')
     if not answers and not owner:
@@ -441,7 +442,10 @@ def judge_open(gate, name, answers, frames, stored=None, owner=True, rule=None):
     # What the server is told must be what the valve got.
     fits = {('ACKED', 'APPLIED'): len(frames) == 1, ('NACKED', 'REJECTED_PERMANENT'): not frames}.get(
         (first['status'], first['result']), stored is None and uncertain(answers[0]))
-    gate.check(f'{name}: the answer agrees with the frames', fits, f'{first}, {len(frames)} frame(s)')
+    if unheard and not frames and not fits:
+        gate.cannot_judge(f'{name}: the answer agrees with the frames', f'{first}, 0 frame(s), but {unheard}')
+    else:
+        gate.check(f'{name}: the answer agrees with the frames', fits, f'{first}, {len(frames)} frame(s)')
     if not owner and rule not in (None, 'before'):
         gate.check(f'{name}: the answer is not "applied"', first['result'] != 'APPLIED', first)
 
@@ -506,6 +510,8 @@ def judge_expiry(gate, vm, cloud, valve, gateway, actor):
         number, expiry = waiting_open(vm, cloud, gateway, actor, name, minutes, seconds)
         if not frames and not gatelib.poll(lambda: guest_time(vm) > expiry + 5, 2*seconds, 5):
             raise NotJudged(f'{name}: the clock of the guest does not reach the expiry')
+        # The first answer comes about ten seconds after ChirpStack has the open; without it, it would pass for a second one.
+        gatelib.poll(lambda: cloud.command_answers(number), 35)
         before, early = air_count(vm, valve), len(cloud.command_answers(number))
         deliver_queue(vm, valve)
         valve.listen(JOIN_DRAIN_WINDOW)
@@ -534,6 +540,10 @@ def cut_state(number):
 
 
 READ = f"q() {{ sqlite3 -readonly -batch -cmd '.timeout 5000' {DB} \"$1\"; }}\n"
+
+
+def cut_answer_pending(vm, number):
+    return must(vm, 'cut answer pending', gatelib.MAIN_PID + READ + f'kill -9 $(main_pid) || exit 4\nq "{cut_state(number)}"')
 
 
 def cut_transport_open(vm, number):
@@ -584,7 +594,7 @@ def judge_guest(gate, vm, cloud, valve, rule=None):
     if not gatelib.poll(lambda: cloud.command_answers(number), POLL_SECONDS):
         raise NotJudged(f'{name}: osi-edge does not answer the command before the cut')
     stored = cloud.command_answers(number)[0]
-    state = must(vm, 'cut answer pending', gatelib.MAIN_PID + READ + f'kill -9 $(main_pid) || exit 4\nq "{cut_state(number)}"')
+    state = cut_answer_pending(vm, number)
     phase, result, waiting = state.split('|')
     if result in ('', 'IN_PROGRESS', 'UNKNOWN') or waiting == '0':
         raise NotJudged(f'{name}: the cut missed its moment: {state}')
@@ -611,14 +621,14 @@ def judge_guest(gate, vm, cloud, valve, rule=None):
     valve.listen(JOIN_DRAIN_WINDOW)     # the radio can send a frame this late
     deliver_queue(vm, valve)
     gate.fact('command frames the valve accepted', valve.frames)
-    if lost := lost_on_air(vm, valve, start):
-        gate.cannot_judge('the valve hears every frame', lost)
+    if unheard := lost_on_air(vm, valve, start):
+        gate.cannot_judge('the valve hears every frame', unheard)
     # The server offers the two opens with an expiry to the end. A frame of theirs after their check is one too many.
     expected = with_expiry + [f for _, _, minutes, *_ in results for f in opens(valve, minutes)]
     others = [f for f in valve.frames if f[1] in COMMAND_PORTS and f not in expected]
     gate.check('the valve gets no other command', not others, others or '')
     for name, number, minutes, stored, owner, before in results:
-        judge_open(gate, name, cloud.command_answers(number)[before:], opens(valve, minutes), stored, owner, rule)
+        judge_open(gate, name, cloud.command_answers(number)[before:], opens(valve, minutes), stored, owner, rule, unheard)
         rows = sql(vm, 'ledger rows', f"SELECT count(*) FROM applied_commands WHERE command_id='{number}'")
         gate.check(f'{name}: one ledger row at most', rows in ('0', '1'), rows)
     same_service(gate, vm)
