@@ -92,9 +92,12 @@ func (c boundDelivery) diagnose(ctx context.Context, tx *farmConn, o boundOwner)
 			}
 			continue
 		}
-		stored := v.Get("explicit_expiry_at")
-		stamp, parseErr := time.Parse(time.RFC3339Nano, timestamp(stored))
-		if f != nil || parseErr != nil || stamp.UnixMilli() != expires.UnixMilli() {
+		// The expiry the fence chooses, not the delivery's rounded one. An
+		// unreadable one leaves no expiresAt and is noted too.
+		chosen, _ := valveCommandExpiry(c.raw, c.kind, valveISO(c.now))
+		sent, sentErr := time.Parse(time.RFC3339Nano, timestamp(chosen.Get("expiresAt")))
+		stamp, parseErr := time.Parse(time.RFC3339Nano, timestamp(v.Get("explicit_expiry_at")))
+		if sentErr != nil || parseErr != nil || stamp.UnixMilli() != sent.UnixMilli() {
 			note("stored expiry differs")
 		}
 		accepted, phase := v.Get("accepted"), v.Get("phase")
@@ -129,7 +132,8 @@ var missingTableOrColumn = regexp.MustCompile(`(?i)no such (table|column)`)
 // provenRejection returns enqueue_rejected or enqueue_failed_before_acceptance
 // only for 0.9's single, matching, unobserved, pre-acceptance record; any
 // other evidence returns "". Non-text keys and states read as NULL, as a
-// Buffer fails 0.9's strict compare.
+// Buffer fails 0.9's strict compare. An owner without a key proves nothing: an
+// empty key on the record is not the same as none.
 func (c boundDelivery) provenRejection(ctx context.Context, tx *farmConn, o boundOwner) (string, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT device_eui,
  CASE WHEN typeof(effect_key)='text' THEN effect_key END,
@@ -157,7 +161,7 @@ func (c boundDelivery) provenRejection(ctx context.Context, tx *farmConn, o boun
 		return "", err
 	}
 	if count != 1 || !device.Valid || jsvalue.Upper(device.String) != jsvalue.Upper(o.device) ||
-		!key.Valid || key.String != o.key.String || state.String != "PENDING_OBSERVATION" || !unobserved || !raw.Valid {
+		!o.key.Valid || !key.Valid || key.String != o.key.String || state.String != "PENDING_OBSERVATION" || !unobserved || !raw.Valid {
 		return "", nil
 	}
 	v, err := jsvalue.Parse([]byte(raw.String))

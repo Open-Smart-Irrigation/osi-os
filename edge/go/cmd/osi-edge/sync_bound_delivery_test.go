@@ -169,7 +169,7 @@ func TestSyncBoundPeer(t *testing.T) {
 func TestSyncBoundOwner(t *testing.T) {
 	h := newBoundRig(t)
 	for _, tc := range []struct{ edit, why string }{
-		{"command_type='CLOSE'", "owner type"}, {"device_eui='AA'", "owner device"}, {"effect_key=NULL", "owner key"}, {"binding_hash=''", "protected"}, {"intent_hash='hash'", "protected"},
+		{"command_type='CLOSE'", "owner type"}, {"device_eui='AA'", "owner device"}, {"effect_key='other'", "owner key"}, {"binding_hash=''", "protected"}, {"intent_hash='hash'", "protected"},
 	} {
 		for _, result := range []string{"IN_PROGRESS", "UNKNOWN"} {
 			h.manual("9", result, "")
@@ -766,6 +766,19 @@ func TestSyncBoundExpiryPrecision(t *testing.T) {
 		buf.Reset()
 		h.answer("FAILED_RETRYABLE")
 		if strings.Contains(buf.String(), "stored expiry differs") != tc.mismatch || !strings.Contains(buf.String(), "non-string phase") {
+			t.Fatal(tc, buf.String())
+		}
+	}
+	// The payload's expiry is compared, not the delivery's rounded one.
+	for _, tc := range []struct {
+		field    string
+		mismatch bool
+	}{{`"expiresAt":"`, false}, {`"expires_at":"`, true}} {
+		h.change(tc.field+ownerExpiry, tc.field+"2026-01-01T12:04:00.001Z")
+		h.manual("9", "IN_PROGRESS", "")
+		buf.Reset()
+		h.answer("FAILED_RETRYABLE")
+		if strings.Contains(buf.String(), "stored expiry differs") != tc.mismatch {
 			t.Fatal(tc, buf.String())
 		}
 	}

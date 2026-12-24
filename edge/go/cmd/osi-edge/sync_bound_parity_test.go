@@ -121,7 +121,16 @@ func TestSyncBoundWriterParity(t *testing.T) {
 		}
 		h.now = created.Add(time.Minute)
 		if name == "unscoped-success" {
-			h.stop("owner key mismatch")
+			// The accepted row holds no key. Its answer goes out again as
+			// stored, and nothing is sent.
+			before := transportTables(t, h.b, true, "applied_commands", "valve_actuation_expectations")
+			ack, err := h.run()
+			if err != nil || !stationString(ack.Get("result"), "APPLIED") || rainJSON(ack) != p.Before["applied_commands"][0]["result_detail"] {
+				t.Fatal(rainJSON(ack), err)
+			}
+			if !reflect.DeepEqual(before, transportTables(t, h.b, true, "applied_commands", "valve_actuation_expectations")) {
+				t.Fatal("replay changed the owner")
+			}
 			continue
 		}
 		for _, age := range []time.Duration{time.Minute, 6 * time.Minute} {
@@ -143,8 +152,12 @@ func (p parityCase) compare(t *testing.T, h *boundRig) {
 	// settled UNKNOWN verbatim. Go refuses an unbound pending ACK first.
 	stop, js, goResult := "", "FAILED_RETRYABLE", "FAILED_RETRYABLE"
 	switch p.Name {
-	case "mismatch", "keyless":
+	case "mismatch":
 		stop, js = "owner key mismatch", ""
+	case "keyless":
+		// 0.9 refuses an unresolved owner without a key and answers nothing
+		// (index.js:218-256). Go sends nothing either and says so.
+		js = ""
 	case "foreign":
 		stop, js = "foreign pending answer", ""
 	case "conflict":

@@ -22,6 +22,11 @@ func (o *boundOwner) scan(row interface{ Scan(...any) error }) error {
 	return row.Scan(&o.id, &o.kind, &o.device, &o.result, &o.at, &o.key, &o.detail, &o.actor, &o.protected)
 }
 
+// checkOwner binds a ledger row to the delivery. A row without an effect key
+// belongs to it when command ID, type and device match: the encoder's answer
+// to a CLOSE or to an open without an actor names no key, and 0.9 replays such
+// a row by its command ID (osi-command-ledger index.js:325-331). A stored key
+// that differs is refused, the empty string included; 0.9 never stores that.
 func (c boundDelivery) checkOwner(o boundOwner) error {
 	switch {
 	case o.protected:
@@ -30,7 +35,7 @@ func (c boundDelivery) checkOwner(o boundOwner) error {
 		return boundStop("owner type mismatch")
 	case o.device != c.device:
 		return boundStop("owner device mismatch")
-	case o.key.String != c.key:
+	case o.key.Valid && o.key.String != c.key:
 		return boundStop("owner key mismatch")
 	}
 	return nil
@@ -347,6 +352,9 @@ func (c boundDelivery) recoverInterrupted(ctx context.Context, tx *farmConn, o b
 	return c.uncertain(ctx, tx, o)
 }
 
+// uncertain answers an unresolved owner FAILED_RETRYABLE transport_pending, or
+// REJECTED_PERMANENT on a proven refusal. A row without an effect key proves
+// none (provenRejection needs the key on both sides), so it stays unresolved.
 func (c boundDelivery) uncertain(ctx context.Context, tx *farmConn, o boundOwner) (jsvalue.Value, error) {
 	none := jsvalue.Nil()
 	if !c.valve {
@@ -375,7 +383,7 @@ func (c boundDelivery) uncertain(ctx context.Context, tx *farmConn, o boundOwner
 	}
 	ack := c.correlate(jsvalue.Obj(p("status", s(ledgerReplayStatus(result))), p("result", s(result)), p("appliedAt", applied), p("appliedSyncVersion", none), p("duplicate", jsvalue.Bool(false)), p("reason", s("transport_pending")), p("detail", s(detail)), p("transportPhase", s(phase))))
 	r, err := tx.ExecContext(ctx, `UPDATE applied_commands SET result=?,result_detail=?,last_error='transport_pending'
- WHERE command_id=? AND result=? AND command_type=? AND device_eui=? AND effect_key=? AND binding_hash IS NULL AND intent_hash IS NULL`, result, rainJSON(ack), c.id, o.result, c.kind, c.device, c.key)
+ WHERE command_id=? AND result=? AND command_type=? AND device_eui=? AND (effect_key=? OR effect_key IS NULL) AND binding_hash IS NULL AND intent_hash IS NULL`, result, rainJSON(ack), c.id, o.result, c.kind, c.device, c.key)
 	if err != nil {
 		return none, err
 	}

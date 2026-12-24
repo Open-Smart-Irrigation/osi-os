@@ -7639,7 +7639,7 @@
           "what": "G5: while a keyless FAILED_RETRYABLE answer for the ID waits in command_ack_outbox, a redelivery stops with no effect and no answer; once the flush delivers it, the redelivery is a fresh miss",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ledger/index.js:698",
           "jsExcerpt": "async function deduplicatePendingCommandInTransaction(tx, envelope, runtime) {",
-          "go": "edge/go/cmd/osi-edge/sync_bound_answer.go:41",
+          "go": "edge/go/cmd/osi-edge/sync_bound_answer.go:46",
           "goExcerpt": "func (c boundDelivery) pending(ctx context.Context, tx *farmConn) (string, error) {",
           "probes": [
             "go:edge/go/cmd/osi-edge#TestSyncSettingsSensorRetryable",
@@ -7813,7 +7813,7 @@
           "what": "A second command id carrying the first one's issuance and effect key: the ten ledgered kinds answer from the first id's row (duplicate true) and send nothing again; SET_STREGA_MODEL stores no row and applies again",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ledger/index.js:1040",
           "jsExcerpt": "'command_id,effect_key,device_eui,command_type,result,applied_at,result_detail,originator' +",
-          "go": "edge/go/cmd/osi-edge/sync_bound_answer.go:183",
+          "go": "edge/go/cmd/osi-edge/sync_bound_answer.go:188",
           "goExcerpt": "func (c boundDelivery) terminal(o boundOwner, cross bool) (jsvalue.Value, error) {",
           "probes": [
             "go:edge/go/cmd/osi-edge#TestSyncSettingsCrossID"
