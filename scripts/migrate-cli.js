@@ -53,16 +53,99 @@ async function pendingRisksAfterApplied(dbPath, migrationsDir, corpus) {
     .map((m) => m.risk);
 }
 
-function restoreByteImage(dbPath, backupPath) {
-  for (const sidecar of ['-wal', '-shm', '-journal']) {
-    fs.rmSync(dbPath + sidecar, { force: true });
+const SQLITE_SIDECARS = ['-wal', '-shm', '-journal'];
+const DAMAGED_DB_DOC = 'docs/operations/damaged-farm-database.md';
+
+// integrity_check of a staged copy, opened read-only so the check cannot
+// change the file after it was synced. null when ok, else the first line
+// sqlite3 printed.
+function stagedIntegrityFault(file) {
+  try {
+    const out = execFileSync('sqlite3', ['-readonly', file, 'PRAGMA integrity_check'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
+    return out === 'ok' ? null : out.split('\n')[0];
+  } catch (error) {
+    return String(error.stderr || error.message).trim().split('\n')[0];
   }
-  fs.copyFileSync(backupPath, dbPath);
-  fsyncPath(dbPath);
-  const integrity = execFileSync('sqlite3', [dbPath, 'PRAGMA integrity_check'], {
-    encoding: 'utf8',
-  }).trim();
-  return integrity === 'ok';
+}
+
+// #872: a -wal or -journal that holds data belongs to the failed image (a
+// writer is still running or a write was cut), and removing it can lose the
+// failure record. Only a missing entry or an empty regular file passes. lstat,
+// so a symbolic link is refused and never followed. -shm is not inspected.
+function sidecarRefusal(dbPath) {
+  for (const suffix of ['-wal', '-journal']) {
+    const target = dbPath + suffix;
+    let stat;
+    try {
+      stat = fs.lstatSync(target);
+    } catch (error) {
+      if (error && error.code === 'ENOENT') continue;
+      return `could not inspect ${target}: ${error.message}`;
+    }
+    if (stat.isSymbolicLink()) return `${target} is a symbolic link`;
+    if (!stat.isFile()) return `${target} is not a regular file`;
+    if (stat.size > 0) return `${target} holds ${stat.size} bytes`;
+  }
+  return null;
+}
+
+// Restores <backupPath> over <dbPath> with writers stopped (#872). The backup
+// is copied to a staging file beside the database, synced and checked before
+// anything of the database changes. The failed image's sidecars go next, and
+// their removal is on storage before the staging file is renamed over the
+// database. The backup is only read. Returns { ok, unchanged, reason }:
+// unchanged is true only when the database and its -wal and -journal were not
+// touched.
+function restoreByteImage(dbPath, backupPath) {
+  const refusal = sidecarRefusal(dbPath);
+  if (refusal) {
+    return { ok: false, unchanged: true, reason: `${refusal}; stop every writer and let SQLite checkpoint before restoring` };
+  }
+  const dir = path.dirname(dbPath);
+  const staged = `${dbPath}.osi-restore`;
+  const removeStaged = () => {
+    for (const suffix of ['', ...SQLITE_SIDECARS]) fs.rmSync(staged + suffix, { force: true });
+  };
+  try {
+    removeStaged();
+    fs.copyFileSync(backupPath, staged, fs.constants.COPYFILE_EXCL);
+    fsyncPath(staged);
+    const fault = stagedIntegrityFault(staged);
+    if (fault !== null) throw new Error(`integrity_check of the staged copy failed: ${fault}`);
+    for (const suffix of SQLITE_SIDECARS) fs.rmSync(staged + suffix, { force: true });
+  } catch (error) {
+    let reason = `staging failed: ${error.message}`;
+    try {
+      removeStaged();
+    } catch (cleanup) {
+      reason += `; staged copy ${staged} not removed: ${cleanup.message}`;
+    }
+    return { ok: false, unchanged: true, reason };
+  }
+  try {
+    for (const suffix of SQLITE_SIDECARS) fs.rmSync(dbPath + suffix, { force: true });
+    fsyncPath(dir);
+    fs.renameSync(staged, dbPath);
+    fsyncPath(dir);
+  } catch (error) {
+    return { ok: false, unchanged: false, reason: `publishing the staged copy failed: ${error.message}` };
+  }
+  return { ok: true, unchanged: false, reason: null };
+}
+
+// The error every caller throws when its restore failed (#872): exit code 3,
+// the backup named, and the operator's first step. The unchanged-files claim
+// appears only when restoreByteImage() proved it.
+function restoreFailedError(context, backupPath, restore) {
+  const what = restore.unchanged
+    ? `the restore did not replace the database (${restore.reason}); the database and its WAL and journal were left unchanged`
+    : `the restore failed (${restore.reason})`;
+  const e = new Error(`${context} AND ${what}; backup at ${backupPath}; copy the database and its sidecars together before any other action and see ${DAMAGED_DB_DOC}`);
+  e.code = 3;
+  return e;
 }
 
 // Hard floor of 1: an errant/garbage MIGRATE_BACKUP_KEEP must NEVER let
@@ -169,11 +252,9 @@ async function runMigrateCli({
       throw err;
     }
     log(`[migrate] restoring pre-migration byte image from ${offDevice}`);
-    const ok = restoreByteImage(dbPath, offDevice);
-    if (!ok) {
-      const e = new Error(`migration failed AND restore integrity_check failed; backup at ${offDevice}`);
-      e.code = 3;
-      throw e;
+    const restore = restoreByteImage(dbPath, offDevice);
+    if (!restore.ok) {
+      throw restoreFailedError('migration failed', offDevice, restore);
     }
     const e = new Error(`migration failed; DB restored from ${offDevice}: ${err.message}`);
     e.code = 1;
@@ -224,6 +305,7 @@ module.exports = {
   // per-migration `.bak-` sibling-file backup used inside applyPending).
   offDeviceBackup,
   restoreByteImage,
+  restoreFailedError,
   resolveKeep,
   pruneOldPremigrateBackups,
   pendingRisksAfterApplied,
