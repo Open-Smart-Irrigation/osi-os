@@ -434,6 +434,17 @@ func TestStregaOracleVectors(t *testing.T) {
 				}
 				h.modelEvent(stregaValveEUI, m[1])
 			case "encoder":
+				// Frozen de8abaa0 vectors predate the timed-close refusal:
+				// timed-action CLOSE now stops at ingress with 400 timed_close_not_allowed.
+				if v.Route == "timed-action" && strings.Contains(stregaJSONBody(t, r.Payload), `"action":"CLOSE"`) {
+					if code != 400 || got != wantTimedCloseRefusal {
+						t.Fatalf("got %d %s, want 400 %s", code, got, wantTimedCloseRefusal)
+					}
+					if after := h.snapshot(); after != before || len(calls) != 0 {
+						t.Fatalf("refused timed close wrote or sent: %v\n %s\n %s", calls, before, after)
+					}
+					return
+				}
 				h.checkEncoded(v, code, got, calls)
 			default:
 				t.Fatalf("unknown oracle stage %q", r.Stage)
@@ -684,7 +695,10 @@ func TestStregaConditionalHold(t *testing.T) {
 		h.accept(route, "owner", stregaMotorEUI)
 	}
 	closeTimed := stregaRoute{"timed-action", `{"action":"CLOSE","unit":"minutes","amount":2}`}
-	h.accept(closeTimed, "owner", stregaMotorEUI)
+	h.refuse(closeTimed, "owner", stregaMotorEUI, 400,
+		`{"code":"timed_close_not_allowed","message":"A timed close can reopen the valve. Use plain CLOSE instead."}`)
+	partialClose := stregaRoute{"partial-opening", `{"action":"CLOSE","percentage":40}`}
+	h.accept(partialClose, "owner", stregaMotorEUI)
 }
 
 // stregaHoldRecords is testdata/strega-hold-records-de8abaa0.json, written by
@@ -765,6 +779,7 @@ func TestStregaLinkedConditionalHold(t *testing.T) {
 func TestStregaTimedOpenDispatchScope(t *testing.T) {
 	timedOpen := stregaRoutes[2]
 	timedClose := stregaRoute{"timed-action", `{"action":"CLOSE","unit":"minutes","amount":2}`}
+	partialClose := stregaRoute{"partial-opening", `{"action":"CLOSE","percentage":40}`}
 	for _, c := range []struct{ uuid, want string }{
 		{"   ", `{"error":"scope_actor_required","message":"STREGA command requires an authenticated actor"}`},
 		{" sv-owner ", `{"error":"scope_denied","message":"unknown user"}`},
@@ -777,7 +792,9 @@ func TestStregaTimedOpenDispatchScope(t *testing.T) {
 			h.refuse(timedOpen, "owner", stregaMotorEUI, 503,
 				`{"error":"transport_unavailable","message":"Missing CHIRPSTACK_APP_ACTUATORS; refusing STREGA downlink"}`)
 			t.Setenv("CHIRPSTACK_APP_ACTUATORS", "synthetic-actuators-app")
-			h.accept(timedClose, "owner", stregaMotorEUI)
+			h.refuse(timedClose, "owner", stregaMotorEUI, 400,
+				`{"code":"timed_close_not_allowed","message":"A timed close can reopen the valve. Use plain CLOSE instead."}`)
+			h.accept(partialClose, "owner", stregaMotorEUI)
 			if n := h.count("applied_commands"); n != 0 {
 				t.Fatalf("%d applied_commands rows", n)
 			}

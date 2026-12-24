@@ -321,7 +321,6 @@ const ConfigPanel: React.FC<{
   const [openedIntervalInput, setOpenedIntervalInput] = useState('2');
   const [tamperDisabled, setTamperDisabled] = useState(false);
   const [modelInput, setModelInput] = useState<StregaModel>(normaliseStregaModel(device.strega_model) ?? 'STANDARD');
-  const [timedAction, setTimedAction] = useState<'OPEN' | 'CLOSE'>('OPEN');
   const [timedUnit, setTimedUnit] = useState<TimedActionUnit>('minutes');
   const [timedAmountInput, setTimedAmountInput] = useState('');
   const [magnetEnabled, setMagnetEnabled] = useState(false);
@@ -467,24 +466,24 @@ const ConfigPanel: React.FC<{
       return;
     }
 
-    if (refusedWhileHeld(timedAction === 'OPEN')) return;
+    if (refusedWhileHeld(true)) return;
     begin('timed');
     setError(null);
     setInfo(null);
     try {
       await stregaAPI.setTimedAction(device.deveui, {
-        action: timedAction,
+        action: 'OPEN',
         unit: timedUnit,
         amount,
       });
       setInfo(t('stregaValve.timedActionPending', {
-        action: timedAction === 'OPEN' ? 'Open' : 'Close',
+        action: t('stregaValve.actionOpen'),
         amount,
         unit: timedUnit,
       }));
       onUpdate();
     } catch (err: any) {
-      if (!reportedNoAnswer(err, timedAction === 'OPEN')) setError(getApiMessage(err, t('stregaValve.failedTimedAction')));
+      if (!reportedNoAnswer(err, true)) setError(getApiMessage(err, t('stregaValve.failedTimedAction')));
     } finally {
       end();
     }
@@ -579,21 +578,9 @@ const ConfigPanel: React.FC<{
         <section className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3">
           <p className="text-[var(--text)] text-sm font-semibold">{t('stregaValve.quickAction', { defaultValue: 'Quick timed action' })}</p>
           <p className="text-[var(--text-tertiary)] text-xs mt-1">
-            {t('stregaValve.quickActionNote')}
+            {t('stregaValve.quickActionNote', { closeButton: tv('settingsDialog.closeValve') })}
           </p>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mt-3">
-            <select
-              value={timedAction}
-              disabled={busyAction === 'timed'}
-              onChange={(event) => edit(setTimedAction)(event.target.value as 'OPEN' | 'CLOSE')}
-              className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text)]"
-            >
-              {/* M-3: action verbs ("Open"/"Close" the valve now), not the status-word keys
-                  (stregaValve.open/closed = "OUVERTE"/"FERMÉE" in fr) -- this dropdown picks
-                  an action to queue, not a state to display. */}
-              <option value="OPEN">{t('stregaValve.actionOpen')}</option>
-              <option value="CLOSE">{t('stregaValve.actionClose')}</option>
-            </select>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-3">
             <input
               type="number"
               min={1}
@@ -617,11 +604,11 @@ const ConfigPanel: React.FC<{
               <option value="hours">{t('stregaValve.hours')}</option>
             </select>
           </div>
-          {confirmAction === 'timed' ? confirmRow('timed', applyTimedAction, timedAction === 'OPEN', t('stregaValve.applyingTimedAction')) : (
+          {confirmAction === 'timed' ? confirmRow('timed', applyTimedAction, true, t('stregaValve.applyingTimedAction')) : (
             <button
               type="button"
               onClick={() => arm('timed', validAmount(timedAmountInput, MAX_STREGA_TIMED_ACTION_AMOUNT), t('stregaValve.invalidTimedAction'))}
-              disabled={busyAction !== null || (timedAction === 'OPEN' && openHeld)}
+              disabled={busyAction !== null || openHeld}
               className="mt-3 w-full rounded-lg bg-[var(--primary)] px-3 py-2 text-sm font-semibold text-[var(--on-primary)] transition-colors hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
             >
               {t('stregaValve.applyTimedAction')}

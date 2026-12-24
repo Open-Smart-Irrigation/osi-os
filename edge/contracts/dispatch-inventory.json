@@ -194,7 +194,7 @@
           "status": "ok",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/valve_commands.go:236-297",
+              "at": "edge/go/cmd/osi-edge/valve_commands.go:243-304",
               "excerpt": "func valveAction(body jsvalue.Value, rawQuery string) (action string, minutes in"
             }
           ]
@@ -205,7 +205,7 @@
           "what": "Token user row exists (id and username), else 401",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/manual-ingress.js:220-230",
           "jsExcerpt": "msg.topic = 'SELECT id FROM users WHERE id = ' + auth.userId + ' AND username = ",
-          "go": "edge/go/cmd/osi-edge/valve_commands.go:126-136",
+          "go": "edge/go/cmd/osi-edge/valve_commands.go:133-143",
           "goExcerpt": "var actor storedValue",
           "order": 4,
           "probe": "edge/harness/scenarios/dispatch/dc-valve-user-missing.json#open-user-missing",
@@ -216,7 +216,7 @@
           "what": "Legacy and scoped: the user lookup spells ${auth.userId}; token id 123456789012345696 names user …700, so the command answers 401 User not found with no radio call",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/manual-ingress.js:220",
           "jsExcerpt": "msg.topic = 'SELECT id FROM users WHERE id = ' + auth.userId + ' AND username = ",
-          "go": "edge/go/cmd/osi-edge/valve_commands.go:130",
+          "go": "edge/go/cmd/osi-edge/valve_commands.go:137",
           "goExcerpt": "legacyUserLookupID(session), session.Username.MustString()).Scan(&actor)",
           "order": 4,
           "probe": "edge/harness/scenarios/r2-ids-user-gate.json#valve-open",
@@ -230,7 +230,7 @@
           "what": "Device row exists (404), is STREGA (409), is owned by the user (403)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/manual-ingress.js:247-278",
           "jsExcerpt": "const rows = Array.isArray(msg.payload) ? msg.payload : [];",
-          "go": "edge/go/cmd/osi-edge/valve_commands.go:139-148",
+          "go": "edge/go/cmd/osi-edge/valve_commands.go:146-155",
           "goExcerpt": "valve, err := b.findValve(ctx, eui, false)",
           "order": 5,
           "probe": "edge/harness/scenarios/070-timed-open.json#open-unknown-device",
@@ -241,7 +241,7 @@
           "what": "Unscoped ownership compares Number(devices.user_id): TEXT '0xF0' or BLOB '240' is user 240 (accepted), TEXT 'abc' is NaN (403) before any radio call",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/manual-ingress.js:274",
           "jsExcerpt": "if (deviceUserId !== null && deviceUserId !== undefined && Number(deviceUserId) !== userId) {",
-          "go": "edge/go/cmd/osi-edge/valve_commands.go:147",
+          "go": "edge/go/cmd/osi-edge/valve_commands.go:154",
           "goExcerpt": "case ownedByOther(valve.owner, session.UserID):",
           "order": 5,
           "probe": "edge/harness/scenarios/r7-auth-owner-legacy.json#dev-text-abc-open",
@@ -261,14 +261,14 @@
           "what": "Dispatch scope re-check for timed opens: trimmed actor; scope_actor_required / scope_denied with a REJECTED_PERMANENT ACK",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-authorize.js:336-432",
           "jsExcerpt": "const actorUuid = String(",
-          "go": "edge/go/cmd/osi-edge/valve_commands.go:150-161",
+          "go": "edge/go/cmd/osi-edge/valve_commands.go:157-168",
           "goExcerpt": "// live-authorize: String(msg.actor_user_uuid || '').trim() || null. A",
           "order": 6,
           "probe": "edge/harness/scenarios/r6-auth-valve-actor-scoped.json#text-padded-open",
           "status": "ok",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/valve_commands.go:176-223",
+              "at": "edge/go/cmd/osi-edge/valve_commands.go:183-230",
               "excerpt": "func (b *backend) valveDispatchScopeProblem(ctx context.Context, eui, actor stri"
             }
           ]
@@ -278,7 +278,7 @@
           "what": "Scoped timed open: when the dispatch re-check refuses, queueCommandAck writes a REJECTED_PERMANENT ACK; if that write throws, manual-ingress's outer catch answers 503 with error.code (the SQLITE_* name) and nothing is sent",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-authorize.js:530",
           "jsExcerpt": "msg._stregaDispatchError = { code: error && error.code ? error.code : 'write_failed'",
-          "go": "edge/go/cmd/osi-edge/valve_commands.go:226",
+          "go": "edge/go/cmd/osi-edge/valve_commands.go:233",
           "goExcerpt": "respond(w, 503, jsvalue.Property(\"error\", jsvalue.Str(jsErrorCode(text))), jsvalue.Property(\"message\", jsvalue.Str(text)))\n\t\t\treturn\n\t\t}\n\t}",
           "order": 6,
           "probe": "edge/harness/scenarios/r3-q3-dispatch-ack-fault.json#padded-open-ack-fault",
@@ -287,7 +287,7 @@
           "note": "auth r5. A scope-helper SQLite failure inside the re-check takes the same 503 (valveDispatchScopeProblem); T1 cannot fail only the second of the two scope reads. Probe recorded with --scoped.",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/valve_commands.go:438",
+              "at": "edge/go/cmd/osi-edge/valve_commands.go:445",
               "excerpt": "func jsErrorCode(message string) string {"
             }
           ]
@@ -307,7 +307,7 @@
           "goExcerpt": "func refuseMissingActuators(w http.ResponseWriter) bool {",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/valve_commands.go:299-302",
+              "at": "edge/go/cmd/osi-edge/valve_commands.go:306-309",
               "excerpt": "func (b *backend) sendValveCommand("
             }
           ]
@@ -318,7 +318,7 @@
           "what": "_stregaDispatchError short-circuit: a transport refusal answers 503 with no write",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:183-188",
           "jsExcerpt": "if (msg._stregaDispatchError) {",
-          "go": "edge/go/cmd/osi-edge/valve_commands.go:156-158",
+          "go": "edge/go/cmd/osi-edge/valve_commands.go:163-165",
           "goExcerpt": "if problem := b.valveDispatchScopeProblem(ctx, valve.eui, actorText); problem !=",
           "order": 8,
           "probe": "edge/harness/scenarios/dispatch/rd-nonhex-eui.json#open-nonhex",
@@ -375,7 +375,7 @@
           "what": "Per-device writer; findByCommand replay; findConflict with the ordinary rule (stored conditional owner only) answers valve_busy",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:1245",
           "jsExcerpt": "return withValveWriter(device, async () => {\n    const firstContext = runtimeAttemptContext(trustedContext, now);",
-          "go": "edge/go/cmd/osi-edge/valve_commands.go:121-125",
+          "go": "edge/go/cmd/osi-edge/valve_commands.go:128-132",
           "goExcerpt": "\tunlock, err := b.valves.lock(ctx, eui, r.Header.Get(\"X-OSI-Trace-Stimulus\"))",
           "order": 10,
           "probe": "edge/harness/scenarios/071-valve-hold.json#conditional-busy",
@@ -460,7 +460,7 @@
           "what": "The reservation reads devices.current_state inside its transaction",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/dispatch.js:1267-1269",
           "jsExcerpt": "const liveDevice = await tx.get('SELECT current_state, updated_at FROM devices W",
-          "go": "edge/go/cmd/osi-edge/valve_commands.go:139",
+          "go": "edge/go/cmd/osi-edge/valve_commands.go:146",
           "goExcerpt": "valve, err := b.findValve(ctx, eui, false)",
           "order": 11,
           "probe": "edge/harness/scenarios/070-timed-open.json#open-again",
@@ -473,7 +473,7 @@
           "what": "command_mutated refusal; Go bounds the route duration to an integer 1-255 instead",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:297-307",
           "jsExcerpt": "if (timedOpen && msg._stregaDispatchCommand) {",
-          "go": "edge/go/cmd/osi-edge/valve_commands.go:236-297",
+          "go": "edge/go/cmd/osi-edge/valve_commands.go:243-304",
           "goExcerpt": "func valveAction(body jsvalue.Value, rawQuery string) (action string, minutes in",
           "order": 12,
           "probe": "edge/harness/scenarios/070-timed-open.json#open-256-refused",
@@ -530,7 +530,7 @@
           "goExcerpt": "func (b *backend) publishManualValveOutcome(ctx context.Context, valve valveDevi",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/valve_commands.go:343",
+              "at": "edge/go/cmd/osi-edge/valve_commands.go:350",
               "excerpt": "\tb.publishManualValveOutcome(ctx, valve, commandID, action, phase, detail, !erro"
             },
             {
@@ -560,7 +560,7 @@
               "excerpt": "\t\tauditErr = valveAuditError{auditErr}"
             },
             {
-              "at": "edge/go/cmd/osi-edge/valve_commands.go:342",
+              "at": "edge/go/cmd/osi-edge/valve_commands.go:349",
               "excerpt": "\tvar audit valveAuditError"
             }
           ],
@@ -598,7 +598,7 @@
           "what": "A local write failure inside the encoder (conditional-hold read, reservation and expectation insert, scoped ledger insert, attempt claim, opaque CLOSE_FOR_DURATION journal) is transportResult { phase: error.code || UNKNOWN, error }: 503 { error: phase, message: \"STREGA transport did not accept the command\" }, a FAILED_RETRYABLE command_ack whose reason and detail are the node-sqlite3 message, and for a scoped open whose IN_PROGRESS ledger row exists the row settled UNKNOWN with transportPhase and error",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:328-328",
           "jsExcerpt": "  transportResult = { accepted: false, phase: error && error.code ? error.code :",
-          "go": "edge/go/cmd/osi-edge/valve_commands.go:334-339",
+          "go": "edge/go/cmd/osi-edge/valve_commands.go:341-346",
           "goExcerpt": "\tif phase == \"write_failed\" {",
           "refs": [
             {
@@ -625,7 +625,7 @@
           "what": "write-strega-expectation reads zone_irrigation_calibration for a timed open before the encoder runs, so before the actuators-app, key and conditional-hold checks. A read error other than the missing table (/no such table:\\s*zone_irrigation_calibration\\b/i) answers 503 { error: error.code || write_failed, message } and an HTTP request gets no command_ack",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-authorize.js:315-327",
           "jsExcerpt": "    async function loadZoneIrrigationCalibration(db, zoneId) {",
-          "go": "edge/go/cmd/osi-edge/valve_commands.go:308-316",
+          "go": "edge/go/cmd/osi-edge/valve_commands.go:315-323",
           "goExcerpt": "\t\tflow, err := b.valveFlowRate(ctx, valve)",
           "refs": [
             {
@@ -648,7 +648,7 @@
           "what": "A calibration read error sets _stregaDispatchError and a 503, but the message still reaches the encoder, whose first check (CHIRPSTACK_APP_ACTUATORS empty) answers completeFailure('transport_unavailable'), replacing the reply; nothing is written or published either way",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:165-170",
           "jsExcerpt": "if (!actuatorsAppId) {",
-          "go": "edge/go/cmd/osi-edge/valve_commands.go:315-317",
+          "go": "edge/go/cmd/osi-edge/valve_commands.go:322-324",
           "goExcerpt": "\t\t\tif refuseMissingActuators(w) {\n\t\t\t\treturn\n\t\t\t}\n\t\t\ttext := zoneDBMessage(preEncoder.err)",
           "refs": [
             {
@@ -2703,7 +2703,7 @@
           "what": "The encoder refuses with 503 transport_unavailable when CHIRPSTACK_APP_ACTUATORS is empty, before any write",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:166",
           "jsExcerpt": "const error = 'Missing CHIRPSTACK_APP_ACTUATORS; refusing STREGA downlink';",
-          "go": "edge/go/cmd/osi-edge/strega_routes.go:699",
+          "go": "edge/go/cmd/osi-edge/strega_routes.go:706",
           "goExcerpt": "if refuseMissingActuators(w) {\n\t\treturn 0, nil, nil, false\n\t}\n\tport, frame, refusal := encodeStregaCommand(cmd)",
           "probe": "go:edge/go/cmd/osi-edge#TestStregaMissingActuatorsApplication",
           "status": "ok",
@@ -2750,7 +2750,7 @@
           "what": "A frame the transport did not accept answers 503 with its phase (422 enqueue_rejected, 409 valve_busy) and logs and publishes nothing",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:427",
           "jsExcerpt": "localResponse.payload = { error: transportResult && transportResult.phase || 'UNKNOWN', message: 'STREGA transport did not accept the command' };",
-          "go": "edge/go/cmd/osi-edge/strega_routes.go:723",
+          "go": "edge/go/cmd/osi-edge/strega_routes.go:730",
           "goExcerpt": "if phase != \"ACCEPTED\" {",
           "probes": [
             "go:edge/go/cmd/osi-edge#TestStregaTransportFailures",
@@ -2953,7 +2953,7 @@
           "what": "Scoped: write-strega-expectation re-checks the trimmed actor for a TIMED_ACTION OPEN (scope_actor_required, scope_denied); its refusal waits for the encoder, whose first check is the actuators application; no ACK (no commandId)",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-authorize.js:293",
           "jsExcerpt": "|| (data.action === 'TIMED_ACTION' && valveAction === 'OPEN');",
-          "go": "edge/go/cmd/osi-edge/strega_routes.go:661",
+          "go": "edge/go/cmd/osi-edge/strega_routes.go:668",
           "goExcerpt": "if refusal := b.valveDispatchScopeProblem(ctx, eui, jsvalue.Trim(req.actor.orString(\"\"))); refusal != nil {",
           "probes": [
             "go:edge/go/cmd/osi-edge#TestStregaTimedOpenDispatchScope",
@@ -2968,7 +2968,7 @@
           "what": "The encoder refuses with 503 transport_unavailable when CHIRPSTACK_APP_ACTUATORS is empty, before any write",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:166",
           "jsExcerpt": "const error = 'Missing CHIRPSTACK_APP_ACTUATORS; refusing STREGA downlink';",
-          "go": "edge/go/cmd/osi-edge/strega_routes.go:699",
+          "go": "edge/go/cmd/osi-edge/strega_routes.go:706",
           "goExcerpt": "if refuseMissingActuators(w) {\n\t\treturn 0, nil, nil, false\n\t}\n\tport, frame, refusal := encodeStregaCommand(cmd)",
           "probe": "go:edge/go/cmd/osi-edge#TestStregaMissingActuatorsApplication",
           "status": "ok",
@@ -2993,7 +2993,7 @@
           "what": "Only a TIMED_ACTION OPEN takes executeValveAttempt: a fresh command id that is also the expectation id, no zone, flow_rate_source 'none', commanded_duration_seconds = amount x unit, the client built first; every other frame goes to enqueueValveCommand",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:285",
           "jsExcerpt": "const timedOpen = action === 'OPEN_FOR_DURATION' || (action === 'TIMED_ACTION' && valveAction === 'OPEN');",
-          "go": "edge/go/cmd/osi-edge/strega_routes.go:685",
+          "go": "edge/go/cmd/osi-edge/strega_routes.go:692",
           "goExcerpt": "return b.dispatchValve(ctx, valve, uuid.NewString(), valveOpen, (seconds+59)/60,",
           "refs": [
             {
@@ -3083,7 +3083,7 @@
           "what": "A frame the transport did not accept answers 503 with its phase (422 enqueue_rejected, 409 valve_busy) and logs and publishes nothing",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:427",
           "jsExcerpt": "localResponse.payload = { error: transportResult && transportResult.phase || 'UNKNOWN', message: 'STREGA transport did not accept the command' };",
-          "go": "edge/go/cmd/osi-edge/strega_routes.go:723",
+          "go": "edge/go/cmd/osi-edge/strega_routes.go:730",
           "goExcerpt": "if phase != \"ACCEPTED\" {",
           "probes": [
             "go:edge/go/cmd/osi-edge#TestStregaTransportFailures",
@@ -3122,7 +3122,7 @@
           "what": "An accepted timed open whose valve last reported OPEN (read after acceptance) adds warning valve_last_reported_open and valve_last_report; it is still sent",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:415",
           "jsExcerpt": "localResponse.payload.warning = 'valve_last_reported_open';",
-          "go": "edge/go/cmd/osi-edge/strega_routes.go:750",
+          "go": "edge/go/cmd/osi-edge/strega_routes.go:757",
           "goExcerpt": "func (b *backend) stregaLastReport(ctx context.Context, eui string) []jsvalue.Field {",
           "probes": [
             "go:edge/go/cmd/osi-edge#TestStregaTimedOpenLastReport",
@@ -3176,7 +3176,7 @@
       "entry": {
         "kind": "http",
         "name": "PUT /api/devices/:deveui/strega/magnet",
-        "go": "edge/go/cmd/osi-edge/strega_routes.go:530",
+        "go": "edge/go/cmd/osi-edge/strega_routes.go:537",
         "goExcerpt": "func (b *backend) putStregaMagnet("
       },
       "effects": [
@@ -3217,7 +3217,7 @@
           "what": "The body is parsed and range-checked (400) before the lookup; a conversion that throws answers 500 through device-api-catch",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/service-magnet-ingress.js:128",
           "jsExcerpt": "msg.payload = { message: 'enabled is required' };",
-          "go": "edge/go/cmd/osi-edge/strega_routes.go:539",
+          "go": "edge/go/cmd/osi-edge/strega_routes.go:546",
           "goExcerpt": "message(w, 400, \"enabled is required\")",
           "probes": [
             "go:edge/go/cmd/osi-edge#TestStregaOracleVectors",
@@ -3242,7 +3242,7 @@
           "what": "The encoder refuses with 503 transport_unavailable when CHIRPSTACK_APP_ACTUATORS is empty, before any write",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:166",
           "jsExcerpt": "const error = 'Missing CHIRPSTACK_APP_ACTUATORS; refusing STREGA downlink';",
-          "go": "edge/go/cmd/osi-edge/strega_routes.go:699",
+          "go": "edge/go/cmd/osi-edge/strega_routes.go:706",
           "goExcerpt": "if refuseMissingActuators(w) {\n\t\treturn 0, nil, nil, false\n\t}\n\tport, frame, refusal := encodeStregaCommand(cmd)",
           "probe": "go:edge/go/cmd/osi-edge#TestStregaMissingActuatorsApplication",
           "status": "ok",
@@ -3288,7 +3288,7 @@
           "what": "A frame the transport did not accept answers 503 with its phase (422 enqueue_rejected, 409 valve_busy) and logs and publishes nothing",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:427",
           "jsExcerpt": "localResponse.payload = { error: transportResult && transportResult.phase || 'UNKNOWN', message: 'STREGA transport did not accept the command' };",
-          "go": "edge/go/cmd/osi-edge/strega_routes.go:723",
+          "go": "edge/go/cmd/osi-edge/strega_routes.go:730",
           "goExcerpt": "if phase != \"ACCEPTED\" {",
           "probes": [
             "go:edge/go/cmd/osi-edge#TestStregaTransportFailures",
@@ -3330,7 +3330,7 @@
       "entry": {
         "kind": "http",
         "name": "PUT /api/devices/:deveui/strega/partial-opening",
-        "go": "edge/go/cmd/osi-edge/strega_routes.go:548",
+        "go": "edge/go/cmd/osi-edge/strega_routes.go:555",
         "goExcerpt": "func (b *backend) putStregaPartialOpening("
       },
       "effects": [
@@ -3371,7 +3371,7 @@
           "what": "The body is parsed and range-checked (400) before the lookup; a conversion that throws answers 500 through device-api-catch",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/service-partial-ingress.js:135",
           "jsExcerpt": "msg.payload = { message: 'Partial opening requires OPEN or CLOSE and a percentage between 1 and 100' };",
-          "go": "edge/go/cmd/osi-edge/strega_routes.go:559",
+          "go": "edge/go/cmd/osi-edge/strega_routes.go:566",
           "goExcerpt": "message(w, 400, \"Partial opening requires OPEN or CLOSE and a percentage between 1 and 100\")",
           "probes": [
             "go:edge/go/cmd/osi-edge#TestStregaOracleVectors",
@@ -3396,7 +3396,7 @@
           "what": "recognizedModel must be MOTORIZED (explicit strega_model, else the name: motor; solenoid, lite or standard is STANDARD) or the route answers 409 before any write",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-authorize.js:108",
           "jsExcerpt": "if (msg._strega_local_action === 'PARTIAL_OPENING' || msg._strega_local_action === 'FLUSHING') {",
-          "go": "edge/go/cmd/osi-edge/strega_routes.go:606",
+          "go": "edge/go/cmd/osi-edge/strega_routes.go:613",
           "goExcerpt": "if stregaRecognizedModel(row) != \"MOTORIZED\" {",
           "probes": [
             "go:edge/go/cmd/osi-edge#TestStregaOracleVectors",
@@ -3411,7 +3411,7 @@
           "what": "The encoder refuses with 503 transport_unavailable when CHIRPSTACK_APP_ACTUATORS is empty, before any write",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:166",
           "jsExcerpt": "const error = 'Missing CHIRPSTACK_APP_ACTUATORS; refusing STREGA downlink';",
-          "go": "edge/go/cmd/osi-edge/strega_routes.go:699",
+          "go": "edge/go/cmd/osi-edge/strega_routes.go:706",
           "goExcerpt": "if refuseMissingActuators(w) {\n\t\treturn 0, nil, nil, false\n\t}\n\tport, frame, refusal := encodeStregaCommand(cmd)",
           "probe": "go:edge/go/cmd/osi-edge#TestStregaMissingActuatorsApplication",
           "status": "ok",
@@ -3457,7 +3457,7 @@
           "what": "A frame the transport did not accept answers 503 with its phase (422 enqueue_rejected, 409 valve_busy) and logs and publishes nothing",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:427",
           "jsExcerpt": "localResponse.payload = { error: transportResult && transportResult.phase || 'UNKNOWN', message: 'STREGA transport did not accept the command' };",
-          "go": "edge/go/cmd/osi-edge/strega_routes.go:723",
+          "go": "edge/go/cmd/osi-edge/strega_routes.go:730",
           "goExcerpt": "if phase != \"ACCEPTED\" {",
           "probes": [
             "go:edge/go/cmd/osi-edge#TestStregaTransportFailures",
@@ -3499,7 +3499,7 @@
       "entry": {
         "kind": "http",
         "name": "PUT /api/devices/:deveui/strega/flushing",
-        "go": "edge/go/cmd/osi-edge/strega_routes.go:571",
+        "go": "edge/go/cmd/osi-edge/strega_routes.go:578",
         "goExcerpt": "func (b *backend) putStregaFlushing("
       },
       "effects": [
@@ -3540,7 +3540,7 @@
           "what": "The body is parsed and range-checked (400) before the lookup; a conversion that throws answers 500 through device-api-catch",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-command-ingress/service-flush-ingress.js:135",
           "jsExcerpt": "msg.payload = { message: 'Flushing requires OPEN or CLOSE and a percentage between 1 and 100' };",
-          "go": "edge/go/cmd/osi-edge/strega_routes.go:582",
+          "go": "edge/go/cmd/osi-edge/strega_routes.go:589",
           "goExcerpt": "message(w, 400, \"Flushing requires OPEN or CLOSE and a percentage between 1 and 100\")",
           "probes": [
             "go:edge/go/cmd/osi-edge#TestStregaOracleVectors",
@@ -3565,7 +3565,7 @@
           "what": "recognizedModel must be MOTORIZED (explicit strega_model, else the name: motor; solenoid, lite or standard is STANDARD) or the route answers 409 before any write",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-authorize.js:108",
           "jsExcerpt": "if (msg._strega_local_action === 'PARTIAL_OPENING' || msg._strega_local_action === 'FLUSHING') {",
-          "go": "edge/go/cmd/osi-edge/strega_routes.go:606",
+          "go": "edge/go/cmd/osi-edge/strega_routes.go:613",
           "goExcerpt": "if stregaRecognizedModel(row) != \"MOTORIZED\" {",
           "probes": [
             "go:edge/go/cmd/osi-edge#TestStregaOracleVectors",
@@ -3580,7 +3580,7 @@
           "what": "The encoder refuses with 503 transport_unavailable when CHIRPSTACK_APP_ACTUATORS is empty, before any write",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:166",
           "jsExcerpt": "const error = 'Missing CHIRPSTACK_APP_ACTUATORS; refusing STREGA downlink';",
-          "go": "edge/go/cmd/osi-edge/strega_routes.go:699",
+          "go": "edge/go/cmd/osi-edge/strega_routes.go:706",
           "goExcerpt": "if refuseMissingActuators(w) {\n\t\treturn 0, nil, nil, false\n\t}\n\tport, frame, refusal := encodeStregaCommand(cmd)",
           "probe": "go:edge/go/cmd/osi-edge#TestStregaMissingActuatorsApplication",
           "status": "ok",
@@ -3626,7 +3626,7 @@
           "what": "A frame the transport did not accept answers 503 with its phase (422 enqueue_rejected, 409 valve_busy) and logs and publishes nothing",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-valve-control/live-transport.js:427",
           "jsExcerpt": "localResponse.payload = { error: transportResult && transportResult.phase || 'UNKNOWN', message: 'STREGA transport did not accept the command' };",
-          "go": "edge/go/cmd/osi-edge/strega_routes.go:723",
+          "go": "edge/go/cmd/osi-edge/strega_routes.go:730",
           "goExcerpt": "if phase != \"ACCEPTED\" {",
           "probes": [
             "go:edge/go/cmd/osi-edge#TestStregaTransportFailures",
@@ -9080,7 +9080,7 @@
       "entry": {
         "kind": "timer",
         "name": "fan-thermal-safety",
-        "go": "edge/go/cmd/osi-edge/gateway_health.go:55",
+        "go": "edge/go/cmd/osi-edge/gateway_health.go:60",
         "goExcerpt": "func (b *backend) gatewayHealthSampleTick(ctx context.Context) error {"
       },
       "effects": [

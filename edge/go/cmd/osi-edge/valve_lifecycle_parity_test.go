@@ -449,14 +449,19 @@ func TestValveMalformedControlAllowsCloseCancelAndObservation(t *testing.T) {
 		h.check("SELECT conditional_control_json FROM valve_settings", malformed)
 	})
 
-	t.Run("timed close on opaque path refuses per 0.9", func(t *testing.T) {
+	t.Run("timed close refused at ingress and opaque setting refuses malformed control per 0.9", func(t *testing.T) {
 		h := membershipRig(t, true)
+		historyRun(t, h.b, `UPDATE devices SET strega_model='MOTORIZED' WHERE deveui='`+membershipValve+`'`)
 		historyRun(t, h.b, `INSERT INTO valve_settings(device_eui,conditional_control_json) VALUES('`+membershipValve+`','`+malformed+`')`)
 		radio := startStockRadio(t)
 		token := historySessionToken(t, 1, "farmer")
-		rec := membershipCall(h.b, "PUT", "/api/devices/"+membershipValve+"/strega/timed-action", token, `{"action":"CLOSE","unit":"SECONDS","amount":30}`)
+		timedRec := membershipCall(h.b, "PUT", "/api/devices/"+membershipValve+"/strega/timed-action", token, `{"action":"CLOSE","unit":"SECONDS","amount":30}`)
+		if timedRec.Code != 400 || strings.TrimSpace(timedRec.Body.String()) != wantTimedCloseRefusal {
+			t.Fatalf("timed close: status=%d body=%s, want 400 %s", timedRec.Code, timedRec.Body.String(), wantTimedCloseRefusal)
+		}
+		rec := membershipCall(h.b, "PUT", "/api/devices/"+membershipValve+"/strega/partial-opening", token, `{"action":"CLOSE","percentage":50}`)
 		if rec.Code != 503 {
-			t.Fatalf("timed close: status=%d body=%s, want 503", rec.Code, rec.Body.String())
+			t.Fatalf("partial close on malformed control: status=%d body=%s, want 503", rec.Code, rec.Body.String())
 		}
 		if got := jwrDB(t, h.b, `SELECT conditional_control_json FROM valve_settings WHERE device_eui='`+membershipValve+`'`); got != malformed {
 			t.Fatalf("conditional_control_json mutated: got %s, want %s", got, malformed)
