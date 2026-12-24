@@ -17,6 +17,7 @@ const WORKFLOWS = path.resolve(__dirname, '..', '.github', 'workflows');
 const SPLIT = [
   { file: 'verify-sync-flow.yml', checks: ['verify-sync-flow'], alone: [] },
   { file: 'migrations.yml', checks: ['migrations'], alone: ['cutover-rehearsal'] },
+  { file: 'release-smoke.yml', checks: ['release-runtime-smoke', 'release-stock-runtime-smoke'], alone: [] },
 ];
 
 const sorted = (list) => JSON.stringify([...list].sort());
