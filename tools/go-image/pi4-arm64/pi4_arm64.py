@@ -15,7 +15,7 @@ import sys
 
 TOOLS = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(TOOLS/'raspi4'), str(TOOLS/'raspi5')]
-from pi4 import DTB, Ethernet, Pi4, record_launch  # noqa: E402
+from pi4 import DTB, Ethernet, Pi4, guest_identity, record_launch  # noqa: E402
 from suite_vm import reap  # noqa: E402
 from upgrade_suite import checked  # noqa: E402
 
@@ -149,8 +149,10 @@ while grep -q '^overlayfs:/tmp/root ' /proc/mounts; do sleep 1; done""", timeout
 
 def verify(vm):
     """The board the checks rely on: arm64 kernel, Pi 4 device tree, four cores, eth0 with the fixed address."""
-    checked(vm, f"""test "$(uname -m)" = aarch64 &&
+    checked(vm, """test "$(uname -m)" = aarch64 &&
 grep -q 'Raspberry Pi 4 Model B' /proc/device-tree/model &&
 test "$(grep -c '^processor' /proc/cpuinfo)" = 4 &&
-test "$(basename "$(readlink -f /sys/class/net/eth0/device/driver)")" = bcmgenet &&
-test "$(cat /sys/class/net/eth0/address)" = {Ethernet.MAC}""")
+test "$(basename "$(readlink -f /sys/class/net/eth0/device/driver)")" = bcmgenet""")
+    identity = guest_identity(vm)
+    if identity.get('mac-eth0') != Ethernet.MAC or identity.get('random-mac') not in ('0', 'unreadable'):
+        raise RuntimeError(f'eth0 does not carry the fixed MAC {Ethernet.MAC}: {identity}')

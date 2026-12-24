@@ -8,15 +8,15 @@ device tree, with the image's own overlays applied.
 ## Run a check
 
 ```sh
-tools/go-image/pi4-arm64/run.sh pi4-arm64-launcher "$WORK" \
+osi-heavy wait --contain --need-gib 10 --timeout 43200 --priority normal --label pi4-arm64-launcher -- \
+    tools/go-image/pi4-arm64/run.sh "$WORK" \
     /usr/bin/python3 "$PWD/tools/go-image/pi4-arm64/check_launcher.py" "$IMAGE" "$WORK/launcher-1"
 ```
 
 `WORK` is an existing directory outside `/tmp`, and the only place the check
-can write. `IMAGE` is the `.img` or `.img.gz`; it is only read. `run.sh` starts
-one systemd user unit with one `osi-heavy` slot (class background, 4 GiB,
-15 minutes) and an empty network namespace. Exit 75 means the slot is taken or
-others wait for it; the check did not start.
+can write. `IMAGE` is the `.img` or `.img.gz`; it is only read. `run.sh` runs
+inside the slot that `osi-heavy` gives it and takes none itself. It starts the
+check in an empty network namespace and ends it after `CHECK_SECONDS` (1200).
 
 Run a copy of the tools if you may edit them while a check runs.
 

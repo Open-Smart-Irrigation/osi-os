@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Prove the launcher on one image: shell, exit codes, clean stop, second boot, power cut.
 
-usage: run.sh NAME WORK_DIRECTORY check_launcher.py IMAGE RUN_DIRECTORY
+usage: osi-heavy wait --contain ... -- run.sh WORK_DIRECTORY python3 check_launcher.py IMAGE RUN_DIRECTORY
 RUN_DIRECTORY must not exist. It keeps the serial log of every boot.
 """
 from datetime import datetime, timezone
