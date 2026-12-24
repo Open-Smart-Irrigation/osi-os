@@ -42,7 +42,9 @@ const ctl = async (port, p, body) => {
 async function waitFile(file, child, label, ms = 120000) {
   const end = Date.now() + ms;
   while (Date.now() < end) {
-    if (fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, 'utf8'));
+    // The file exists before its content does; the writer ends it with a newline.
+    const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+    if (text.endsWith('\n')) return JSON.parse(text);
     if (child.exitCode !== null || child.signalCode !== null) {
       throw new Error(label + ' exited ' + (child.signalCode || child.exitCode));
     }
@@ -70,9 +72,15 @@ const connectEnv = ({ eui, password }) => ({ DEVICE_EUI: eui, DEVICE_MQTT_PASSWO
 
 const { guiFixture } = require('./gui-fixture');
 const { stubPath } = require('./reboot-guard');
+const { seedHost, confine } = require('./host-fs');
+// A synthetic host is a provisioned gateway: the init passes the version the
+// image wrote to UCI. Without one the two releases name their own default
+// (edge/DELTAS.md, firmware version), which every heartbeat would repeat.
+const HOST_ENV = { FIRMWARE_VERSION: '0.0.0-synthetic' };
 
-async function startNodeRed({ run, scoped = false, cloud = false, log, reuseDb = false, brokers, cloudConnect, threadpoolSize = 4, extraEnv = {}, onSpawn }) {
+async function startNodeRed({ run, scoped = false, cloud = false, log, reuseDb = false, brokers, cloudConnect, threadpoolSize = 4, extraEnv = {}, onSpawn, host }) {
   fs.mkdirSync(path.join(run, 'data/db'), { recursive: true });
+  if (host) seedHost(run, host);
   if (reuseDb) fs.accessSync(path.join(run, 'data/db/farming.db'));
   else {
     const seed = spawnSync(process.execPath, ['scripts/build-seed-db.js', '--out', path.join(run, 'data/db/farming.db')], { cwd: ROOT, encoding: 'utf8' });
@@ -100,6 +108,7 @@ async function startNodeRed({ run, scoped = false, cloud = false, log, reuseDb =
       OSI_HARNESS_CLOUD: cloud ? '1' : '0', OSI_HARNESS_PODMAN_HOME: process.env.HOME, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
       ...(brokers && { OSI_HARNESS_LOCAL_PORT: String(brokers.local), OSI_HARNESS_CLOUD_URL: brokers.cloud }),
       ...(cloudConnect && { OSI_HARNESS_CLOUD_CONNECT: JSON.stringify(cloudConnect) }),
+      ...(host && { OSI_HARNESS_HOST: '1', ...HOST_ENV }),
       ...coverageEnv(run), ...extraEnv, PATH },
     });
   fs.closeSync(out);
@@ -109,7 +118,7 @@ async function startNodeRed({ run, scoped = false, cloud = false, log, reuseDb =
     throw error;
   });
   return {
-    name: 'node-red', http: info.http, mqtt: info.mqtt, db: info.db, info, child,
+    name: 'node-red', http: info.http, mqtt: info.mqtt, db: info.db, info, child, hostRoot: host && run,
     control: {
       radio: () => ctl(info.control, '/radio'), mqtt: () => ctl(info.control, '/mqtt'),
       cloud: cloud ? (action) => ctl(info.control, '/cloud', action && { action }) : undefined,
@@ -182,8 +191,9 @@ function stageGoRoot(run) {
   for (const dir of ['tmp/lock', 'tmp/run']) fs.mkdirSync(path.join(run, dir), { recursive: true, mode: 0o755 });
 }
 
-async function startCommand({ run, command, fixtureDb, scoped = false, cloud = false, extraEnv = {}, useInitEnv = false, reuseDb = false, brokers, cloudConnect }) {
+async function startCommand({ run, command, fixtureDb, scoped = false, cloud = false, extraEnv = {}, useInitEnv = false, reuseDb = false, brokers, cloudConnect, host }) {
   fs.mkdirSync(path.join(run, 'data/db'), { recursive: true, mode: 0o755 });
+  if (host) seedHost(run, host);
   // Real paths: the ownership walk opens every component with O_NOFOLLOW.
   const root = fs.realpathSync(run);
   const db = path.join(fs.realpathSync(path.join(run, 'data/db')), 'farming.db');
@@ -201,6 +211,7 @@ async function startCommand({ run, command, fixtureDb, scoped = false, cloud = f
       JSON.stringify(cloudConnect.edgeStore), { mode: 0o600 });
   }
   if (cloudConnect) extraEnv = { ...extraEnv, ...connectEnv(cloudConnect) };
+  if (host) extraEnv = { ...HOST_ENV, ...extraEnv };
   stageGoRoot(root);
   const fr = path.join(run, 'fakes-ready.json');
   fs.rmSync(fr, { force: true });
@@ -217,7 +228,7 @@ async function startCommand({ run, command, fixtureDb, scoped = false, cloud = f
   const port = await new Promise((resolve, reject) => { const srv = require('node:net').createServer(); srv.once('error', reject); srv.listen(0, '127.0.0.1', () => { const p = srv.address().port; srv.close(() => resolve(p)); }); });
   const nonce = require('node:crypto').randomUUID();
   const out = fs.openSync(path.join(run, 'backend.log'), 'w');
-  const [cmd, ...args] = command;
+  const [cmd, ...args] = host ? confine(run, command) : command;
   const gui = guiFixture(run);
   const env = useInitEnv ? { PATH: process.env.PATH, HOME: run, ...initEnv(run, { radio: f.radio, scoped }),
       OSI_EDGE_GUI_DIR: gui, OSI_EDGE_DB: db, OSI_EDGE_DATA_ROOT: root, OSI_EDGE_HTTP_ADDR: '127.0.0.1:' + port,
@@ -263,7 +274,7 @@ async function startCommand({ run, command, fixtureDb, scoped = false, cloud = f
     return JSON.parse(r.raw.toString('utf8'));
   };
   return {
-    name: command.join(' '), http: port, mqtt, db, child,
+    name: command.join(' '), http: port, mqtt, db, child, hostRoot: host && run,
     control: {
       radio: () => ctl(f.control, '/radio'), mqtt: () => ctl(f.control, '/mqtt'),
       cloud: cloud ? (action) => ctl(f.control, '/cloud', action && { action }) : undefined,

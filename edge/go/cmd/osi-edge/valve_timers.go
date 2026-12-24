@@ -298,11 +298,11 @@ func (b *backend) resetExpiredValveSkip(ctx context.Context, valve storedValue, 
 }
 
 // resetValveSkipToday is store.js upsertSettings(db, key, {scheduler_status:
-// 'ACTIVE', skip_today_date: null}). It writes the upper-cased decoded key,
-// not the stored one: INSERT OR IGNORE first, which a foreign-key failure
-// still throws through (a lowercase or invalid-UTF-8 key has no devices row
-// under its upper-cased spelling), and that throw ends runHousekeeping, so
-// runValveTick never reaches runClockTick. scheduler_status and
+// 'ACTIVE', skip_today_date: null}). It writes the upper-cased decoded key:
+// INSERT OR IGNORE first, which throws on FK for a valid lowercase key and
+// ends runHousekeeping before runClockTick. An invalid-UTF-8 key never
+// reaches here because resetExpiredValveSkip's lookup finds no row after
+// replacement decoding (accepted delta). scheduler_status and
 // skip_today_date are synced columns, so the UPDATE bumps sync_version.
 func resetValveSkipToday(ctx context.Context, db *farmDB, storedKey string) error {
 	eui := jsvalue.Upper(storedKey)

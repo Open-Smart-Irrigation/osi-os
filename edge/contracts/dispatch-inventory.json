@@ -6877,7 +6877,7 @@
           "what": "A bootstrap reply with a token stores it and its expiry on the linked account",
           "js": "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json:6416",
           "jsExcerpt": "(msg._syncLinkedUserId || 0)) && Number(msg._syncLinkedUserId || 0) > 0",
-          "go": "edge/go/cmd/osi-edge/sync_bootstrap.go:207",
+          "go": "edge/go/cmd/osi-edge/sync_bootstrap.go:217",
           "goExcerpt": "return storeSyncRotation(ctx, tx, target, token, payload.Get(\"syncTokenExpiresAt\"))",
           "order": 1,
           "note": "Probe (part 2): Go unit tests; no T1 scenario step reaches this entry point. Node updates by users.id alone; Go goes through storeSyncRotation, which also matches auth_mode, server_url and the stored token and fails unless exactly one row changes. Go is narrower: it writes in fewer cases than Node, never in more. The probes show the Go store and its exactly-one-row refusal."
@@ -6976,7 +6976,7 @@
           "note": "Q1 (no change): peer.gateway and the env EUI cannot differ on a stock gateway; only a hand-set, non-canonical environment outside procd could, and the poll then still answers on the canonical form.",
           "refs": [
             {
-              "at": "edge/go/cmd/osi-edge/sync_outbox_batch.go:35",
+              "at": "edge/go/cmd/osi-edge/sync_outbox_batch.go:37",
               "excerpt": "gateway := diagnosticEUI(os.Getenv(\"DEVICE_EUI\"))"
             },
             {

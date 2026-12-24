@@ -2,8 +2,16 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"io"
+	"log"
+	"net"
 	"net/http"
+	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	"osi-edge/internal/jsdate"
@@ -93,8 +101,11 @@ func (b *backend) runSyncHistory(ctx context.Context, tr http.RoundTripper, cloc
 			}
 		}
 	}
-	url := strings.TrimSuffix(jsvalue.Trim(current.url), "/") + "/api/v1/sync/edge/history/" + path
-	status, response := postSyncJSON(ctx, historyTransport{tr}, url, current.peer.token, body, false)
+	endpoint := strings.TrimSuffix(jsvalue.Trim(current.url), "/") + "/api/v1/sync/edge/history/" + path
+	status, response, noAnswer := syncJSONExchange(ctx, historyTransport{tr}, http.MethodPost, endpoint, current.peer.token, body, false)
+	if noAnswer != nil {
+		log.Printf("History %s delivery failed: %s", path, syncTransportErrorText(noAnswer))
+	}
 	w.now = jsdate.ISOString(clock())
 	err = step(false, func(tx *farmConn) error {
 		if manifest {
@@ -106,6 +117,57 @@ func (b *backend) runSyncHistory(ctx context.Context, tr http.RoundTripper, cloc
 		result.patch = w.patch
 	}
 	return
+}
+
+// syncTransportErrorText names a transport error for the gateway log with one of a
+// fixed set of texts. The text of an error can hold the URL, the token or what
+// the peer sent, so it is never logged.
+func syncTransportErrorText(err error) string {
+	for _, known := range []error{
+		errCloudURLInvalid, errCloudURLParts, errCloudProtocol, errCloudScheme, errCloudReplyClosed, errCloudReplyTooLong,
+		errAccountPending, errGatewayUnlinked,
+	} {
+		if errors.Is(err, known) {
+			return known.Error()
+		}
+	}
+	var (
+		lookup    *net.DNSError
+		unknown   x509.UnknownAuthorityError
+		hostname  x509.HostnameError
+		invalid   x509.CertificateInvalidError
+		untrusted *tls.CertificateVerificationError
+		record    tls.RecordHeaderError
+		timeout   net.Error
+	)
+	switch {
+	case errors.As(err, &lookup):
+		return "host name lookup failed"
+	case errors.As(err, &unknown):
+		return "certificate not signed by a trusted root"
+	case errors.As(err, &hostname):
+		return "certificate does not match the host name"
+	case errors.As(err, &invalid) && invalid.Reason == x509.Expired:
+		return "certificate expired or not yet valid"
+	case errors.As(err, &invalid), errors.As(err, &untrusted):
+		return "certificate invalid"
+	case errors.As(err, &record):
+		return "no TLS answer"
+	case errors.Is(err, context.Canceled):
+		return "request canceled"
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded), errors.Is(err, syscall.ETIMEDOUT),
+		errors.As(err, &timeout) && timeout.Timeout():
+		return "request timed out"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "connection refused"
+	case errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EPIPE):
+		return "connection reset"
+	case errors.Is(err, syscall.ENETUNREACH), errors.Is(err, syscall.EHOSTUNREACH):
+		return "network unreachable"
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "connection closed before an answer"
+	}
+	return "transport error"
 }
 
 func historyExecSQL(ctx context.Context, tx *farmConn, q string, args ...any) error {

@@ -17,6 +17,7 @@ const { loadOperators } = require('./lib/mutate-ops');
 const { mutantsOf } = require('./lib/mutate-sites');
 const { runSide, prefixPass } = require('./lib/mutate-backend');
 const { probeEnv } = require('./lib/probe-env');
+const { checkScenario } = require('./lib/host-fs');
 const { verdict, effectsOf, minus, stable, denumber } = require('./lib/mutate-effects');
 const { view } = require('./lib/compare');
 const { make } = require('./lib/normalize');
@@ -107,6 +108,8 @@ function brief(side) {
 async function main() {
   const o = args(process.argv.slice(2));
   const scenario = JSON.parse(fs.readFileSync(o.scenario, 'utf8'));
+  checkScenario(scenario);
+  if (scenario.host !== undefined) throw new Error('the mutation pass does not run scenarios with a "host" object');
   // The probe's recording environment (lib/probe-env.js) on both sides: the
   // oracle wrapper for the prefix pass and the oracle side, the same variable
   // change for the backend, and scoped mode for a probe recorded only scoped

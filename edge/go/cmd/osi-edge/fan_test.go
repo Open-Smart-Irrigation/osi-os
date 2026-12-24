@@ -358,6 +358,49 @@ func TestSystemFanSafetyTickKeepsAnEarlierRequest(t *testing.T) {
 	rig.wrote()
 }
 
+// Accepted difference from 0.9 (edge/DELTAS.md), which reads "" as 0 C.
+func TestSystemFanEmptyTemperatureHandsBack(t *testing.T) {
+	rig := newFanRig(t)
+	if err := rig.b.fan.enforceThermalSafety(); err != nil {
+		t.Fatal(err)
+	}
+	rig.manual("")
+	if err := rig.b.tick(t.Context(), "fan-thermal-safety"); err != nil {
+		t.Fatal(err)
+	}
+	rig.wrote(fanPWM+"255", fanPolicyKernel)
+}
+
+// Accepted difference from 0.9 (edge/DELTAS.md), whose first tick hands any
+// manual speed back. Go did that at the start, so a speed set by another
+// program before the first tick stays while the CPU is cool.
+func TestSystemFanManualAfterStartHandsBack(t *testing.T) {
+	for name, sensor := range map[string]func(*fanRig){
+		"75 C":       func(rig *fanRig) { rig.set(fanZoneDir+"temp", "75000") },
+		"unreadable": func(rig *fanRig) { rig.remove(fanZoneDir + "temp") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig := newFanRig(t)
+			tick := func() {
+				t.Helper()
+				if err := rig.b.tick(t.Context(), "fan-thermal-safety"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The call runActive makes before anything else can run.
+			if err := rig.b.fan.enforceThermalSafety(); err != nil {
+				t.Fatal(err)
+			}
+			rig.manual("55000")
+			tick()
+			rig.wrote()
+			sensor(rig)
+			tick()
+			rig.wrote(fanPWM+"255", fanPolicyKernel)
+		})
+	}
+}
+
 func TestSystemFanSafetyTickFailsSafe(t *testing.T) {
 	// A directory in place of mode can be neither read nor written.
 	rig := newFanRig(t)

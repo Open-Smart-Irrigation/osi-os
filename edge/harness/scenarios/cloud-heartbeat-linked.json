@@ -1,0 +1,118 @@
+{
+  "name": "cloud-heartbeat-linked",
+  "_comment": "QoS 1 publish to devices/<eui>/heartbeat. A heartbeat carries the health gathered by the tick before it, so every change is followed by two ticks.",
+  "cloud": true,
+  "host": {},
+  "steps": [
+    {
+      "id": "link",
+      "why": "a linked gateway with an empty outbox, so no age depends on when the run started",
+      "sql": "INSERT INTO sync_link_state(peer_node,linked,updated_at) VALUES ('cloud',1,'2026-11-20T00:00:00.000Z') ON CONFLICT(peer_node) DO UPDATE SET linked=1; DELETE FROM sync_outbox"
+    },
+    {
+      "id": "first",
+      "why": "no gather has finished: only the crash state is known",
+      "timer": "cloud-heartbeat"
+    },
+    {
+      "id": "second",
+      "why": "carries the gather of the first tick",
+      "timer": "cloud-heartbeat"
+    },
+    {
+      "id": "counts",
+      "why": "a different number for every counter; pending events lie in the future, so their age is 0",
+      "sql": "INSERT INTO sync_outbox(event_uuid,aggregate_type,aggregate_key,op,payload_json,occurred_at,rejected_at) VALUES ('hb-pending-1','ZONE','synthetic','ZONE_UPSERTED','{}','2099-01-01T00:00:00.000Z',NULL),('hb-pending-2','ZONE','synthetic','ZONE_UPSERTED','{}','2099-01-02T00:00:00.000Z',NULL),('hb-pending-3','ZONE','synthetic','ZONE_UPSERTED','{}','2099-01-03T00:00:00.000Z',NULL),('hb-rejected-new','ZONE','synthetic','ZONE_UPSERTED','{}','2026-11-20T00:00:00.000Z','{{datetime:-1h}}'),('hb-rejected-old','ZONE','synthetic','ZONE_UPSERTED','{}','2026-11-20T00:00:00.000Z','{{datetime:-48h}}'); INSERT INTO sync_history_dirty_keys(peer_node,table_name,row_key,changed_at,status) VALUES ('cloud','device_data','1','2026-11-20T00:00:00.000Z','pending'),('cloud','device_data','2','2026-11-20T00:00:00.000Z','pending'),('cloud','device_data','3','2026-11-20T00:00:00.000Z','rejected'); INSERT INTO command_ack_outbox(command_id,payload_json,created_at,delivered_at,last_error) VALUES ('hb-1','{}','2026-11-20T00:00:00.000Z','2026-11-20T00:01:00.000Z','dead_letter: refused'),('hb-2','{}','2026-11-20T00:00:00.000Z','2026-11-20T00:01:00.000Z','dead_letter: refused'),('hb-3','{}','2026-11-20T00:00:00.000Z','2026-11-20T00:01:00.000Z','dead_letter: refused'),('hb-4','{}','2026-11-20T00:00:00.000Z','2026-11-20T00:01:00.000Z','dead_letter: refused'),('hb-5','{}','2026-11-20T00:00:00.000Z','2026-11-20T00:01:00.000Z',NULL),('hb-6','{}','2026-11-20T00:00:00.000Z',NULL,'dead_letter: refused')"
+    },
+    {
+      "id": "clock-and-load",
+      "host": {
+        "/sys/class/rtc/rtc0/since_epoch": "1766500000\n",
+        "/sys/class/rtc/rtc0/hctosys": "1\n",
+        "/sys/class/thermal/thermal_zone0/temp": "48449\n",
+        "/proc/loadavg": "1.23 0.05 12.50 2/300 4321\n",
+        "/proc/meminfo": "MemTotal: 8000000 kB\nMemFree: 100000 kB\nMemAvailable: 2980000 kB\n"
+      }
+    },
+    {
+      "id": "new-sensors",
+      "why": "the sensors are read now, the health is still the old one",
+      "timer": "cloud-heartbeat"
+    },
+    {
+      "id": "new-health",
+      "why": "degraded: one rejection in the last 24 hours",
+      "timer": "cloud-heartbeat"
+    },
+    {
+      "id": "undated",
+      "why": "a pending event without a readable time has the largest age",
+      "sql": "DELETE FROM sync_outbox WHERE rejected_at IS NOT NULL OR event_uuid<>'hb-pending-1'; UPDATE sync_outbox SET occurred_at='not a date'"
+    },
+    {
+      "id": "rtc-unset",
+      "host": {
+        "/sys/class/rtc/rtc0/since_epoch": "86400\n"
+      }
+    },
+    {
+      "id": "undated-gather",
+      "timer": "cloud-heartbeat"
+    },
+    {
+      "id": "undated-sent",
+      "why": "healthy again",
+      "timer": "cloud-heartbeat"
+    },
+    {
+      "id": "rtc-unreadable",
+      "host": {
+        "/sys/class/rtc/rtc0/since_epoch": {
+          "unreadable": true
+        }
+      }
+    },
+    {
+      "id": "rtc-gather",
+      "timer": "cloud-heartbeat"
+    },
+    {
+      "id": "rtc-sent",
+      "why": "an RTC that cannot be read is null, not absent",
+      "timer": "cloud-heartbeat"
+    },
+    {
+      "id": "rtc-not-used",
+      "host": {
+        "/sys/class/rtc/rtc0/since_epoch": "1766500000\n",
+        "/sys/class/rtc/rtc0/hctosys": "0\n"
+      }
+    },
+    {
+      "id": "rtc-not-used-gather",
+      "timer": "cloud-heartbeat"
+    },
+    {
+      "id": "rtc-not-used-sent",
+      "timer": "cloud-heartbeat"
+    },
+    {
+      "id": "block",
+      "cloudRecovery": "block",
+      "why": "an account operation is in progress"
+    },
+    {
+      "id": "blocked",
+      "why": "nothing is published",
+      "timer": "cloud-heartbeat"
+    },
+    {
+      "id": "unblock",
+      "cloudRecovery": "unblock"
+    },
+    {
+      "id": "unblocked",
+      "timer": "cloud-heartbeat"
+    }
+  ]
+}

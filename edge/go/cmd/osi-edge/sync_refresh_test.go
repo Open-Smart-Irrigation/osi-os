@@ -183,7 +183,6 @@ func TestSyncTokenRefreshPeerChange(t *testing.T) {
 	for _, q := range []string{
 		"UPDATE sync_link_state SET linked=0",
 		"UPDATE sync_link_state SET cloud_user_id='43'",
-		"UPDATE sync_link_state SET peer_capabilities_request_id='changed'",
 		"UPDATE users SET auth_mode='local',server_sync_token=NULL",
 		"UPDATE users SET server_sync_token='replacement'",
 		"UPDATE users SET server_sync_token_expires_at=1",
@@ -199,6 +198,18 @@ func TestSyncTokenRefreshPeerChange(t *testing.T) {
 		}
 		h.check("SELECT count(*) FROM users WHERE server_sync_token='synthetic-rotated' OR server_sync_token_expires_at=1900000000000", "0")
 	}
+}
+
+// A bootstrap or flush captures a new peer request at any time. In 0.9 only
+// the answer to an older bootstrap or flush is stale then, not a refresh.
+func TestSyncTokenRefreshPeerRequest(t *testing.T) {
+	h := refreshRig(t)
+	h.refresh(cfTransport(func(*http.Request) (*http.Response, error) {
+		h.run(cfTransport(cycleUnexpected))
+		return cycleReply(200, refreshOK), nil
+	}), jsvalue.Value{})
+	h.check("SELECT count(*) FROM users WHERE server_sync_token='synthetic-rotated'", "1")
+	h.check("SELECT count(*) FROM sync_link_state WHERE peer_capabilities_request_id IS NOT NULL", "1")
 }
 
 func TestSyncTokenRefreshNoLease(t *testing.T) {

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"osi-edge/internal/jsdate"
 	"osi-edge/internal/jsvalue"
 )
 
@@ -128,7 +129,7 @@ func TestSyncBootstrapCursorAndDelivery(t *testing.T) {
 	jwrWant(t, state, `"keep"`, "lastMirroredEventAt")
 	jwrWant(t, state, "1", "pendingOutboxCount")
 	h.check("SELECT last_full_backfill_at FROM sync_cursor WHERE peer_node='other'", "y")
-	h.check("SELECT updated_at FROM sync_link_state WHERE peer_node='cloud'", "a")
+	h.check("SELECT updated_at||peer_capabilities_json FROM sync_link_state WHERE peer_node='cloud'", "2026-01-02T12:00:00.000Z[]")
 	h.check("SELECT updated_at FROM installation_identity", "a")
 	h.check("SELECT server_sync_token_expires_at FROM users WHERE id=1", "1900000000000")
 	h.run(cfTransport(func(r *http.Request) (*http.Response, error) {
@@ -235,7 +236,9 @@ func TestSyncBootstrapPeerChange(t *testing.T) {
 
 // Bootstrap takes no delivery lease: in 0.9 only sync-outbox-build and
 // sync-outbox-mark read outboxFlushInFlightAt. A delivery during its request
-// marks at once, and bootstrap hands back no follow-up. A second bootstrap
+// marks at once, and bootstrap hands back no follow-up. As in 0.9 the
+// delivery captured a newer peer request, so the bootstrap answer is stale
+// and the next bootstrap marks. A second bootstrap
 // is excluded by the timer's own TryLock (TestCloudTimerOverlap).
 func TestSyncBootstrapNoLease(t *testing.T) {
 	h := refreshRig(t)
@@ -250,9 +253,12 @@ func TestSyncBootstrapNoLease(t *testing.T) {
 		h.b.writes.Unlock()
 		return cycleReply(200, bootstrapOK), nil
 	}))
-	if result.followUp || !result.patch.Get("lastBootstrapSuccessAt").Truthy() {
-		t.Fatal("bootstrap during a delivery", result.followUp)
+	if result.followUp {
+		t.Fatal("bootstrap handed back a follow-up")
 	}
+	jwrWant(t, result.patch, `"Bootstrap response context is stale"`, "lastError", "message")
+	h.check("SELECT count(*) FROM sync_cursor WHERE peer_node='cloud'", "0")
+	jwrWant(t, h.bootstrap(cycleAnswer(200, bootstrapOK)).patch, bootstrapAt, "lastBootstrapSuccessAt")
 	h.check("SELECT count(*) FROM sync_outbox WHERE event_uuid='a' AND delivered_at IS NOT NULL", "1")
 }
 
@@ -293,4 +299,101 @@ func TestSyncBootstrapHistoryLimits(t *testing.T) {
 		jwrWant(t, events[199], "2", "event_id")
 		return cycleReply(200, bootstrapOK), nil
 	}))
+}
+
+// The request body holds occurred_at for every readable created_at, as UTC
+// also when the process runs in another zone.
+func TestSyncBootstrapEventOccurredAt(t *testing.T) {
+	east, local := time.FixedZone("east", 3*3600), time.Local
+	t.Cleanup(func() {
+		time.Local = local
+		jsdate.SetProcessZone(nil)
+	})
+	cases := []struct{ created, want string }{ // want "" when the field is left out
+		{"2026-07-01 23:30:15", "2026-07-01T23:30:15.000Z"},
+		{"2026-07-01 23:30:15.25", "2026-07-01T23:30:15.250Z"},
+		{"2026-07-01 23:30:15.123456", "2026-07-01T23:30:15.123Z"},
+		{" 2026-07-01 23:30:15 ", "2026-07-01T23:30:15.000Z"},
+		{"2026-07-01T23:30:15", "2026-07-01T23:30:15.000Z"},
+		{"2026-07-01T23:30:15.123Z", "2026-07-01T23:30:15.123Z"},
+		{"2026-07-01T23:30:15Z", "2026-07-01T23:30:15.000Z"},
+		{"2026-07-02T01:30:15.123+02:00", "2026-07-01T23:30:15.123Z"},
+		{"2026-07-01T18:30:15-0500", "2026-07-01T23:30:15.000Z"},
+		{"2026-07-02 01:30:15+02:00", "2026-07-01T23:30:15.000Z"},
+		{"2026-07-01T23:30:15z", "2026-07-01T23:30:15.000Z"},
+		{"2026-07-01 23:30:15.123456789012Z", "2026-07-01T23:30:15.123Z"},
+		{"2026-07-01T23:30:15-00:00", "2026-07-01T23:30:15.000Z"},
+		{"2026-07-02T23:29:15+23:59", "2026-07-01T23:30:15.000Z"},
+		{"2024-02-29 12:00:00", "2024-02-29T12:00:00.000Z"},
+		{"9999-12-31T23:59:59Z", "9999-12-31T23:59:59.000Z"},
+		{"0000-01-01T00:00:00Z", "0000-01-01T00:00:00.000Z"},
+		{"", ""},
+		{"unknown", ""},
+		{"2025-02-29 12:00:00", ""},
+		{"2026-13-01 12:00:00", ""},
+		{"2026-07-01 24:00:00", ""},
+		{"2026-07-01 23:60:00", ""},
+		{"2026-07-01 23:59:60", ""},
+		{"2026-07-01T9:00:00Z", ""},
+		{"2026-07-01 9:00:00", ""},
+		{"2026-7-01T09:00:00Z", ""},
+		{"2026-07-01T09:00Z", ""},
+		{"2026-07-01T09:00:00.Z", ""},
+		{"2026-07-01T09:00:00,5Z", ""},
+		{"2026-07-01T12:00:00+01:60", ""},
+		{"2026-07-01T12:00:00+0160", ""},
+		{"2026-07-01T12:00:00+24:00", ""},
+		{"2026-07-01T12:00:00-2400", ""},
+		{"2026-07-01T12:00:00+2:00", ""},
+		{"2026-07-01T12:00:00+02", ""},
+		{"9999-12-31T23:59:59-01:00", ""},
+		{"0000-01-01T00:00:00+01:00", ""},
+		{"12026-07-01T12:00:00Z", ""},
+		{"2026-07-01T12:00:00Zjunk", ""},
+		{"2026-07-01 12:00:00 junk", ""},
+		{"2026-07-01T12:00:00Z\n2026-07-01T12:00:00Z", ""},
+		{"2026-07-01 12:00:00 +02:00", ""},
+		{"2026-07-01", ""},
+		{"2026-02-30 12:00:00", ""},
+		{"1782948615", ""},
+	}
+	for _, zone := range []*time.Location{time.UTC, east} {
+		t.Run(zone.String(), func(t *testing.T) {
+			time.Local = zone
+			jsdate.SetProcessZone(zone)
+			h := refreshRig(t)
+			for i, tc := range cases {
+				if _, err := h.b.db.ExecContext(t.Context(), "INSERT INTO irrigation_events(id,user_id,irrigation_zone_id,action,created_at) VALUES(?,1,1,'OPEN',?)", i+1, tc.created); err != nil {
+					t.Fatal(err)
+				}
+			}
+			historyRun(t, h.b, "INSERT INTO irrigation_events(id,user_id,irrigation_zone_id,action) VALUES(100,1,1,'OPEN')")
+			sent := false
+			h.bootstrap(cfTransport(func(r *http.Request) (*http.Response, error) {
+				sent = true
+				events := cycleBody(t, r).Get("irrigationEvents").List
+				if len(events) != len(cases)+1 {
+					t.Fatal("events", len(events))
+				}
+				seeded, err := time.Parse("2006-01-02T15:04:05.000Z", events[0].Get("occurred_at").MustString())
+				if age := time.Since(seeded); err != nil || age < -time.Minute || age > time.Minute {
+					t.Errorf("SQLite default: %s, %v", age, err)
+				}
+				for i, tc := range cases {
+					event := events[len(cases)-i]
+					if event.Get("created_at").Kind != jsvalue.Undefined {
+						t.Errorf("%q: created_at sent", tc.created)
+					}
+					got := event.Get("occurred_at")
+					if tc.want == "" && got.Kind != jsvalue.Undefined || tc.want != "" && (got.Kind != jsvalue.String || got.MustString() != tc.want) {
+						t.Errorf("%q: %s, want %q", tc.created, jwrJSON(t, event), tc.want)
+					}
+				}
+				return cycleReply(200, bootstrapOK), nil
+			}))
+			if !sent {
+				t.Fatal("no bootstrap request")
+			}
+		})
+	}
 }

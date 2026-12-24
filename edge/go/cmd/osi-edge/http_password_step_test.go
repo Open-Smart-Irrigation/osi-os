@@ -65,6 +65,15 @@ func TestPasswordStepRequiresValidSignature(t *testing.T) {
 	if w.Code != http.StatusUnauthorized || w.Body.String() != `{"error":"unauthorized","message":"Unauthorized"}` {
 		t.Fatalf("invalid signature on write = %d %q", w.Code, w.Body.String())
 	}
+	forged := "Bearer eyJtdXN0Q2hhbmdlUGFzc3dvcmQiOnRydWV9.invalid"
+	w = callPasswordStepWithWriterHeld(t, &backend{}, http.MethodGet, "/api/users", forged, "")
+	if w.Code != http.StatusUnauthorized || w.Body.String() != `{"message":"Invalid token"}` {
+		t.Fatalf("forged unsigned token on protected route = %d %q, want 401", w.Code, w.Body.String())
+	}
+	w = callPasswordStepWithWriterHeld(t, &backend{}, http.MethodGet, "/api/system/features", forged, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("forged unsigned token on public route = %d %q, want 200", w.Code, w.Body.String())
+	}
 }
 
 func TestPasswordStepChecksExpiryBeforeWriter(t *testing.T) {

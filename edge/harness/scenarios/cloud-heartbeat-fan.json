@@ -1,0 +1,75 @@
+{
+  "name": "cloud-heartbeat-fan",
+  "_comment": "The fan and CPU figures. The heartbeat only reads: no tick may change a fan file.",
+  "cloud": true,
+  "host": {},
+  "steps": [
+    {
+      "id": "link",
+      "why": "a linked gateway with an empty outbox, so no age depends on when the run started",
+      "sql": "INSERT INTO sync_link_state(peer_node,linked,updated_at) VALUES ('cloud',1,'2026-11-20T00:00:00.000Z') ON CONFLICT(peer_node) DO UPDATE SET linked=1; DELETE FROM sync_outbox"
+    },
+    {
+      "id": "kernel",
+      "timer": "cloud-heartbeat"
+    },
+    {
+      "id": "manual",
+      "host": {
+        "/sys/class/thermal/thermal_zone0/policy": "user_space\n",
+        "/sys/class/hwmon/hwmon1/pwm1": "128\n",
+        "/sys/class/thermal/thermal_zone0/temp": "68950\n"
+      }
+    },
+    {
+      "id": "manual-speed",
+      "timer": "cloud-heartbeat"
+    },
+    {
+      "id": "hot",
+      "host": {
+        "/sys/class/hwmon/hwmon1/pwm1": "255\n",
+        "/sys/class/thermal/thermal_zone0/temp": "84999\n"
+      }
+    },
+    {
+      "id": "manual-hot",
+      "why": "a hot CPU does not make the heartbeat hand the fan back",
+      "timer": "cloud-heartbeat"
+    },
+    {
+      "id": "stopped",
+      "host": {
+        "/sys/class/hwmon/hwmon1/pwm1": "0\n",
+        "/sys/class/thermal/thermal_zone0/temp": "-1250\n"
+      }
+    },
+    {
+      "id": "fan-at-zero",
+      "why": "0 is a reading, not a missing fan",
+      "timer": "cloud-heartbeat"
+    },
+    {
+      "id": "no-hwmon",
+      "host": {
+        "/sys/class/hwmon/hwmon1": null
+      }
+    },
+    {
+      "id": "no-fan",
+      "timer": "cloud-heartbeat"
+    },
+    {
+      "id": "raw-pwm",
+      "host": {
+        "/sys/class/pwm/pwmchip2/pwm3/period": "41566\n",
+        "/sys/class/pwm/pwmchip2/pwm3/duty_cycle": "20783\n"
+      }
+    },
+    {
+      "id": "raw-pwm-fan",
+      "why": "the fan driven through pwmchip2",
+      "timer": "cloud-heartbeat"
+    }
+  ]
+}

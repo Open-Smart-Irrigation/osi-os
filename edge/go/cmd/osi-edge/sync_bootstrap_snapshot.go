@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"regexp"
 	"slices"
 	"time"
 	"unicode/utf16"
@@ -16,6 +17,49 @@ func bootstrapStamp(v jsvalue.Value) jsvalue.Value {
 	field := jsvalue.Obj(jsvalue.Property("deleted_at", v))
 	normalizeOutboxEvent("VALVE_SCHEDULE", field)
 	return field.Get("deleted_at")
+}
+
+// time.Parse alone also takes a one-digit hour and the offsets 24:00 and 01:60.
+var bootstrapEventStamp = regexp.MustCompile(`^(\d{4}-\d\d-\d\d)[ T](\d\d:\d\d:\d\d(?:\.\d+)?)(?:[Zz]|([+-](?:[01]\d|2[0-3])):?([0-5]\d))?$`)
+
+// bootstrapEventTime is created_at as the outbox trigger writes an instant.
+// SQLite's datetime('now') is UTC without a zone, so a time without an offset
+// is UTC and never local.
+func bootstrapEventTime(created jsvalue.Value) (string, bool) {
+	if created.Kind != jsvalue.String {
+		return "", false
+	}
+	m := bootstrapEventStamp.FindStringSubmatch(jsvalue.Trim(created.MustString()))
+	if m == nil {
+		return "", false
+	}
+	zone := "Z"
+	if m[3] != "" {
+		zone = m[3] + ":" + m[4]
+	}
+	at, err := time.Parse(time.RFC3339, m[1]+"T"+m[2]+zone)
+	if err != nil {
+		return "", false
+	}
+	// An offset can move the first or last day out of the four-digit years.
+	if at = at.UTC(); at.Year() < 0 || at.Year() > 9999 {
+		return "", false
+	}
+	return jsdate.ISOString(at), true
+}
+
+// bootstrapEvent replaces created_at with occurred_at. Without a readable time
+// there is no occurred_at.
+func bootstrapEvent(row jsvalue.Value) jsvalue.Value {
+	event := jsvalue.Obj()
+	for _, field := range row.Fields {
+		if string(utf16.Decode(field.Key)) != "created_at" {
+			event.Fields = append(event.Fields, field)
+		} else if at, ok := bootstrapEventTime(field.Value); ok {
+			event.Set(jsvalue.Property("occurred_at", jsvalue.Str(at)))
+		}
+	}
+	return event
 }
 
 func bootstrapNumber(v jsvalue.Value) jsvalue.Value {
@@ -238,6 +282,10 @@ func buildBootstrapSnapshot(ctx context.Context, db farmReadQueries, p outboxPee
 		case "valve_actuations":
 			for i, v := range rows {
 				rows[i] = bootstrapValve(v)
+			}
+		case "irrigationEvents":
+			for i, v := range rows {
+				rows[i] = bootstrapEvent(v)
 			}
 		case "zoneEnvironments":
 			for _, v := range rows {

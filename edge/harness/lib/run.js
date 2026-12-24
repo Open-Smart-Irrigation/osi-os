@@ -5,6 +5,7 @@ const fs = require('node:fs'), path = require('node:path'), Module = require('no
 const { DatabaseSync } = require('node:sqlite');
 const { request } = require('./backend');
 const { snapshot, diff, jsonable } = require('./snapshot');
+const { checkScenario, writeHost, readHost } = require('./host-fs');
 const fixtureRequire = Module.createRequire(path.resolve(__dirname, '../../../scripts/fixtures/release-smoke/package.json'));
 
 const CONTRACT_HEADERS = ['content-type', 'content-disposition', 'location', 'cache-control',
@@ -20,21 +21,24 @@ function pick(obj, dotted) { return dotted.split('.').reduce((o, k) => (o == nul
 //   {{date:+N}} / {{date:-N}}     YYYY-MM-DD in UTC, N days from the anchor day
 //   {{date:+N:/}}                 same, slash-separated (legacy "YYYY/MM/DD"
 //                                 stamp fixtures keep their textual form)
-//   {{datetime:+Nh}} / {{datetime:+Nd}}   ISO with milliseconds, Z
+//   {{datetime:+Nh}} / {{datetime:+Nd}}   ISO with milliseconds, Z; also
+//                                 m (minutes) and s (seconds)
 //   {{epochms:+Nd}}               epoch milliseconds as a string
+//   {{cloudHttp}}                 the cloud HTTP stand-in's base URL
 // The anchor is the run's start instant, or OSI_T1_ANCHOR_DAY (UTC midnight
 // of that day) when set for a faked-anchor replay.
-const TOKEN = /\{\{(date|datetime|epochms):([+-]\d+)(d|h)?(:\/)?\}\}/g;
+const TOKEN = /\{\{(date|datetime|epochms):([+-]\d+)([dhms])?(:\/)?\}\}/g;
 const TOKEN_LIKE = /\{\{\s*(date|datetime|epochms)\s*:/i;
 const DAY_MS = 86400000;
+const UNIT_MS = { d: DAY_MS, h: 3600000, m: 60000, s: 1000 };
 const utcDay = (ms) => new Date(Math.floor(ms / DAY_MS) * DAY_MS).toISOString().slice(0, 10);
 
-function makeExpander(anchorMs) {
+function makeExpander(anchorMs, cloudHttpUrl) {
   return function expand(s) {
+    if (cloudHttpUrl && typeof s === 'string') s = s.replaceAll('{{cloudHttp}}', cloudHttpUrl);
     if (typeof s !== 'string' || !TOKEN_LIKE.test(s)) return s;
     const out = s.replace(TOKEN, (whole, kind, n, unit, slashSep) => {
-      const k = Number(n);
-      const at = unit === 'h' ? anchorMs + k * 3600000 : anchorMs + k * DAY_MS;
+      const at = anchorMs + Number(n) * UNIT_MS[unit || 'd'];
       if (kind === 'date') return utcDay(at).replace(/-/g, slashSep ? '/' : '-');
       if (kind === 'epochms') return String(Math.round(at));
       return new Date(at).toISOString();
@@ -72,6 +76,7 @@ function expandStep(step, expand) {
     if (s.http.rawBodyGzipJson !== undefined) s.http.rawBodyGzipJson = expandDeep(s.http.rawBodyGzipJson, expand);
   }
   if (s.sql !== undefined) s.sql = expand(s.sql);
+  if (s.cloudHttp !== undefined) s.cloudHttp = expandDeep(s.cloudHttp, expand);
   for (const key of ['uplink', 'uplinks']) {
     if (!s[key]) continue;
     const one = (u) => expandDeep(u, expand);
@@ -102,10 +107,11 @@ function sentParts(st) {
   return null;
 }
 
-async function runScenario(backend, scenario, { onStep, cloudSeen = 0, anchorMs = Date.now() } = {}) {
+async function runScenario(backend, scenario, { onStep, cloudSeen = 0, anchorMs = Date.now(), cloudHttp, restart } = {}) {
   const vars = {};
+  checkScenario({ steps: scenario.steps, host: backend.hostRoot && {} });
   const steps = [];
-  const expand = makeExpander(anchorMs);
+  const expand = makeExpander(anchorMs, cloudHttp?.url);
   let snap = snapshot(backend.db);
   let radioSeen = (await backend.control.radio()).length;
   let mqttSeen = (await backend.control.mqtt()).length;
@@ -120,6 +126,7 @@ async function runScenario(backend, scenario, { onStep, cloudSeen = 0, anchorMs 
       const step = expandStep(rawStep, expand);
       const rec = { id: step.id, kind: null, cloud: [] };
       if (step.anchorTimeZone) rec.anchorTimeZone = step.anchorTimeZone;
+      if (cloudHttp) cloudHttp.arm(step.id, step.cloudHttp);
       try {
       if (step.http) {
         rec.kind = 'http';
@@ -178,19 +185,37 @@ async function runScenario(backend, scenario, { onStep, cloudSeen = 0, anchorMs 
         else fs.unlinkSync(journal);
       } else if (step.timer) {
         rec.kind = 'timer'; rec.request = { timer: step.timer };
-        await backend.control.timer(step.timer);
+        const fired = await backend.control.timer(step.timer);
+        // Oracle-only evidence for lib/daily-guard.js; compare.js does not read it.
+        if (fired?.dailyEval) rec.dailyEval = fired.dailyEval;
         await backend.control.settle();
       } else if (step.sql) {
         rec.kind = 'sql'; rec.request = { sql: step.sql };
         const db = new DatabaseSync(backend.db);
         try { db.exec('PRAGMA busy_timeout=5000'); db.exec(step.sql); } finally { db.close(); }
+      } else if (step.host !== undefined) {
+        rec.kind = 'host'; rec.request = { host: step.host };
+        writeHost(backend.hostRoot, step.host);
+      } else if (step.restart) {
+        // The same database under a new process. Its radio and MQTT logs start
+        // empty, so what it does at boot belongs to this step.
+        rec.kind = 'restart';
+        if (client) client.end(true);
+        client = null; radioSeen = 0; mqttSeen = 0;
+        backend = await restart();
+        await backend.control.settle();
       } else if (step.waitMs) {
         rec.kind = 'wait'; await new Promise((r) => setTimeout(r, step.waitMs));
       } else throw new Error('unknown step ' + JSON.stringify(step));
       } catch (error) {
         // A backend that lacks a route, hook or timer fails this step, not the run.
-        if (/unknown step/.test(String(error && error.message))) throw error;
+        if (step.restart || /unknown step/.test(String(error && error.message))) throw error;
         rec.error = String(error && error.message || error).slice(0, 500);
+      }
+      if (cloudHttp) {
+        await cloudHttp.drain();
+        await backend.control.settle();
+        rec.cloudHttp = cloudHttp.take();
       }
       // The cassette records the expanded request (as sent today) and keeps
       // the scenario's token template beside it.
@@ -199,6 +224,7 @@ async function runScenario(backend, scenario, { onStep, cloudSeen = 0, anchorMs 
       const next = snapshot(backend.db);
       rec.db = jsonable(diff(snap, next));
       snap = next;
+      if (backend.hostRoot) rec.host = readHost(backend.hostRoot);
       const radio = await backend.control.radio(); rec.radio = radio.slice(radioSeen); radioSeen = radio.length;
       const mq = await backend.control.mqtt(); rec.mqtt = mq.slice(mqttSeen).filter((m) => m.topic !== undefined && !String(m.topic).startsWith('$SYS')); mqttSeen = mq.length;
       if (backend.control.cloud) {
@@ -212,4 +238,4 @@ async function runScenario(backend, scenario, { onStep, cloudSeen = 0, anchorMs 
   } finally { if (client) client.end(true); }
   return { steps, finalSchema: jsonable(snap.schema), cloudSeen };
 }
-module.exports = { runScenario, CONTRACT_HEADERS };
+module.exports = { runScenario, makeExpander, expandDeep, CONTRACT_HEADERS };

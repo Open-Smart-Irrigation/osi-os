@@ -121,15 +121,19 @@ func (w supportDelivery) attempt(ctx context.Context, b *backend, endpoint, id s
 		return err
 	}
 	code, reply, err := syncJSONExchange(ctx, w.transport, http.MethodPost, endpoint, "", body, false)
-	if err == nil {
-		err = w.response(ctx, b, id, code, reply)
+	cause := ""
+	if err != nil {
+		cause = syncTransportErrorText(err)
+	} else if err = w.response(ctx, b, id, code, reply); err != nil {
+		cause = "answer not stored"
 	}
 	if err != nil {
 		w.retry(id)
 		// 0.9 warns, after storeRetry, when its request or its status write
-		// throws. An HTTP answer that asks for a retry is silent.
+		// throws. An HTTP answer that asks for a retry is silent. The text of
+		// the error is not logged: it can hold the address or the answer.
 		if !errors.Is(err, errSupportRetry) {
-			log.Printf("Support delivery failed for %s: %s", id, err)
+			log.Printf("Support delivery failed for %s: %s", id, cause)
 		}
 		return nil
 	}

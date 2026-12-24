@@ -1,0 +1,197 @@
+{
+ "name": "fan-thermal-safety-no-sensor",
+ "description": "Without a usable CPU temperature the tick hands a manual zone back, and the sample stores NULL. The sensor is missing, then unreadable, then not a number.",
+ "note": "Runs alone, legacy and scoped, on the synthetic host of lib/host-fs.js. Synthetic data only.",
+ "host": {},
+ "steps": [
+  {
+   "id": "tick-first",
+   "timer": "fan-thermal-safety"
+  },
+  {
+   "id": "register",
+   "http": {
+    "method": "POST",
+    "path": "/auth/register",
+    "body": {
+     "username": "farmer",
+     "password": "synthetic-pass-1"
+    }
+   }
+  },
+  {
+   "id": "login",
+   "http": {
+    "method": "POST",
+    "path": "/auth/login",
+    "body": {
+     "username": "farmer",
+     "password": "synthetic-pass-1"
+    }
+   },
+   "capture": {
+    "farmer": "json.token"
+   }
+  },
+  {
+   "id": "make-admin",
+   "why": "With scoped access the fan route needs the admin role; without it the role is not read.",
+   "sql": "UPDATE users SET role='admin' WHERE id=1"
+  },
+  {
+   "id": "fan-manual-missing",
+   "http": {
+    "method": "POST",
+    "path": "/api/system/fan",
+    "auth": "farmer",
+    "body": {
+     "speed": 128
+    }
+   }
+  },
+  {
+   "id": "tick-manual-missing",
+   "why": "55.0 C: kept.",
+   "timer": "fan-thermal-safety"
+  },
+  {
+   "id": "missing",
+   "why": "ENOENT.",
+   "host": {
+    "/sys/class/thermal/thermal_zone0/temp": null
+   }
+  },
+  {
+   "id": "tick-missing",
+   "why": "pwm1 255, policy step_wise, cpu_temp_c NULL.",
+   "timer": "fan-thermal-safety"
+  },
+  {
+   "id": "fan-refused-missing",
+   "why": "409; the kernel keeps control.",
+   "http": {
+    "method": "POST",
+    "path": "/api/system/fan",
+    "auth": "farmer",
+    "body": {
+     "speed": 128
+    }
+   }
+  },
+  {
+   "id": "tick-auto-missing",
+   "why": "Kernel control, still no temperature: only the sample is written.",
+   "timer": "fan-thermal-safety"
+  },
+  {
+   "id": "restored-after-missing",
+   "host": {
+    "/sys/class/thermal/thermal_zone0/temp": "55000\n"
+   }
+  },
+  {
+   "id": "fan-manual-unreadable",
+   "http": {
+    "method": "POST",
+    "path": "/api/system/fan",
+    "auth": "farmer",
+    "body": {
+     "speed": 128
+    }
+   }
+  },
+  {
+   "id": "tick-manual-unreadable",
+   "why": "55.0 C: kept.",
+   "timer": "fan-thermal-safety"
+  },
+  {
+   "id": "unreadable",
+   "why": "The read fails.",
+   "host": {
+    "/sys/class/thermal/thermal_zone0/temp": {
+     "unreadable": true
+    }
+   }
+  },
+  {
+   "id": "tick-unreadable",
+   "why": "pwm1 255, policy step_wise, cpu_temp_c NULL.",
+   "timer": "fan-thermal-safety"
+  },
+  {
+   "id": "fan-refused-unreadable",
+   "why": "409; the kernel keeps control.",
+   "http": {
+    "method": "POST",
+    "path": "/api/system/fan",
+    "auth": "farmer",
+    "body": {
+     "speed": 128
+    }
+   }
+  },
+  {
+   "id": "tick-auto-unreadable",
+   "why": "Kernel control, still no temperature: only the sample is written.",
+   "timer": "fan-thermal-safety"
+  },
+  {
+   "id": "restored-after-unreadable",
+   "host": {
+    "/sys/class/thermal/thermal_zone0/temp": "55000\n"
+   }
+  },
+  {
+   "id": "fan-manual-not-a-number",
+   "http": {
+    "method": "POST",
+    "path": "/api/system/fan",
+    "auth": "farmer",
+    "body": {
+     "speed": 128
+    }
+   }
+  },
+  {
+   "id": "tick-manual-not-a-number",
+   "why": "55.0 C: kept.",
+   "timer": "fan-thermal-safety"
+  },
+  {
+   "id": "not-a-number",
+   "why": "The read succeeds without a number.",
+   "host": {
+    "/sys/class/thermal/thermal_zone0/temp": "unknown\n"
+   }
+  },
+  {
+   "id": "tick-not-a-number",
+   "why": "pwm1 255, policy step_wise, cpu_temp_c NULL.",
+   "timer": "fan-thermal-safety"
+  },
+  {
+   "id": "fan-refused-not-a-number",
+   "why": "409; the kernel keeps control.",
+   "http": {
+    "method": "POST",
+    "path": "/api/system/fan",
+    "auth": "farmer",
+    "body": {
+     "speed": 128
+    }
+   }
+  },
+  {
+   "id": "tick-auto-not-a-number",
+   "why": "Kernel control, still no temperature: only the sample is written.",
+   "timer": "fan-thermal-safety"
+  },
+  {
+   "id": "restored-after-not-a-number",
+   "host": {
+    "/sys/class/thermal/thermal_zone0/temp": "55000\n"
+   }
+  }
+ ]
+}

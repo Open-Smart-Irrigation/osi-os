@@ -13,8 +13,10 @@ import (
 	"osi-edge/internal/jsvalue"
 )
 
-// Capture the request context without changing sync_link_state. The offline
-// cycle uses the stored capability nonce and its own lease generation.
+// nonce, capabilities and captured hold the stored capability answer for
+// supportsConditional. The peer that readOutboxPeer verifies leaves them
+// empty: every bootstrap and flush replaces the request ID, which must not
+// fence another job on the same link (peerRequest reads them itself).
 type outboxPeer struct {
 	server, token, user, gateway, installation, nonce, capabilities, captured string
 	legacyLink                                                                bool
@@ -39,12 +41,11 @@ func readCloudPeer(ctx context.Context, db farmReadQueries) (outboxPeer, bool, e
 	}
 	var target, token, linked, current, history, cloudID, linkedUUID string
 	err := db.QueryRowContext(ctx, `SELECT u.server_url,coalesce(u.server_sync_token,''),s.server_url,s.cloud_user_id,coalesce(s.gateway_device_eui,''),i.installation_uuid,coalesce(s.installation_uuid,''),
- coalesce(s.peer_capabilities_request_id,''),coalesce(s.peer_capabilities_json,''),coalesce(s.peer_capabilities_context_json,''),
  coalesce(i.current_gateway_device_eui,''),coalesce(nullif(i.previous_gateway_device_euis_json,''),'[]'),coalesce(u.cloud_user_id,'')
  FROM users u JOIN sync_link_state s ON s.peer_node='cloud' AND s.linked=1
  JOIN installation_identity i ON i.singleton_id=1 AND i.recovery_state='ACTIVE'
  WHERE u.server_url IS NOT NULL AND u.server_url<>'' AND s.server_url IS NOT NULL AND s.cloud_user_id IS NOT NULL
- ORDER BY u.server_linked_at DESC,u.id DESC LIMIT 1`).Scan(&target, &token, &p.server, &p.user, &linked, &p.installation, &linkedUUID, &p.nonce, &p.capabilities, &p.captured, &current, &history, &cloudID)
+ ORDER BY u.server_linked_at DESC,u.id DESC LIMIT 1`).Scan(&target, &token, &p.server, &p.user, &linked, &p.installation, &linkedUUID, &current, &history, &cloudID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return outboxPeer{}, false, nil
 	}
@@ -69,7 +70,6 @@ func readCloudPeer(ctx context.Context, db farmReadQueries) (outboxPeer, bool, e
 			return outboxPeer{}, false, nil
 		}
 		linked = current
-		p.nonce, p.capabilities, p.captured = "", "", ""
 	}
 	previous := jsvalue.Upper(linked)
 	if previous != eui {

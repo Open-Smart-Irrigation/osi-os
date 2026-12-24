@@ -1,0 +1,22 @@
+{
+ "name": "fan-thermal-safety-first-tick",
+ "description": "The first fan-thermal-safety tick hands a manual zone back to the kernel governor although the CPU is at 55.0 C.",
+ "note": "Runs alone, legacy and scoped, on the synthetic host of lib/host-fs.js. Synthetic data only.",
+ "host": {
+  "/sys/class/thermal/thermal_zone0/policy": "user_space\n",
+  "/sys/class/hwmon/hwmon1/pwm1": "128\n",
+  "/sys/class/thermal/cooling_device0/cur_state": "3\n"
+ },
+ "steps": [
+  {
+   "id": "tick-first",
+   "why": "The zone is on user_space from before the process started. pwm1 goes to 255, policy to step_wise. This is the first step because Go hands the zone back when it starts, 0.9 on its first tick.",
+   "timer": "fan-thermal-safety"
+  },
+  {
+   "id": "tick-second",
+   "why": "The kernel is in control: nothing is written, one more sample.",
+   "timer": "fan-thermal-safety"
+  }
+ ]
+}

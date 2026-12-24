@@ -51,6 +51,18 @@ for (const [name, make] of Object.entries(red)) {
   });
 }
 
+test('only a whole percentage of disk_free_pct is run noise', () => {
+  const health = (disk_free_pct, more) => cassette({ statusText: status({ health: { disk_free_pct, mem_percent: 41, ...more } }) });
+  for (const valid of [0, 42, 100]) assert.deepStrictEqual(failures(health(41), health(valid)), []);
+  const invalid = [null, undefined, '<disk-free-pct>', '41', '0', '', 41.5, -1, 101, true, [41], [42], { pct: 41 },
+    1700000000001, 1700000000002, 1700000001, 1700000002, '2026-11-24T04:45:29.021Z', '2026-11-24T04:45:30.021Z'];
+  for (const [i, a] of invalid.entries()) {
+    assert.deepStrictEqual(failures(health(a), health(a)), [], JSON.stringify(a));
+    for (const b of [0, 41, ...invalid.slice(i + 1)]) assert.notDeepStrictEqual(failures(health(a), health(b)), [], JSON.stringify([a, b]));
+  }
+  assert.notDeepStrictEqual(failures(health(41), health(41, { mem_percent: 42 })), []);
+});
+
 test('payloads that are not canonical JSON objects stay literal', () => {
   const n = { value: () => { throw new Error('must not normalise'); } };
   for (const text of ['plain text 2026-11-24T04:45:29.021Z', '"2026-11-24T04:45:29.021Z"', '42', '{"a": 1}', '{"a":1.0}']) {

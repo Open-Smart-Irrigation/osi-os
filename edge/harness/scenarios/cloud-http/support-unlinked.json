@@ -1,0 +1,45 @@
+{
+ "name": "cloud-http-support-unlinked",
+ "_comment": "A gateway linked to no server delivers its report to the configured server address, here the stand-in, without a token.",
+ "cloudHttp": true,
+ "steps": [
+  {
+   "id": "register",
+   "http": {
+    "method": "POST",
+    "path": "/auth/register",
+    "body": {
+     "username": "farmer",
+     "password": "synthetic-pass-1"
+    }
+   }
+  },
+  {
+   "id": "report",
+   "sql": "INSERT INTO improvement_requests(request_uuid,user_id,type,title,description,area,severity,consent_diagnostics,consent_public,diagnostics_json,gateway_device_eui,submitted_at,created_at,updated_at,status_secret_hash) VALUES ('3c9b1f20-0000-4000-8000-000000007001',1,'bug','Synthetic report 1','A synthetic problem report, number 1.','dashboard','annoying',1,1,'{\"schema\":1}','0016C001F1000001','2026-11-23T07:00:01.000Z','2026-11-23 07:00:01','2026-11-23 07:00:01','1'||substr('abababababababababababababababababababababababababababababababab',2));"
+  },
+  {
+   "id": "deliver",
+   "timer": "support-delivery-tick",
+   "cloudHttp": [
+    {
+     "route": "support",
+     "status": 202,
+     "body": {
+      "contract_version": 1,
+      "result": "accepted",
+      "status": "SUBMITTED",
+      "human_message": "Work request received.",
+      "server_received_at": "{{datetime:+0s}}",
+      "request_id": "3c9b1f20-0000-4000-8000-000000007001",
+      "state": "AWAITING_PUBLISH"
+     }
+    }
+   ]
+  },
+  {
+   "id": "deliver-nothing-left",
+   "timer": "support-delivery-tick"
+  }
+ ]
+}
