@@ -44,7 +44,7 @@ export const ValveServiceDialog: React.FC<ValveServiceDialogProps> = ({ valve, o
   // minting a near-duplicate string in valves.json.
   const { t: td } = useTranslation('devices');
   // Commands that open (timed OPEN, partial OPEN, flushing) share the open hold of every other
-  // valve surface (services/valveCommandHold.ts); their closing counterparts are never held.
+  // valve surface (services/valveCommandHold.ts); partial close remains available.
   const openHeld = useValveOpenHeld(valve.deviceEui);
 
   // strega_model lives on `devices`, not on ValveSummary (GET /api/valves does not carry
@@ -62,7 +62,6 @@ export const ValveServiceDialog: React.FC<ValveServiceDialogProps> = ({ valve, o
 
   const [modelInput, setModelInput] = useState<StregaModel>('STANDARD');
 
-  const [timedAction, setTimedAction] = useState<TimedActionDirection>('OPEN');
   const [timedUnit, setTimedUnit] = useState<TimedActionUnit>('minutes');
   const [timedAmountInput, setTimedAmountInput] = useState('');
 
@@ -88,7 +87,6 @@ export const ValveServiceDialog: React.FC<ValveServiceDialogProps> = ({ valve, o
       setClosedMinutesInput('');
       setOpenedMinutesInput('2');
       setTamperDisabled(false);
-      setTimedAction('OPEN');
       setTimedUnit('minutes');
       setTimedAmountInput('');
       setMagnetEnabled(false);
@@ -204,8 +202,8 @@ export const ValveServiceDialog: React.FC<ValveServiceDialogProps> = ({ valve, o
     }
     void runCommand(
       'timed',
-      timedAction === 'OPEN',
-      () => stregaAPI.setTimedAction(valve.deviceEui, { action: timedAction, unit: timedUnit, amount: timedAmount }),
+      true,
+      () => stregaAPI.setTimedAction(valve.deviceEui, { action: 'OPEN', unit: timedUnit, amount: timedAmount }),
       t('serviceDialog.timed.pending'),
       t('serviceDialog.timed.failed'),
     );
@@ -415,17 +413,10 @@ export const ValveServiceDialog: React.FC<ValveServiceDialogProps> = ({ valve, o
 
         <section className="mt-2 rounded-xl border border-[var(--warn-border)] bg-[var(--card)] p-3">
           <p className="text-sm font-semibold text-[var(--text)]">{t('serviceDialog.timed.label')}</p>
-          <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
-            <select
-              value={timedAction}
-              disabled={busy}
-              onChange={(event) => edit(setTimedAction)(event.target.value as TimedActionDirection)}
-              aria-label={t('serviceDialog.timed.label')}
-              className="min-h-[44px] rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text)]"
-            >
-              <option value="OPEN">{t('serviceDialog.timed.actionOpen')}</option>
-              <option value="CLOSE">{t('serviceDialog.timed.actionClose')}</option>
-            </select>
+          <p className="mt-1 text-xs text-[var(--text-tertiary)]">
+            {td('stregaValve.quickActionNote', { closeButton: t('settingsDialog.closeValve') })}
+          </p>
+          <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
             <select
               value={timedUnit}
               disabled={busy}
@@ -464,7 +455,7 @@ export const ValveServiceDialog: React.FC<ValveServiceDialogProps> = ({ valve, o
                   type="button"
                   onClick={event => { if (!settle.ignores(event)) sendTimedAction(); }}
                   style={settle.style}
-                  disabled={busy || (timedAction === 'OPEN' && openHeld)}
+                  disabled={busy || openHeld}
                   className="flex min-h-[44px] items-center gap-2 rounded-lg bg-[var(--warn-border)] px-4 py-2 text-sm font-semibold text-[var(--on-warn)] transition-colors disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   {busyCommand === 'timed' && <Spinner />}
@@ -485,7 +476,7 @@ export const ValveServiceDialog: React.FC<ValveServiceDialogProps> = ({ valve, o
             <button
               type="button"
               onClick={() => setConfirmCommand('timed')}
-              disabled={busy || (timedAction === 'OPEN' && openHeld)}
+              disabled={busy || openHeld}
               className="mt-2 min-h-[44px] rounded-lg border border-[var(--warn-border)] bg-[var(--surface)] px-4 py-2 text-sm font-semibold text-[var(--warn-text)] transition-colors hover:bg-[var(--warn-bg)] disabled:cursor-not-allowed disabled:opacity-60"
             >
               {t('serviceDialog.timed.send')}

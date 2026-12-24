@@ -1453,13 +1453,12 @@ export const stregaAPI = {
     await api.put(`/api/devices/${deveui}/strega/model`, { model });
   },
   setTimedAction: async (deveui: string, payload: {
-    action: 'OPEN' | 'CLOSE';
+    action: 'OPEN';
     unit: 'seconds' | 'minutes' | 'hours';
     amount: number;
   }): Promise<void> => {
     const send = () => api.put(`/api/devices/${deveui}/strega/timed-action`, payload, { timeout: VALVE_COMMAND_TIMEOUT_MS });
-    if (payload.action === 'OPEN') await sendOpeningValveCommand(deveui, send);
-    else await send();
+    await sendOpeningValveCommand(deveui, send);
   },
   setMagnetEnabled: async (deveui: string, enabled: boolean): Promise<void> => {
     await api.put(`/api/devices/${deveui}/strega/magnet`, { enabled }, { timeout: VALVE_COMMAND_TIMEOUT_MS });

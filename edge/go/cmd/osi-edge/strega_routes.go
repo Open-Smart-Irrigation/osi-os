@@ -517,6 +517,13 @@ func (b *backend) putStregaTimedAction(w http.ResponseWriter, r *http.Request, p
 			return
 		}
 	}
+	if action == "CLOSE" {
+		respond(w, 400,
+			jsvalue.Property("code", jsvalue.Str("timed_close_not_allowed")),
+			jsvalue.Property("message", jsvalue.Str("A timed close can reopen the valve. Use plain CLOSE instead.")),
+		)
+		return
+	}
 	cmd := stregaCommand{action: stregaTimedAction, valveAction: action, unit: unit, amount: amount, reason: "local_timed_action"}
 	if reply, ok := b.putStregaAdvanced(w, r, req, cmd, []jsvalue.Field{
 		jsvalue.Property("action", jsvalue.Str(action)),
