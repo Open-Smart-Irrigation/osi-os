@@ -11,8 +11,10 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import pi4_arm64
-from pi4_arm64 import Pi4, Pi4Arm64, reap
+import pi4_arm64  # puts tools/raspi4 and tools/raspi5 on the path
+import pi4
+from pi4_arm64 import DTB, Ethernet, Pi4, Pi4Arm64, reap
+from suite_vm import Guest
 
 ONLY_LO = mock.patch.object(pi4_arm64.socket, 'if_nameindex', return_value=[(1, 'lo')])
 
@@ -108,6 +110,92 @@ class Launcher(unittest.TestCase):
         with mock.patch.object(Pi4, 'load_boot') as shared, self.assertRaisesRegex(ValueError, 'arm64'):
             Pi4Arm64.load_arm64(volume, out, Path('dtmerge'))
         shared.assert_not_called()
+
+
+class EthernetIdentity(unittest.TestCase):
+    """The fixed address and the identity record, on the 64-bit guest (from tools/raspi4/test_acceptance.py)."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.work = Path(scratch.name)
+
+    def test_emulator_gets_the_fixed_mac_and_each_launch_is_recorded(self):
+        vm = bare(self.work, boots=4)
+        for inspection in (True, False):
+            args = vm.qemu_args(5, 'if=sd', 'root=x', inspection)
+            self.assertEqual(args[args.index('-nic') + 1], 'socket,fd=5,mac=52:54:00:27:11:04')
+        expected = ('device tree /scb/ethernet@7d580000 local-mac-address 52:54:00:27:11:04: '
+                    'expected provisional EUI 525400FFFE271104')
+        self.assertEqual((self.work/'gateway-identity.log').read_text().splitlines(), [
+            f'boot=4 inspection launch: {expected} (not observed)',
+            f'boot=4 launch: {expected} (not observed until the console answers)'])
+
+    def test_loader_pins_the_mac_into_the_device_tree(self):
+        stub = bytearray(256)
+        struct.pack_into('<I', stub, 0xf0, 0x5afe570b)
+        (self.work/'armstub8-32-gic.bin').write_bytes(stub)
+        disk = self.work/'sd.img'
+        with disk.open('wb') as f:
+            f.write(bytes(454) + struct.pack('<II', 1, 1) + bytes(48) + b'\x55\xaa' + bytes(512))
+
+        def run(args, **_options):
+            if args[0] == 'mcopy' and args[-1] == self.work/'kernel8.img':
+                args[-1].write_bytes(bytes(56) + b'ARM\x64')
+            return mock.Mock(returncode=0)
+
+        with (mock.patch.object(pi4.subprocess, 'check_output', return_value=b'[all]\n'),
+              mock.patch.object(pi4.subprocess, 'run', side_effect=run) as calls,
+              mock.patch.object(pi4.shutil, 'which', return_value=None)):
+            Pi4Arm64.load_arm64(f'{disk}@@512', self.work, self.work/'dtmerge', quiet=True)
+        writes = [c.args[0] for c in calls.call_args_list]
+        self.assertEqual(writes.count([self.work/'fdtput', '-t', 'bx', self.work/DTB, Ethernet.NODE,
+                                       'local-mac-address', '52', '54', '00', '27', '11', '04']), 1)
+
+    def test_each_boot_records_the_guest_mac_and_its_derived_eui(self):
+        answer = (0, 'mac-eth0=52:54:00:27:11:04\nmac-br-lan=52:54:00:27:11:04\nrandom-mac=0\nuci-eui=\nuci-source=\n')
+        vm = bare(self.work, boots=7)
+        for private in (False, True):
+            vm.private = private
+            with mock.patch.object(Guest, 'command', side_effect=[(0, ''), answer]) as command:
+                vm.console_ready()
+            self.assertEqual(command.call_args_list[1].args[0], pi4.IDENTITY)
+        self.assertEqual((self.work/'gateway-identity.log').read_text(), (
+            'boot=7 eth0 52:54:00:27:11:04, observed provisional EUI 525400FFFE271104; '
+            'random-MAC warnings 0; uci device_eui - source -\n'))
+
+    def test_identity_script_counts_kernel_warnings_without_doubling_zero(self):
+        """The guest script through sh: no warning counts 0 once; a dmesg that fails says so."""
+        stubs = ('cat() { case "$1" in */eth0/address) echo 52:54:00:27:11:04;; esac; }\n'
+                 'uci() { return 1; }\n')
+        for dmesg, expected in (('dmesg() { :; }', 'random-mac=0'),
+                                ('dmesg() { echo "bcmgenet fd580000.ethernet: using random Ethernet MAC"; }', 'random-mac=1'),
+                                ('dmesg() { return 1; }', 'random-mac=unreadable')):
+            with self.subTest(expected=expected):
+                result = subprocess.run(['sh', '-c', stubs + dmesg + '\n' + pi4.IDENTITY],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), [
+                    'mac-eth0=52:54:00:27:11:04', expected, 'uci-eui=', 'uci-source='])
+
+    def test_board_check_requires_arm64_and_the_fixed_mac(self):
+        for mac, warnings, fails in ((Ethernet.MAC, '0', False), (Ethernet.MAC, 'unreadable', False),
+                                     ('52:54:00:aa:bb:cc', '0', True), (Ethernet.MAC, '1', True)):
+            with self.subTest(mac=mac, warnings=warnings):
+                vm = mock.Mock()
+                vm.command.return_value = (0, f'mac-eth0={mac}\nrandom-mac={warnings}\n')
+                if fails:
+                    with self.assertRaisesRegex(RuntimeError, 'fixed MAC ' + Ethernet.MAC):
+                        pi4_arm64.verify(vm)
+                else:
+                    pi4_arm64.verify(vm)
+                self.assertIn('= aarch64', vm.command.call_args_list[0].args[0])
+
+    def test_provisional_eui_follows_the_identity_helper(self):
+        self.assertEqual(pi4.provisional_eui(Ethernet.MAC), '525400FFFE271104')
+        self.assertEqual(pi4.provisional_eui('b8-27-eb-12-34-56'), pi4.provisional_eui('B8:27:EB:12:34:56'))
+        with self.assertRaisesRegex(ValueError, 'invalid MAC'):
+            pi4.provisional_eui('52:54:00:27:11')
 
 
 if __name__ == '__main__':
