@@ -4,6 +4,7 @@ from contextlib import closing
 import io
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import struct
@@ -125,7 +126,7 @@ class WayOut(Folder):
             if 'tcp' in self.works:
                 self.connect((198, 51, 100, 9), 80)
             if 'dns' in self.works:
-                self.lookup('gate-control.invalid')
+                self.lookup(re.search(r'http://([a-z0-9-]+\.example)/', script)[1])
         if label == 'forget messages':
             self.lines = []
         return 0, {'time servers': '', 'default route': self.route, 'messages': '\n'.join(self.lines),
@@ -147,7 +148,7 @@ class WayOut(Folder):
                 'broken TLS': lambda: setattr(self.cloud, 'tls_failures', self.cloud.tls_failures + 1),
                 'another address': lambda: self.connect((198, 51, 100, 7), 8883),
                 'the address of the server': lambda: self.connect((192, 0, 2, 100), 443),
-                'a name lookup': lambda: self.lookup('cloud.example.invalid'),
+                'a name lookup': lambda: self.lookup('cloud.example'),
                 'a message on the own broker': lambda: self.lines.append('devices/x/heartbeat {}')}.items():
             with self.subTest(name):
                 act()
@@ -171,8 +172,28 @@ class WayOut(Folder):
         self.connect((198, 51, 100, 7), 8883)
         (self.folder/'net').rename(self.folder/'net-1')
         (self.folder/'net').write_bytes((self.folder/'net-1').read_bytes()[:24])
+        self.outside.keep()
         self.vm.boots = 2
         self.assertEqual(self.judged(), ([False], 0))
+
+    def test_messages_of_a_boot_that_ended(self):
+        self.lines.append('devices/x/heartbeat {}')
+        self.outside.keep()
+        self.vm.boots, self.lines = 2, []           # the restart took the memory with it
+        self.assertEqual(self.judged(), ([False], 0))
+        self.assertEqual(self.judged(), ([True], 0))
+
+    def test_a_boot_whose_messages_nobody_read_is_not_judged(self):
+        self.lines.append('devices/x/heartbeat {}')
+        self.vm.boots, self.lines = 2, []
+        self.assertEqual(self.judged(), ([True], 1))
+        self.assertIn('boot [1]', str(self.gate.unjudged[-1]))
+
+    def test_what_happened_before_the_observer_counts(self):
+        self.cloud.received.append({'path': '/x'})
+        self.vm.carried = 1
+        self.outside = import_guest.Outside(self.vm, self.cloud)
+        self.assertEqual(set(self.outside.tries()), {'request to the server', 'connection to the way to the server'})
 
 
 class Calls(Folder):
@@ -195,6 +216,24 @@ class Calls(Folder):
         for wrong in (lines[:-1] + [f'{import_guest.NOBODY}|rc|seen'], lines[:-2], lines[1:]):
             with self.subTest(wrong), self.assertRaises(gatelib.NotJudged):
                 self.ask(*wrong)
+
+    def test_a_link_that_disable_left_is_no_witness_for_enable(self):
+        service, links = self.folder/'etc/init.d/x', self.folder/'etc/rc.d'
+        service.parent.mkdir(parents=True)
+        links.mkdir()
+        part = import_guest.START_ALL[import_guest.START_ALL.index('every_way()'):].partition('    for how in')[0]
+        for works, link, said in ((True, True, 'seen'), (False, True, 'missing'), (True, False, 'missing'), (True, None, 'seen')):
+            # works: disable removes the link; link: enable makes one, None: there was none before
+            service.write_text(f'case $1 in disable) {"rm -f" if works else ":"} {links}/S??x ;; '
+                               f'enable) {":" if link is False else "touch"} {links}/S99x ;; esac\n')
+            service.chmod(0o755)
+            (links/'S99x').unlink(missing_ok=True)
+            if link is not None:
+                (links/'S99x').touch()
+            script = part.replace('/etc/', f'{self.folder}/etc/').replace(f'{self.folder}/etc/init.d/', f'sh {self.folder}/etc/init.d/')
+            done = subprocess.run(['sh', '-c', script + '}\nevery_way profiles x'], capture_output=True, text=True)
+            with self.subTest(works=works, link=link):
+                self.assertEqual(done.stdout, f'x|enable|{said}\n', done.stderr)
 
 
 class Farm(Folder):
@@ -288,7 +327,119 @@ start_service() {{
 """
 
 
-FOREIGN = import_guards.foreign
+def git(repo, *words):
+    return subprocess.run(['git', '-C', repo, '-c', 'user.name=x', '-c', 'user.email=x@example', *words], check=True,
+                          capture_output=True).stdout
+
+
+class StartUpFiles(Folder):
+    """The start-up files of an image are those of the commit; which files that are, the commit says."""
+    CONF, PACKAGE = import_guards.TREES
+    WORD, SCRIPT = '. /usr/libexec/osi-import-state.sh\n', 'etc/uci-defaults/96_osi_server_config'
+    IMPORTER = 'etc/init.d/zzz-chirpstack-device-profiles'
+    TREE = {CONF + import_guards.LIBRARY: 'osi_import_state() { :; }\n', CONF + import_guards.FIRST_CHECK: WORD,
+            CONF + import_guards.BOOTSTRAP: WORD, CONF + SCRIPT: WORD, CONF + 'etc/banner': 'nothing of an import\n',
+            PACKAGE + 'etc/init.d/osi-edge': WORD,
+            import_guards.FEED + 'c/Makefile': '\t$(INSTALL_DIR) $(1)/lib/functions\n\t$(INSTALL_BIN) ./files/c.sh $(1)/'
+            + import_guards.CONCENTRATORD + '\n\t$(INSTALL_DIR) $(1)/etc/init.d\n\t$(INSTALL_BIN) ./files/p.init $(1)/' + IMPORTER
+            + '\n\t$(INSTALL_BIN) ./files/x-slot1.init $(1)/etc/init.d/x-slot1\n',
+            import_guards.FEED + 'c/files/c.sh': '# OSI_IMPORT_STAGE_A\n', import_guards.FEED + 'c/files/p.init': WORD,
+            import_guards.FEED + 'c/files/x-slot1.init': WORD}
+
+    def commit(self, changes):
+        for name, text in changes.items():
+            (self.repo/name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo/name).write_text(text)
+        git(self.repo, 'add', '-A')
+        git(self.repo, 'commit', '-qm', 'x')
+        return git(self.repo, 'rev-parse', 'HEAD').decode().strip()
+
+    def setUp(self):
+        super().setUp()
+        self.repo, self.root = self.folder/'repo', self.folder/'root'
+        subprocess.run(['git', 'init', '-q', self.repo], check=True)
+        self.before = self.commit(self.TREE | {import_guards.FEED + 'c/files/c.sh': '# osi-import, without stage A\n'})
+        self.pin = self.commit(self.TREE)
+        for name, value in (('REPO', self.repo), ('START_UP', self.pin)):
+            patch = mock.patch.object(import_guards, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.install(self.pin)
+
+    def install(self, commit):
+        shutil.rmtree(self.root, ignore_errors=True)
+        for place, names in import_guards.start_up_files(commit).items():
+            if '-slot' not in place:
+                (self.root/place).parent.mkdir(parents=True, exist_ok=True)
+                (self.root/place).write_bytes(git(import_guards.REPO, 'show', f'{commit}:{names[0]}'))
+
+    def foreign(self):
+        return import_guards.foreign(self.root, self.pin)
+
+    def test_the_commit_names_the_files_and_their_places(self):
+        self.assertEqual(set(import_guards.start_up_files(self.pin)), {
+            import_guards.LIBRARY, import_guards.FIRST_CHECK, import_guards.BOOTSTRAP, import_guards.CONCENTRATORD,
+            self.SCRIPT, self.IMPORTER, 'etc/init.d/osi-edge', 'etc/init.d/x-slot1'})
+        self.assertEqual(self.foreign(), [])
+
+    def test_each_file_that_is_missing_other_or_a_link_is_foreign(self):
+        for place in import_guards.start_up_files(self.pin):
+            if '-slot' in place:
+                continue
+            path, text = self.root/place, (self.root/place).read_bytes()
+            with self.subTest(place):
+                path.write_bytes(text + b'#')
+                self.assertEqual(self.foreign(), [f'/{place} as in {self.pin}'])
+                path.unlink()
+                self.assertEqual(self.foreign(), [f'/{place} as in {self.pin}'])
+                (self.folder/'aside').write_bytes(text)
+                path.symlink_to(self.folder/'aside')
+                self.assertEqual(self.foreign(), [f'/{place} as in {self.pin}'])
+            path.unlink()
+            path.write_bytes(text)
+
+    def test_a_slot_file_may_be_absent_but_not_other(self):
+        (self.root/'etc/init.d/x-slot1').write_text('start() { :; }\n')
+        self.assertEqual(self.foreign(), [f'/etc/init.d/x-slot1 as in {self.pin}'])
+
+    def test_the_start_up_before_the_pin(self):
+        self.install(self.before)
+        self.assertEqual(self.foreign(), [f'/{import_guards.CONCENTRATORD} as in {self.pin}'])
+        self.assertIn('does not', import_guards.foreign(self.root, self.before)[0])
+        self.assertIn('does not', import_guards.foreign(self.root, '0' * 40)[0])
+
+    def test_a_commit_that_guards_less_is_not_enough(self):
+        for name in (import_guards.LIBRARY, import_guards.FIRST_CHECK, import_guards.BOOTSTRAP):
+            with self.subTest(name):
+                self.pin = self.commit(self.TREE | {self.CONF + name: 'nothing\n'})
+                self.install(self.pin)
+                self.assertEqual(self.foreign(), [f'/{name} in {self.pin}'])
+
+
+class PinnedStartUp(Folder):
+    """The same with the real commit, where the clone has it."""
+    BEFORE = 'bca0e46a7'
+
+    def test_the_start_up_before_it_and_one_unguarded_script_are_refused(self):
+        pin = import_guards.START_UP
+        if import_guards.git('cat-file', '-e', f'{pin}^{{commit}}').returncode \
+                or import_guards.git('cat-file', '-e', f'{self.BEFORE}^{{commit}}').returncode:
+            self.skipTest('the clone does not have the commits')
+        files = import_guards.start_up_files(pin)
+        self.assertLessEqual({f'etc/uci-defaults/{name}' for name in (
+            '94_osi_identityd_enable', '95_osi_bootstrap_enable', '96_osi_server_config', '99_config_chirpstack_ap',
+            '99_set_hostname', '99_set_sx1301_gateway_id')}, set(files))
+        for place, names in files.items():
+            (self.folder/place).parent.mkdir(parents=True, exist_ok=True)
+            (self.folder/place).write_bytes(git(import_guards.REPO, 'show', f'{pin}:{names[0]}'))
+        self.assertEqual(import_guards.foreign(self.folder, pin), [])
+        for place, text in ((import_guards.CONCENTRATORD, git(import_guards.REPO, 'show', f'{self.BEFORE}:{files[import_guards.CONCENTRATORD][0]}')),
+                            ('etc/uci-defaults/96_osi_server_config', b'#!/bin/sh\nexit 0\n')):
+            good = (self.folder/place).read_bytes()
+            (self.folder/place).write_bytes(text)
+            with self.subTest(place):
+                self.assertEqual(import_guards.foreign(self.folder, pin), [f'/{place} as in {pin}'])
+            (self.folder/place).write_bytes(good)
 
 
 class Guards(Folder):
@@ -317,19 +468,6 @@ class Guards(Folder):
                 self.assertEqual(import_guards.missing(self.folder), ['the proof'])
                 proof.return_value = []
 
-    def test_a_start_up_file_with_one_other_byte_is_foreign(self):
-        name = 'etc/init.d/osi-edge'
-        text = subprocess.run(['git', '-C', import_guards.REPO, 'show', f'HEAD:edge/package/files/{name}'], check=True,
-                              capture_output=True, text=True).stdout
-        with tempfile.TemporaryDirectory() as folder, mock.patch.object(import_guards, 'START_UP', 'HEAD'):
-            script = Path(folder)/name
-            script.parent.mkdir(parents=True)
-            script.write_text(text)
-            self.assertEqual(FOREIGN(folder, 'HEAD'), [])
-            script.write_text(text + '#')
-            self.assertEqual(FOREIGN(folder, 'HEAD'), [f'/{name} as in HEAD'])
-            self.assertIn('does not', FOREIGN(folder, '0' * 40)[0])
-
     def test_each_missing_file_is_named(self):
         for name in (import_guards.LIBRARY, import_guards.FIRST_CHECK, import_guards.BOOTSTRAP,
                      *(f'etc/init.d/{n}' for n, _ in import_guards.CLASSES[:import_guards.ALWAYS])):
@@ -352,6 +490,13 @@ class Guards(Folder):
     def test_an_unguarded_script_nobody_listed(self):
         self.put('etc/init.d/other', 'start() {\n\t/usr/bin/chirpstack-mqtt-forwarder &\n}\n')
         self.assertEqual(import_guards.missing(self.folder), ['a guard in /etc/init.d/other, which nobody listed'])
+
+    def test_the_profile_importer_under_another_name(self):
+        text = 'start() {\n\t/usr/bin/chirpstack -c /etc/chirpstack import-device-profiles -d /opt/x\n}\n'
+        self.put('etc/init.d/zzz-chirpstack-device-profiles', text)
+        self.assertEqual(import_guards.missing(self.folder), ['the guard in /etc/init.d/zzz-chirpstack-device-profiles'])
+        (self.folder/'etc/init.d/zzz-chirpstack-device-profiles').rename(self.folder/'etc/init.d/profiles')
+        self.assertEqual(import_guards.missing(self.folder), ['a guard in /etc/init.d/profiles, which nobody listed'])
 
 
 @tools('fuse2fs', 'mtype', 'unshare')

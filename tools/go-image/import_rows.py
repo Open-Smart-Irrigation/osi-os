@@ -84,7 +84,7 @@ def held(b, vm, name):
     return looked
 
 
-def confirm(b, vm, name, clock=True):
+def confirm(b, vm, name, clock=True, outside=None):
     """The whole confirmation by the admin up to the boot after it."""
     signed_in(b, vm)
     if clock:
@@ -92,6 +92,8 @@ def confirm(b, vm, name, clock=True):
     status, body = guest.confirmation(vm)
     if status != 200 or not body.get('digest'):
         raise NotJudged(f'{name}: the list to confirm is not readable: HTTP {status}')
+    if outside:
+        outside.keep()
     status, reason = guest.confirm(vm, body['digest'])
     if not b.gate.check(f'{name}: the confirmation is accepted', status == 200, f'HTTP {status} {reason or ""}'):
         raise NotJudged(f'{name}: not confirmed')
@@ -579,7 +581,7 @@ def other_installations(b):
             held(b, vm, name)
             for when in ('held', 'confirmed'):
                 if when == 'confirmed':
-                    confirm(b, vm, name, clock=bool(want))
+                    confirm(b, vm, name, clock=bool(want), outside=outside)
                 time.sleep(b.POLL_SECONDS)
                 found = sql(vm, 'installation', 'SELECT installation_uuid FROM installation_identity')
                 b.gate.check(f'{name}, {when}: ' + ('the UUID is the old one' if want else 'no UUID was made'), found == want, found)
@@ -743,6 +745,7 @@ def held_day(b):
             reason = guest.json_body(answer).get('error')
             b.gate.check(f'{method} {path}: 409 import_held', (status, reason) == (409, 'import_held'), f'{status} {reason}')
         b.gate.check('the edits changed nothing', guest.farm_counts(vm) == before)
+        outside.keep()
         again(b, vm)
         looked = boot(b, vm, 'second boot', (HELD,), HELD_STATE)
         nothing_due(b, vm, outside, guest.Air(vm), 'second boot', HELD_CLOCKS[1])
@@ -1044,6 +1047,7 @@ def cut_recorded(b):
                      and guest.look(vm).card.import_hold, f'HTTP {status}')
         must(vm, 'let it reach the card', 'sync')
         first = record(vm)
+        outside.keep()
         again(b, vm, cut=True)
         air = guest.Air(vm)
         looked = boot(b, vm, 'after the cut', (HELD,), HELD_STATE)
@@ -1107,6 +1111,7 @@ def cut_confirmation(b, moment):
             at_cut = guest.look(vm)
             b.gate.check(f'{name}: osi-edge stands still and the hold is there', at_cut.card.import_hold
                          and any('State:' in line and 'T' in line.split()[1] for line in told), told[-1])
+            outside.keep()          # osi-edge stands still, so it sends nothing between this and the cut
             again(b, vm, cut=True)
             air = guest.Air(vm)
             looked = guest.settle(vm, (HELD,))
@@ -1168,20 +1173,19 @@ IN_CHIRPSTACK = ('migrations', 'profiles without a tenant', 'own profiles', 'pro
 COUNT_CHIRPSTACK = """SELECT count(*) FROM __diesel_schema_migrations; SELECT count(*) FROM device_profile WHERE tenant_id IS NULL;
 SELECT count(*) FROM device_profile WHERE tenant_id IS NOT NULL; SELECT count(*) FROM device_profile WHERE region<>'EU868';
 SELECT count(*) FROM device_profile WHERE supports_class_c<>0; SELECT count(*) FROM device_profile_template"""
-# Templates of the migrated database that the copy from 0.9 beside it does not have, and the other way round. The second
-# line is the control: the same question about regions that were changed on purpose.
+# Templates of the migrated database that the copy from 0.9 beside it does not have, and the other way round, in every
+# column; 4.20.2 has the same ones in the same order, one with a new name and its old values.
 COMPARE_TEMPLATES = f"""ATTACH '/{farm.OLD_CHIRPSTACK}' AS old;
-CREATE TEMP VIEW now AS SELECT id,name,vendor,region,supports_class_c,payload_codec_script FROM main.device_profile_template;
-CREATE TEMP VIEW was AS SELECT id,name,vendor,region,supports_class_c,payload_codec_script FROM old.device_profile_template;
-SELECT (SELECT count(*) FROM (SELECT * FROM now EXCEPT SELECT * FROM was))+(SELECT count(*) FROM (SELECT * FROM was EXCEPT SELECT * FROM now));
-SELECT count(*) FROM (SELECT id,region||'x' FROM now EXCEPT SELECT id,region FROM was)"""
+CREATE TEMP VIEW now AS SELECT * FROM main.device_profile_template;
+CREATE TEMP VIEW was AS SELECT * FROM old.device_profile_template;
+SELECT (SELECT count(*) FROM (SELECT * FROM now EXCEPT SELECT * FROM was))+(SELECT count(*) FROM (SELECT * FROM was EXCEPT SELECT * FROM now))"""
 
 PROFILE_FILES = 'opt/chirpstack-device-profiles'
 IMPORTED_PROFILES = {'e526b617e4d6b25a8b5a7593d3d7143b4069484e': 1114}     # by SRCREV: what its importer makes on an empty database
 IMPORT_MARK = f"""cd /{PROFILE_FILES} && cat SRCREV && if cmp -s SRCREV SRCREV.lastimport; then echo done; else echo open; fi"""
-# Everything about the farm that ChirpStack holds and that no uplink is needed to compare.
+# Everything about the farm that ChirpStack holds, in every column: without an uplink a start changes none of them.
 OWN_IN_CHIRPSTACK = """SELECT * FROM device_profile WHERE tenant_id IS NOT NULL ORDER BY id;
-SELECT dev_eui,application_id,device_profile_id,name,enabled_class,is_disabled,join_eui,dev_addr,device_session,f_cnt_up FROM device ORDER BY 1;
+SELECT * FROM device ORDER BY 1;
 SELECT * FROM device_keys ORDER BY 1"""
 LISTS = {'/api/devices': ('deveui', 'name', 'type_id', 'irrigation_zone_id'),
          '/api/valves': ('device_eui', 'name', 'zone_id', 'strega_generation', 'schedule_count')}
@@ -1224,6 +1228,11 @@ def catalogue(b):
         found = must(vm, 'provision calls', 'cat /srv/osi-gate-calls').split()
         b.gate.check(f'{name}: osi-edge provision was called for {", ".join(want)}', found == list(want), found)
 
+    def templates():
+        """A check sum of every column of every template. Stage A removes the copy of the 0.9 database at its end."""
+        return must(vm, 'templates', f"sqlite3 -readonly -cmd '.timeout 20000' -cmd '.mode quote' {CHIRPSTACK_DB} "
+                    "'SELECT * FROM device_profile_template ORDER BY id' | sha256sum", 180)
+
     def imported(when):
         """The importer runs in the boot after the confirmation, late in the list of start links."""
         if not gatelib.poll(lambda: guest.look(vm).values['done'] == '1', guest.BOOT_SECONDS, b.STEP):
@@ -1234,6 +1243,7 @@ def catalogue(b):
                      {k: found[k] for k in IN_CHIRPSTACK if k not in ('profiles not EU868', 'profiles of Class C')} == {
                          'migrations': MIGRATIONS, 'profiles without a tenant': IMPORTED_PROFILES[revision],
                          'own profiles': len(farm.PROFILES), 'templates': farm.TEMPLATES}, found)
+        b.gate.check(f'{when}: every template is unchanged', templates() == old)
         now = own_in_chirpstack(vm)
         b.gate.check(f'{when}: the ten profiles, the devices, keys and sessions are unchanged', now == own,
                      f'{len(set(now) ^ set(own))} rows differ')
@@ -1266,7 +1276,7 @@ def catalogue(b):
         if revision not in IMPORTED_PROFILES:
             raise NotJudged(f'no count is known for the profile files {revision}')
         b.gate.check('before the confirmation: the importer has not run', mark == 'open', mark)
-        own = own_in_chirpstack(vm)
+        own, old = own_in_chirpstack(vm), templates()
         lists = listed_farm(b, vm) if b.real_service else None
         if lists:
             b.gate.fact('osi-edge lists', lists)
@@ -1280,10 +1290,14 @@ def catalogue(b):
                 boot(b, vm, when, (), CONFIRMED_STATE)
             imported(when)
         exchange(b, vm, 'after the importer')
-        write_sql(vm, 'change one own profile', "UPDATE device_profile SET uplink_interval=uplink_interval+1 WHERE "
-                  "name='chirpstack_profile_kiwi'", CHIRPSTACK_DB)
-        changed = sum(a != b_ for a, b_ in zip(own[:len(farm.PROFILES)], own_in_chirpstack(vm)))
-        b.gate.check('control: one changed own profile is seen', changed == 1, changed)
+        was = own_in_chirpstack(vm)
+        write_sql(vm, 'change one profile, device and template', "UPDATE device_profile SET uplink_interval=uplink_interval+1 WHERE "
+                  "name='chirpstack_profile_kiwi'; UPDATE device SET skip_fcnt_check=1-skip_fcnt_check WHERE "
+                  f"hex(dev_eui)='{farm.SENSOR}'; UPDATE device_profile_template SET description=description||'x' WHERE "
+                  "id=(SELECT min(id) FROM device_profile_template)", CHIRPSTACK_DB)
+        changed = sum(a != b_ for a, b_ in zip(was, own_in_chirpstack(vm)))
+        b.gate.check('control: one changed own profile and one changed device are seen', changed == 2, changed)
+        b.gate.check('control: one changed template is seen', templates() != old)
 
     name = 'cut between the migration and the key change'
     with b.guest(name, b.root(name, cases.put('usr/bin/osi-edge', COUNTED_EDGE.replace('WAIT', '1'), 0o755))) as vm:
@@ -1291,9 +1305,11 @@ def catalogue(b):
             raise NotJudged('stage A did not come to the key change')
         found = in_chirpstack(name)
         b.gate.check(f'{name}: ChirpStack had migrated everything', found == want, found)
-        other, control = map(int, sql(vm, 'compare templates', COMPARE_TEMPLATES, CHIRPSTACK_DB).split())
-        b.gate.check(f'{name}: every template is as on the 0.9 card', other == 0, other)
-        b.gate.check('control: templates with a changed region are seen', control == farm.TEMPLATES, control)
+        other = int(sql(vm, 'compare templates', COMPARE_TEMPLATES, CHIRPSTACK_DB))
+        b.gate.check(f'{name}: every template is as on the 0.9 card, in every column', other == 0, other)
+        one_less = COMPARE_TEMPLATES.replace('main.device_profile_template', 'main.device_profile_template WHERE rowid>1')
+        other = int(sql(vm, 'compare one template less', one_less, CHIRPSTACK_DB))
+        b.gate.check('control: one template less is seen', other == 1, other)
         for when, cut in (('first boot after the cut', True), ('second boot after the cut', False)):
             again(b, vm, cut=cut)
             spent(b, vm, when)

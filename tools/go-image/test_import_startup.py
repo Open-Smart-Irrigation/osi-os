@@ -69,13 +69,16 @@ class CutConfirmation(unittest.TestCase):
         looked = types.SimpleNamespace(card=types.SimpleNamespace(import_hold=True), state=state, running=set())
         b = types.SimpleNamespace(gate=gate, TRIES=2, POLL_SECONDS=0, root=lambda *_: None, guest=lambda *_, **__: nullcontext(),
                                   cloud=nullcontext)
-        outside = types.SimpleNamespace(silent=lambda g, name: g.check(name + ': the way out', not tries))
+        self.order = []
+        outside = types.SimpleNamespace(silent=lambda g, name: g.check(name + ': the way out', not tries),
+                                        keep=lambda: self.order.append('messages read'))
         guest = types.SimpleNamespace(
             synchronize=lambda _: None, confirmation=lambda _: (200, {'digest': 'x'}), look=lambda _: looked,
             settle=lambda *_: looked, sampler_works=lambda *_: None, Outside=lambda *_: outside,
             Air=lambda _: types.SimpleNamespace(frames=frames, listen=lambda _: frames))
         quiet = {name: mock.DEFAULT for name in ('held', 'signed_in', 'again', 'confirm', 'radio_seen')}
         with mock.patch.multiple(rows, guest=guest, must=lambda *_: told, **quiet) as made:
+            made['again'].side_effect = lambda *_, **__: self.order.append('cut')
             rows.cut_confirmation(b, 'folder')
         return gate, made
 
@@ -87,6 +90,7 @@ class CutConfirmation(unittest.TestCase):
     def test_what_comes_up_after_the_cut_is_judged(self):
         told = 'folder 12\nState:\tT (stopped)'
         self.assertTrue(all(self.run_cut(told)[0].checks.values()))
+        self.assertEqual(self.order, ['messages read', 'cut'])
         # Such a card cannot be released, so nothing shows that a frame would have been seen.
         gate, _ = self.run_cut(told, state=rows.INVALID)
         self.assertTrue(all(gate.checks.values()))

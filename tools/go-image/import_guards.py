@@ -22,6 +22,9 @@ import import_go_guards  # noqa: E402
 REPO = Path(__file__).resolve().parents[2]
 START_UP = 'e17b9682a66a2867b95e3a16038a066ac50248d8'     # the start-up part of item 14b as pinned on 2026-12-23
 LIBRARY, FIRST_CHECK, BOOTSTRAP = 'usr/libexec/osi-import-state.sh', 'etc/uci-defaults/00_osi_import_check', 'etc/init.d/osi-bootstrap'
+CONCENTRATORD = 'lib/functions/chirpstack-concentratord.sh'      # what START_UP changed: no beacons in stage A
+TREES = ('conf/full_raspberrypi_bcm27xx_bcm2712/files/', 'edge/package/files/')
+FEED = 'feeds/chirpstack-openwrt-feed/chirpstack/'
 # Init script -> the class it has to ask for. The first five are on every image; the others count when they are there.
 CLASSES = (('osi-edge', 'edge'), ('chirpstack', 'chirpstack'), ('chirpstack-concentratord', 'concentratord'),
            ('chirpstack-mqtt-forwarder', 'transmit'), ('osi-identityd', 'identityd'),
@@ -29,7 +32,7 @@ CLASSES = (('osi-edge', 'edge'), ('chirpstack', 'chirpstack'), ('chirpstack-conc
            ('chirpstack-mqtt-forwarder-mesh', 'transmit'), ('chirpstack-mqtt-forwarder-slot1', 'transmit'),
            ('chirpstack-mqtt-forwarder-slot2', 'transmit'), ('chirpstack-udp-forwarder', 'transmit'),
            ('chirpstack-udp-forwarder-slot1', 'transmit'), ('chirpstack-udp-forwarder-slot2', 'transmit'),
-           ('chirpstack-gateway-mesh', 'transmit'), ('chirpstack-device-profiles', 'profiles'))
+           ('chirpstack-gateway-mesh', 'transmit'), ('zzz-chirpstack-device-profiles', 'profiles'))
 ALWAYS = 5
 # State -> (holds and manifest name on the card, classes that may start). 5.1 of the design.
 STATES = {
@@ -92,7 +95,7 @@ def words_missing(rootfs):
     known = {name for name, _ in CLASSES}
     for path in sorted((rootfs/'etc/init.d').iterdir()) if (rootfs/'etc/init.d').is_dir() else ():
         if path.is_file() and path.name not in known and re.search(
-                r'/usr/bin/(chirpstack-(concentratord|mqtt-forwarder|udp-forwarder|gateway-mesh)|osi-edge\b)', code(path)) \
+                r'/usr/bin/(chirpstack-(concentratord|mqtt-forwarder|udp-forwarder|gateway-mesh)|osi-edge\b)|import-device-profiles', code(path)) \
                 and path.name != 'osi-bootstrap':
             out.append(f'a guard in /etc/init.d/{path.name}, which nobody listed')
     return out
@@ -127,22 +130,39 @@ def wrong_answers(rootfs):
     return out
 
 
+def git(*words):
+    return subprocess.run(['git', '-C', REPO, *words], capture_output=True)
+
+
+def start_up_files(commit):
+    """{place in the image: its versions in the commit} of every file that the image installs and that knows an import.
+
+    The list comes from the commit, so nobody has to keep it: whatever asks for the state or for stage A has the name in it."""
+    found, names = {}, git('grep', '-l', '-i', '-E', 'osi[-_]import', commit, '--', *TREES, FEED).stdout.decode().splitlines()
+    for name in (n.split(':', 1)[1] for n in names):
+        places = [name.removeprefix(tree) for tree in TREES if name.startswith(tree)]
+        if name.startswith(FEED) and '/files/' in name:         # the Makefile of a package says where its file goes
+            package, file = name.split('/files/', 1)
+            rules = git('show', f'{commit}:{package}/Makefile').stdout.decode()
+            folders = re.findall(r'\$\(INSTALL_DIR\)\s+\$\(1\)/(\S+)', rules)
+            places = [f'{to}/{file}' if to in folders else to for what, to in re.findall(
+                r'\$\(INSTALL_\w+\)\s+\./files/(\S+)\s+\$\(1\)/(\S+)', rules) if what == file]
+        for place in places:
+            found.setdefault(place, []).append(name)
+    return found
+
+
 def foreign(rootfs, commit):
     """The start-up files that are not, byte for byte, those of the commit; the commit has to contain START_UP."""
-    def git(*words):
-        return subprocess.run(['git', '-C', REPO, *words], capture_output=True)
     if git('merge-base', '--is-ancestor', START_UP, commit).returncode:
         return [f'a start-up that contains {START_UP}: {commit} does not']
-    out = []
-    names = git('ls-tree', '-r', '--name-only', commit, 'conf/full_raspberrypi_bcm27xx_bcm2712/files', 'edge/package/files',
-                'feeds/chirpstack-openwrt-feed/chirpstack').stdout.decode().splitlines()
-    for place in (LIBRARY, FIRST_CHECK, BOOTSTRAP, *(f'etc/init.d/{name}' for name, _ in CLASSES)):
-        if not (Path(rootfs)/place).is_file():
-            continue            # words_missing() names what has to be there
-        service = place.rsplit('/', 1)[1]
-        found = [n for n in names if n.endswith(f'/files/{place}') or (
-            n.startswith('feeds/') and n.endswith(f'/files/{service}.init'))]
-        if (Path(rootfs)/place).read_bytes() not in [git('show', f'{commit}:{n}').stdout for n in found]:
+    files = start_up_files(commit)
+    out = [f'/{place} in {commit}' for place in (LIBRARY, FIRST_CHECK, BOOTSTRAP, CONCENTRATORD) if place not in files]
+    for place, names in sorted(files.items()):
+        path = Path(rootfs)/place
+        if '-slot' in place and not path.exists():
+            continue            # for boards with two radio cards; no Raspberry Pi image has it
+        if path.is_symlink() or not path.is_file() or path.read_bytes() not in [git('show', f'{commit}:{n}').stdout for n in names]:
             out.append(f'/{place} as in {commit}')
     return out
 

@@ -25,7 +25,7 @@ INSTALLATION = '3f0a1c52-7d44-4b1e-9a35-0c5d1e2f3a4b'
 OTHER_INSTALLATION = '77777777-7777-4777-8777-777777777777'
 TENANT = '52f14cd4-c6f1-4fbd-8f87-4025e1d49242'       # ChirpStack's own first tenant
 MAC_SUFFIX = '123456'
-SERVER = 'https://cloud.example.invalid'
+SERVER = 'https://cloud.example'         # the gateway's own resolver answers names under .invalid or .test itself
 COPIED = '2026-12-20T10:00:00Z'                       # when the copy was made
 
 

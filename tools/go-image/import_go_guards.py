@@ -4,11 +4,12 @@
 Two things have to be true, and neither is a search for words in the program:
   1. the program is, byte for byte, an accepted release: its SHA-256 is the one the caller names;
   2. this very program behaves so. It runs twice on an invented farm, in the image's own root file system, in a network
-     of its own with a test server and no way out:
-       held      with /etc/osi-import.hold: an edit gets 409 import_held and the server is not asked
+     of its own with a test server and a broker and no way out:
+       held      with /etc/osi-import.hold: an edit gets 409 import_held, and for 40 s after that first answer nobody
+                 asks the server or connects to the cloud's broker
        released  confirmed ten minutes ago: a schedule the cloud made before that is refused with issued_before_import,
                  one it made after that is stored, and the same edit is no longer refused as held
-The second run also shows that the test server does see a gateway that asks.
+The second run also shows that the test server and the broker do see a gateway that asks.
 
   import_go_guards.py ROOTFS SHA256
 """
@@ -19,6 +20,7 @@ from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import socketserver
 import sqlite3
 import subprocess
 import sys
@@ -34,14 +36,14 @@ import gatelib  # noqa: E402
 import import_farm as farm  # noqa: E402
 
 PROGRAM = 'usr/bin/osi-edge'
-EDGE_PORT, CLOUD_PORT = 1880, 18080
-START_SECONDS, WATCH_SECONDS = 60, 40       # osi-edge asks for commands 20 s after its start
+EDGE_PORT, CLOUD_PORT, BROKER_PORT = 1880, 18080, 1884
+START_SECONDS, WATCH_SECONDS = 60, 40       # osi-edge asks for commands 20 s after its start; watched from its first answer
 OLD, NEW = farm.uid(701), farm.uid(702)     # the two schedules of the test server
 EDIT = {'username': 'gate-new', 'password': 'gate-new-password'}
 ENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/root', 'OSI_EDGE_DB': '/data/db/farming.db',
        'OSI_EDGE_HTTP_ADDR': f'127.0.0.1:{EDGE_PORT}', 'OSI_EDGE_MQTT_URL': 'tcp://127.0.0.1:1883',
        'DEVICE_EUI': farm.GATEWAY, 'DEVICE_EUI_SOURCE': 'persisted', 'DEVICE_EUI_CONFIDENCE': 'authoritative',
-       'DEVICE_MQTT_PASSWORD': 'gate4-made-up-mqtt-password', 'OSI_CLOUD_BROKER_URL': 'mqtt://127.0.0.1:1884',
+       'DEVICE_MQTT_PASSWORD': 'gate4-made-up-mqtt-password', 'OSI_CLOUD_BROKER_URL': f'mqtt://127.0.0.1:{BROKER_PORT}',
        'ALLOW_PRIVATE_SERVER_URLS': '1', 'FIRMWARE_VERSION': '1.0.0'}
 SCRIPT = ('printf "listener 1883 127.0.0.1\\nallow_anonymous true\\nuser root\\n" >/tmp/mosquitto.conf; '
           f'mosquitto -d -c /tmp/mosquitto.conf; exec /{PROGRAM}')
@@ -103,41 +105,49 @@ def decided(root, offered):
     return stored, [[str(a.get('commandId')), a.get('reason')] for a in answers if str(a.get('commandId')) in offered]
 
 
-def observe(kind, folder, command, edge_port=EDGE_PORT, cloud_port=CLOUD_PORT):
-    """Run command(card) as osi-edge on a card of this kind, and what was seen of it. Needs both ports for itself."""
+def observe(kind, folder, command, edge_port=EDGE_PORT, cloud_port=CLOUD_PORT, broker_port=BROKER_PORT):
+    """Run command(card) as osi-edge on a card of this kind, and what was seen of it. Needs the three ports for itself."""
     folder = Path(folder)
     cloud = gate6.CutServer(folder/'server')
     cloud.httpd.server_close()          # its handler is used without TLS, on this network's own loopback
     server = ThreadingHTTPServer(('127.0.0.1', cloud_port), cloud.httpd.RequestHandlerClass)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.1}, daemon=True).start()
+    connected = []
+
+    class Broker(socketserver.BaseRequestHandler):      # takes a connection, writes it down and closes it
+        def handle(self):
+            connected.append(time.time())
+    broker = socketserver.ThreadingTCPServer(('127.0.0.1', broker_port), Broker)
+    threading.Thread(target=broker.serve_forever, kwargs={'poll_interval': 0.1}, daemon=True).start()
     root = imported(folder/'card', kind, cloud, server.server_port)
     # The first was made a minute before the confirmation of the released card.
     offered = {str(offer(cloud, OLD, stamp(-660))), str(offer(cloud, NEW, stamp(-60)))}
     seen = {'edit': None, 'stored': [], 'answers': [], 'alive': False}
     with (folder/'log').open('wb') as log:
         process = subprocess.Popen(command(root), stdin=subprocess.DEVNULL, stdout=log, stderr=log)
-        began = time.monotonic()
+        began = ready = time.monotonic()
         try:
             while seen['edit'] is None and process.poll() is None and time.monotonic() - began < START_SECONDS:
                 seen['edit'] = edit(edge_port)
                 time.sleep(0.2)
-            while seen['edit'] and process.poll() is None and time.monotonic() - began < WATCH_SECONDS:
-                stored, answers = decided(root, offered)
-                if kind == 'released' and len({n for n, _ in answers}) >= 2:
-                    break
+            ready = time.monotonic()        # a slow start takes nothing from the watch
+            while seen['edit'] and process.poll() is None and time.monotonic() - ready < WATCH_SECONDS:
                 time.sleep(0.5)
-            stored, seen['answers'] = decided(root, offered)
-            seen['stored'] = sorted(stored)
             seen['alive'] = process.poll() is None
+            watched = time.monotonic() - ready
         finally:
             process.kill()
             process.wait()
             server.shutdown()
             server.server_close()
-    asked = [r['at'] - began for r in cloud.received]
-    polls = [r['at'] - began for r in cloud.sent('/pending-commands')]
-    return seen | {'watched': round(time.monotonic() - began, 1), 'requests': len(asked),
+            broker.shutdown()
+            broker.server_close()
+    # Read only now: locks do not reach through the overlay, and a reader from outside makes osi-edge lose a command.
+    stored, seen['answers'] = decided(root, offered)
+    seen['stored'] = sorted(stored)
+    polls = [r['at'] - ready for r in cloud.sent('/pending-commands')]
+    return seen | {'watched': round(watched, 1), 'requests': len(cloud.received), 'broker': len(connected),
                    'first poll': round(min(polls), 1) if polls else None,
                    'log': (folder/'log').read_text(errors='replace')[-400:]}
 
@@ -153,8 +163,11 @@ def judge(held, released):
         return out
     if released['first poll'] is None or held['watched'] < released['first poll'] + 5:
         out.append('the proof itself: the test server did not see a confirmed gateway ask for commands in time')
-    if tuple(held['edit']) != (409, 'import_held') or held['requests'] or held['stored'] or held['answers']:
-        out.append(f'osi-edge does not obey the held state: edit {held["edit"]}, {held["requests"]} request(s) to the server')
+    if not released['broker']:
+        out.append('the proof itself: the broker did not see a confirmed gateway connect')
+    if tuple(held['edit']) != (409, 'import_held') or held['requests'] or held['broker'] or held['stored'] or held['answers']:
+        out.append(f'osi-edge does not obey the held state: edit {held["edit"]}, {held["requests"]} request(s) to the server, '
+                   f'{held["broker"]} connection(s) to the broker')
     if tuple(released['edit']) == (409, 'import_held'):
         out.append('the held state of osi-edge does not end with the hold')
     if NEW not in released['stored']:

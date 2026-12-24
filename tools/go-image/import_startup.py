@@ -165,7 +165,7 @@ def no_instance_left(b):
         if not gatelib.poll(lambda: guest.look(vm).values['done'] == '1', guest.BOOT_SECONDS, b.STEP):
             raise NotJudged('the card does not finish its start')
         there = must(vm, 'services', 'ls /etc/init.d').split()
-        services = [name for name, _ in import_guards.CLASSES if name in there and name != 'chirpstack-device-profiles']
+        services = [name for name, _ in import_guards.CLASSES if name in there and name != 'zzz-chirpstack-device-profiles']
         must(vm, 'switch all on', f'for s in {" ".join(services)}; do uci -q get $s.@global[0] >/dev/null && '
              '{ uci set $s.@global[0].enabled=1; uci commit $s; }; done; true')
         commands = {}

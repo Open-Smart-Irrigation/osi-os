@@ -366,7 +366,11 @@ class Emulator(Bench):
         super().__init__(gate, args)
         gate.deviation('STAND-IN: the cards are written by import_card.py, not by scripts/card-import')
         self.lacking = None         # import_guards.missing(), asked once
-        self.rootfs = import_card.unpack_root(args.image, self.scratch/'rootfs')     # the guards of what boots, no other's
+        # One private copy of the image: what is checked here is what every card is written from.
+        self.image = self.raw_image()
+        if gatelib.sha256(args.image) != gate.digest:
+            raise NotJudged('the image changed while it was copied')
+        self.rootfs = import_card.unpack_root(self.image, self.scratch/'rootfs')
         self.image_files, self.image_root = (self.rootfs,), self.rootfs
         if args.host_tool and args.old_image:
             self.host_tool(import_card.unpack_root(args.old_image, self.scratch/'rootfs-0.9'), self.rootfs)
@@ -561,15 +565,17 @@ def main(argv=None):
         board = dataclasses.replace(board, radio_regions=(a.region,))
 
     def body(gate):
-        bench = (StandIn if a.stand_in else Emulator)(gate, a)
+        scratch = gate.out/'scratch'
         try:
+            bench = (StandIn if a.stand_in else Emulator)(gate, a)
             bench.need_catalogue()
             if not a.stand_in:
                 bench.need_guards()         # before any row: some write cards without booting them
             run_rows(gate, bench, a.rows)
         finally:
+            (scratch/'image.raw').unlink(missing_ok=True)
             if not a.keep:
-                import_gateway.discard(bench.scratch)
+                import_gateway.discard(scratch)
     return Gate('4 card import', board, a.image, a.out).run(body)
 
 

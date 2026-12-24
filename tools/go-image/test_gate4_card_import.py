@@ -60,9 +60,9 @@ class Rows(unittest.TestCase):
 
 # A small osi-edge: it holds an import and knows the age of a command, unless a word on its first line says otherwise.
 EDGE = """# WITHOUT
-import datetime, http.server, json, sqlite3, sys, threading, time, urllib.request
+import datetime, http.server, json, socket, sqlite3, sys, threading, time, urllib.request
 from pathlib import Path
-root, port, cloud = Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+root, port, cloud, broker = Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3], int(sys.argv[4])
 without = open(__file__).readline()
 held = (root/'etc/osi-import.hold').exists() and 'held' not in without
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -74,10 +74,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+if 'slow' in without: time.sleep(9)
 server = http.server.ThreadingHTTPServer(('127.0.0.1', port), Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 time.sleep(0.5)
-if held: time.sleep(60)
+if not held or 'broker' in without: socket.create_connection(('127.0.0.1', broker)).close()
+if held and 'polls' not in without: time.sleep(60)
 db = sqlite3.connect(root/'data/db/farming.db')
 token, = db.execute("SELECT server_sync_token FROM users WHERE auth_mode='server'").fetchone()
 confirmed = root/'data/osi-import/confirmed.json'
@@ -124,6 +126,7 @@ class NoCardWithoutGuards(unittest.TestCase):
         self.program.parent.mkdir(parents=True)
         (self.folder/'image').write_bytes(b'image')
         self.catalogue = small_catalogue(self.folder/'catalogue.sqlite')
+        self.unpacked, self.cards, self.left = lambda image: None, set(), None
 
     def run_gate(self, program=None, named=None, rows=('cut a', '8', '12')):
         """(exit code, cards written, guests started, why it was not judged)."""
@@ -133,12 +136,19 @@ class NoCardWithoutGuards(unittest.TestCase):
             named = gatelib.sha256(self.program)
 
         def observe(rootfs, kind, folder):
-            port, cloud = free_port(), free_port()
+            port, cloud, broker = free_port(), free_port(), free_port()
             return import_go_guards.observe(kind, folder, lambda root: [
-                sys.executable, self.program, root, str(port), f'http://127.0.0.1:{cloud}'], port, cloud)
+                sys.executable, self.program, root, str(port), f'http://127.0.0.1:{cloud}', str(broker)], port, cloud, broker)
+        def unpack(image, folder):
+            self.unpacked(image)
+            return self.folder/'root'
+
+        def card(image, *_, **__):
+            self.cards.add(Path(image).read_bytes())
+            raise RuntimeError('a card is written')
         out = Path(tempfile.mkdtemp(dir=self.folder))
-        with mock.patch.object(gate4.import_card, 'unpack_root', return_value=self.folder/'root'), \
-                mock.patch.object(gate4.import_card, 'write_card', side_effect=RuntimeError('a card is written')) as write, \
+        with mock.patch.object(gate4.import_card, 'unpack_root', side_effect=unpack), \
+                mock.patch.object(gate4.import_card, 'write_card', side_effect=card) as write, \
                 mock.patch.object(gate4.gatelib, 'start_guest', side_effect=RuntimeError('a guest starts')) as start, \
                 mock.patch.multiple(import_guards, words_missing=lambda _: [], foreign=lambda *_: [], wrong_answers=lambda _: []), \
                 mock.patch.object(farm, 'TEMPLATES', 2), \
@@ -147,7 +157,7 @@ class NoCardWithoutGuards(unittest.TestCase):
             code = gate4.main(['--image', str(self.folder/'image'), '--board', 'pi5', '--out', str(out/'run'),
                                *(['--edge-sha256', named] if named else []),
                                *(['--catalogue', str(self.catalogue)] if self.catalogue else []), '--rows', *rows])
-        result = json.loads((out/'run/result.json').read_text())
+        result, self.left = json.loads((out/'run/result.json').read_text()), (out/'run/scratch').exists()
         return code, write.call_count, start.call_count, str(result['not_judged'])
 
     def refused(self, reason, *arguments):
@@ -161,6 +171,12 @@ class NoCardWithoutGuards(unittest.TestCase):
 
     def test_an_osi_edge_without_the_age_guard(self):
         self.refused('does not refuse a cloud command from before', EDGE.replace('WITHOUT', 'age'))
+
+    def test_a_held_osi_edge_that_starts_slowly_and_then_asks_the_server(self):
+        self.refused(', 1 request(s) to the server', EDGE.replace('WITHOUT', 'slow polls'))
+
+    def test_a_held_osi_edge_that_connects_to_the_broker(self):
+        self.refused(', 0 request(s) to the server, 1 connection(s) to the broker', EDGE.replace('WITHOUT', 'broker'))
 
     def test_a_file_that_only_has_the_two_names(self):
         self.refused('osi-edge does not run', 'import_held\nissued_before_import\n')
@@ -176,6 +192,33 @@ class NoCardWithoutGuards(unittest.TestCase):
         code, written, _, why = self.run_gate(EDGE)
         self.assertGreater(written, 0, why)
         self.assertNotIn('no card was written', why)
+
+    def test_cards_are_written_from_the_bytes_that_were_checked(self):
+        checked = []
+
+        def swap(image):
+            checked.append(Path(image).read_bytes())
+            (self.folder/'image').write_bytes(b'another image')
+        self.unpacked = swap
+        _, written, _, why = self.run_gate(EDGE)
+        self.assertGreater(written, 0, why)
+        self.assertEqual((checked, self.cards, self.left), ([b'image'], {b'image'}, False))
+
+    def test_an_image_that_changes_while_it_is_copied(self):
+        def expand(image, target):
+            target.write_bytes(Path(image).read_bytes())
+            Path(image).write_bytes(b'another image')
+        with mock.patch.object(gate4.import_card, 'expand_image', side_effect=expand):
+            code, written, started, why = self.run_gate(EDGE)
+        self.assertEqual((code, written, started, self.left), (2, 0, 0, False), why)
+        self.assertIn('the image changed while it was copied', why)
+
+    def test_an_image_that_cannot_be_unpacked_leaves_no_copy(self):
+        def broken(image):
+            raise NotJudged('the image cannot be unpacked')
+        self.unpacked = broken
+        code, written, started, why = self.run_gate(EDGE)
+        self.assertEqual((code, written, started, self.left), (2, 0, 0, False), why)
 
     def test_no_card_without_the_profile_catalogue(self):
         for name, catalogue in {

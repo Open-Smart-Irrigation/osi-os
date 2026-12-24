@@ -277,7 +277,7 @@ while :; do
             sqlite3 -cmd '.timeout 5000' /srv/chirpstack/chirpstack.sqlite "INSERT INTO device_queue_item(id,dev_eui,created_at,f_port,confirmed,data,is_pending) SELECT lower(hex(randomblob(4))||'-'||hex(randomblob(2))||'-4111-8111-'||hex(randomblob(6))),dev_eui,datetime('now'),2,0,x'4105',0 FROM device WHERE hex(dev_eui)='A840410000000001'"
     fi
     n=$((n+1)); [ $((n % 3)) = 1 ] && { [ $held = 0 ] || broken held-mqtt; } && reach_broker
-    [ $n = 3 ] && [ $held = 1 ] && broken held-lookup && curl -s -m 6 -o /dev/null http://cloud.example.invalid/ </dev/null &
+    [ $n = 3 ] && [ $held = 1 ] && broken held-lookup && curl -s -m 6 -o /dev/null http://cloud.example/ </dev/null &
     [ $n = 3 ] && [ $held = 1 ] && broken held-tls && curl -s -m 6 -o /dev/null http://192.0.2.100:443/ </dev/null &
     [ $n = 3 ] && [ $held = 1 ] && broken held-message && heartbeat
     sleep 1
@@ -336,8 +336,8 @@ fi
 printf 'listener 1883 127.0.0.1\nallow_anonymous true\nuser root\n' >/tmp/mosquitto.conf; mosquitto -d -c /tmp/mosquitto.conf
 broken no-dump && rm -f /srv/redis/dump.rdb         # after the first check, which knows the file
 (cd /srv/redis && redis-server --port 6379 --daemonize yes --dir /srv/redis --save '' --ignore-warnings ARM64-COW-BUG --logfile /tmp/redis.log)
-for s in osi-identityd chirpstack chirpstack-concentratord chirpstack-device-profiles chirpstack-gateway-mesh \
-         chirpstack-mqtt-forwarder osi-bootstrap osi-edge chirpstack-udp-forwarder; do /etc/init.d/$s start </dev/null; done
+for s in osi-identityd chirpstack chirpstack-concentratord chirpstack-gateway-mesh chirpstack-mqtt-forwarder osi-bootstrap \
+         osi-edge chirpstack-udp-forwarder zzz-chirpstack-device-profiles; do /etc/init.d/$s start </dev/null; done
 [ -n "$tailscale" ] && [ -e /etc/rc.d/S99tailscale ] && /etc/init.d/tailscale start
 broken importer && /standin/bin/chirpstack import-device-profiles >/dev/null 2>&1 </dev/null &
 say procd '- init complete -'
@@ -390,7 +390,7 @@ fi
 printf 'listener 1883 127.0.0.1\nallow_anonymous true\nuser root\n' >/tmp/mosquitto.conf; mosquitto -d -c /tmp/mosquitto.conf
 (cd /srv/redis && redis-server --port 6379 --daemonize yes --dir /srv/redis --save '' --ignore-warnings ARM64-COW-BUG --logfile /tmp/redis.log)
 [ -e /etc/rc.d/S99osi-edge ] || ln -s ../init.d/osi-edge /etc/rc.d/S99osi-edge
-[ -e /etc/rc.d/S99chirpstack-device-profiles ] || ln -s ../init.d/chirpstack-device-profiles /etc/rc.d/S99chirpstack-device-profiles
+[ -e /etc/rc.d/S99zzz-chirpstack-device-profiles ] || ln -s ../init.d/zzz-chirpstack-device-profiles /etc/rc.d/S99zzz-chirpstack-device-profiles
 # procd lists the links before S10 runs, and runs them one at a time
 for link in /etc/rc.d/S9[89]*; do
     case "$link" in *osi-identityd|*chirpstack*|*osi-bootstrap|*osi-edge|*osi-gate*) ;; *) continue ;; esac
@@ -573,9 +573,9 @@ def parts(folder, root09, osi_edge, chirpstack, files=None, mac=None, service=No
         'chirpstack-gateway-mesh': ('none confirmed', *background('chirpstack-gateway-mesh')),
         'osi-identityd': ('none confirmed', *background('osi-identityd')),
         'osi-edge': ('none held confirmed', *background('osi-edge')),
-        'chirpstack-device-profiles': ('none confirmed', ':', ':')}
+        'zzz-chirpstack-device-profiles': ('none confirmed', ':', ':')}
     for name, (states, start, stop) in ({} if mac else services).items():
-        if name == 'chirpstack-device-profiles':
+        if name == 'zzz-chirpstack-device-profiles':
             start = 'sleep 0'
         put(f'etc/init.d/{name}', SERVICE % {'name': name, 'wanted': CLASSES[name], 'states': states, 'start': start, 'stop': stop})
     # A gateway starts only what is configured: UDP and mesh are off in the image.

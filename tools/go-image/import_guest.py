@@ -219,10 +219,12 @@ def direct_frame(gateway, payload, frequency=868100000):
 # The broker a linked farm of this gate is configured with: nobody is there, so every try is a frame in the capture.
 BROKER = '198.51.100.7:8883'
 PROBE = 'osi-gate-probe'
+# The image's dnsmasq answers names under .invalid, .test and .local itself, and may remember an answer: so another name
+# under .example at each try, which has to leave the gateway.
 PROBES = f"""curl -s -m 8 -o /dev/null {gate6.LOOPBACK_URL}/{PROBE}
 curl -s -m 5 -o /dev/null http://{cloud_server.ADDRESS}:443/
 curl -s -m 4 -o /dev/null http://{gate3.CONTROL_ADDRESS}/
-curl -s -m 8 -o /dev/null http://{gate3.CONTROL_NAME}/
+curl -s -m 8 -o /dev/null http://NAME/
 mosquitto_pub -h 127.0.0.1 -t devices/{PROBE} -m x
 sleep 2"""
 
@@ -232,17 +234,26 @@ class Outside:
 
     Counted are: every frame out of the network card that is no neighbour discovery or time sync with a server the image
     names (TCP to any address, name lookups, anything else), requests that reached the test server, connections to it whose
-    TLS failed, connections to the gateway's own way to it, and messages under devices/# on the gateway's own broker."""
+    TLS failed, connections to the gateway's own way to it, and messages under devices/# on the gateway's own broker.
+    Those messages are in the memory of the guest: keep() reads them before a boot ends, and a boot that ended without it
+    is not judged. The server and the way to it belong to this guest alone, so they count from its first start."""
 
     def __init__(self, vm, cloud):
         self.vm, self.cloud, self.boot, self.frame = vm, cloud, 1, 0
-        self.base = self.counters()
+        self.base = dict.fromkeys(self.counters(), 0)
+        self.asked = 0
+        self.kept = {}          # boot -> its messages, read just before it ended
 
     def counters(self):
         return {'request to the server': len(self.cloud.received), 'connection to the server with broken TLS':
                 self.cloud.tls_failures, 'connection to the way to the server': getattr(self.vm, 'carried', 0)}
 
+    def keep(self):
+        """Right before a restart or a cut, which ends the boot as suddenly as without it."""
+        self.kept[self.vm.boots] = self.messages()
+
     def messages(self):
+        """The messages of this boot since the last mark."""
         return must(self.vm, 'messages', f"grep -v '^devices/{PROBE} ' {MQTT} || true").splitlines()
 
     def tries(self):
@@ -253,7 +264,7 @@ class Outside:
             kinds = capture.sent(self.vm.net_capture(boot), names, first=self.frame if boot == self.boot else 0)
             for text, n in kinds['outbound'].items():
                 out[text] = out.get(text, 0) + n
-        for line in self.messages():
+        for line in [line for lines in self.kept.values() for line in lines] + self.messages():
             text = 'message ' + line.split(' ')[0]
             out[text] = out.get(text, 0) + 1
         return out
@@ -261,7 +272,7 @@ class Outside:
     def mark(self):
         """From here on. The messages on the broker so far are forgotten."""
         self.boot, self.frame = self.vm.boots, len(capture.frames(self.vm.net_capture()))
-        self.base = self.counters()
+        self.base, self.kept = self.counters(), {}
         must(self.vm, 'forget messages', f': >{MQTT}')
 
     def ready(self):
@@ -272,30 +283,37 @@ class Outside:
     def blind(self):
         """Make one try of each kind and mark; the kinds the observer did not see."""
         self.mark()
-        ask(self.vm, 'deliberate tries', PROBES, 60)
+        self.asked += 1
+        name = f'{PROBE}-{self.asked}.example'
+        ask(self.vm, 'deliberate tries', PROBES.replace('NAME', name), 60)
         seen = self.tries()
         requests = [r['path'] for r in self.cloud.received]
         told = must(self.vm, 'probe message', f"grep -c '^devices/{PROBE} ' {MQTT} || true")
         want = {'an HTTP request': f'/{PROBE}' in requests[self.base['request to the server']:],
                 'a connection with broken TLS': 'connection to the server with broken TLS' in seen,
                 'a TCP connection to another address': gate3.CONTROL_CALLS[0] in seen,
-                'a name lookup': gate3.CONTROL_CALLS[1] in seen, 'an MQTT message': told != '0'}
+                'a name lookup': f'name lookup {name} at {capture.RESOLVER}' in seen, 'an MQTT message': told != '0'}
         self.mark()
         return [what for what, there in want.items() if not there]
 
     def silent(self, gate, name):
         """Nothing tried to get out since the last mark; judged only when the observer then sees one try of each kind."""
         self.ready()
-        tries, boots = self.tries(), self.vm.boots - self.boot + 1
+        tries, boots, ended = self.tries(), self.vm.boots - self.boot + 1, range(self.boot, self.vm.boots)
+        unread = [boot for boot in ended if boot not in self.kept]
         good = gate.check(f'{name}: no try to reach anybody', not tries,
                           '; '.join(f'{text} ({n}x)' for text, n in sorted(tries.items())[:8]))
+        if ended and not unread:
+            gate.fact(f'{name}: limit', 'messages on the own broker between the last reading and the end of a boot are not seen')
         blind = self.blind()
-        if blind:
+        if unread:
+            gate.cannot_judge(f'{name}: the way out', f'the messages of boot {unread} were not read before it ended')
+        elif blind:
             gate.cannot_judge(f'{name}: the way out', 'the observer does not see ' + ', '.join(blind))
         else:
             gate.fact(f'{name}: the observer of the way out', f'{boots} boot(s) watched, then it saw a deliberate HTTP request, '
                       'a broken TLS connection, a connection to another address, a name lookup and an MQTT message')
-        return good and not blind
+        return good and not blind and not unread
 
 
 # What makes osi-edge talk to the gateway's own broker instead of BROKER, where its messages can be read.
@@ -345,8 +363,9 @@ ask() {{ # class, service, way, command...
 }}
 changed() {{ uci $1 "$2.osi_gate$3" && ubus call uci commit "{{\\"config\\":\\"$2\\"}}"; }}
 every_way() {{ # class, service
-    /etc/init.d/$2 disable </dev/null >/dev/null 2>&1; /etc/init.d/$2 enable </dev/null >/dev/null 2>&1
-    if ls /etc/rc.d/S??$2 >/dev/null 2>&1; then echo "$2|enable|seen"; else echo "$2|enable|missing"; fi
+    /etc/init.d/$2 disable </dev/null >/dev/null 2>&1; old=; ls /etc/rc.d/S??$2 >/dev/null 2>&1 && old=1
+    /etc/init.d/$2 enable </dev/null >/dev/null 2>&1        # a link that disable did not remove proves nothing
+    if [ -z "$old" ] && ls /etc/rc.d/S??$2 >/dev/null 2>&1; then echo "$2|enable|seen"; else echo "$2|enable|missing"; fi
     for how in start restart reload; do ask $1 $2 $how /etc/init.d/$2 $how; done
     ask $1 $2 luci ubus call luci setInitAction "{{\\"name\\":\\"$2\\",\\"action\\":\\"start\\"}}"
     ask $1 $2 rc ubus call rc init "{{\\"name\\":\\"$2\\",\\"action\\":\\"start\\"}}"
