@@ -32,8 +32,9 @@ jobs:
         working-directory: tools/go-image
         run: |
           set -o pipefail
-          # The commands below and in the next step must name every test file. A name in a comment does not count.
-          sed -n '/^ *[A-Z0-9_= ]*python3 -m unittest/,+1p' ../../.github/workflows/go-image.yml > "$OSI_TEST_SCRATCH/commands"
+          # The commands below and in the next step must name every test file. A name in a comment or on another line does not count.
+          sed 's/#.*//' ../../.github/workflows/go-image.yml |
+            awk '/python3 -m unittest/ { print; while (/\\$/ && (getline) > 0) print }' > "$OSI_TEST_SCRATCH/commands"
           for f in test_*.py; do grep -qw "${f%.py}" "$OSI_TEST_SCRATCH/commands" || { echo "no step runs $f"; exit 1; }; done
           python3 --version
           python3 -m unittest -v test_offline test_guest_gates test_run_gates test_network \
