@@ -158,6 +158,51 @@ class Case(unittest.TestCase):
         return gate
 
 
+class SystemLog(Case):
+    def stop(self, logs, squashfs=b'hsqs', with_gate=True):
+        """Stop a guest whose card has these logs; the names kept, the card must be gone."""
+        self.runs += 1
+        work = self.dir/f'guest{self.runs}'
+        work.mkdir()
+        root, used = 1 << 20, 100_000
+        card = bytearray(4 << 20)
+        card[446 + 16 + 8:446 + 16 + 12] = (root // 512).to_bytes(4, 'little')
+        card[root:root + 48] = squashfs.ljust(40, b'\0') + used.to_bytes(8, 'little')
+        (work/'sd.img').write_bytes(card)
+        overlay = root + 131072  # 100,000 bytes end in the second 64 KiB
+        subprocess.run(['mke2fs', '-q', '-F', '-t', 'ext4', '-E', f'offset={overlay}', work/'sd.img', '2M'], check=True)
+        commands = ['mkdir /upper', 'mkdir /upper/data', 'mkdir /upper/data/log']
+        for name, text in logs.items():
+            (work/'source').write_text(text)
+            subprocess.run(['debugfs', '-w', '-f', '-', f'{work}/sd.img?offset={overlay}'], check=True, capture_output=True,
+                           input='\n'.join(commands + [f'write {work}/source /upper/data/log/{name}']).encode())
+            commands = []
+            (work/'source').unlink()
+        vm = mock.Mock(work=work)
+        self.gate(lambda gate: (gate.check('x', True), gatelib.stop_guest(vm, gate if with_gate else None)))
+        vm.stop.assert_called_once_with()
+        self.assertFalse((work/'sd.img').exists())
+        return {p.name: p.read_text() for p in work.iterdir()}
+
+    def test_both_files_are_kept(self):
+        logs = {'osi-system.log.old': 'older\n', 'osi-system.log': 'frame received\n' * 9000}
+        self.assertEqual(self.stop(logs), logs)
+        self.assertEqual((self.result['exit'], self.open), (0, []))
+
+    def test_control_a_run_without_its_log_is_not_judged(self):
+        for logs, squashfs, why in (({}, b'hsqs', 'not on the card'), ({'osi-system.log': ''}, b'hsqs', 'not on the card'),
+                                    ({'osi-system.log.old': 'older\n'}, b'hsqs', 'not on the card'),
+                                    ({'osi-system.log': 'x\n'}, b'none', 'no squashfs')):
+            with self.subTest(logs=logs, squashfs=squashfs):
+                self.stop(logs, squashfs)
+                self.assertEqual(self.result['exit'], 2)
+                self.assertIn(why, self.open[0])
+
+    def test_other_guests_may_have_none(self):
+        self.stop({}, with_gate=False)
+        self.assertEqual((self.result['exit'], self.open), (0, []))
+
+
 class Gate2(Case):
     def run2(self, grew=True, restarts_needed=1, send=None, **changes):
         def booted(vm):

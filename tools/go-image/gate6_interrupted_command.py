@@ -113,7 +113,7 @@ def run_with_server(name, board, args, body):
                     json.dumps(cloud.received, indent=1, default=str) + '\n')
                 if vm is not None:
                     try:
-                        gatelib.stop_guest(vm)
+                        gatelib.stop_guest(vm, gate)
                     finally:
                         # The card holds the changes of the gate; only the kernel files next to it may stay.
                         cards = [p.name for p in gate.out.rglob('*.img') if not p.name.startswith(('kernel', 'initramfs'))]

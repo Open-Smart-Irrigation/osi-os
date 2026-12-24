@@ -423,7 +423,7 @@ def main(argv=None):
         try:
             judge(gate, vm, a.rewrite_profile_region)
         finally:
-            gatelib.stop_guest(vm)
+            gatelib.stop_guest(vm, gate)
     return Gate('2 fresh boot', BOARDS[a.board], a.image, a.out).run(body)
 
 

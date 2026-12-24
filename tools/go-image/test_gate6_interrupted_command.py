@@ -494,8 +494,8 @@ esac""")
 
     def test_control_the_changed_card_must_go(self):
         """The real run around a stand-in guest whose stop leaves the card or takes it away."""
-        for stop, red in ((lambda vm: None, ['the changed card is deleted']),
-                          (lambda vm: (self.out/'guest/sd.img').unlink(), [])):
+        for stop, red in ((lambda vm, gate: None, ['the changed card is deleted']),
+                          (lambda vm, gate: (self.out/'guest/sd.img').unlink(), [])):
             self.out = self.root/f'run{len(red)}'
 
             def start(gate, args, cls):

@@ -30,6 +30,12 @@ The runner takes a result only when it fits: the gate's name starts with its key
 - `findings`: behaviour of the image that somebody has to decide on.
 - `not_judged`: checks without an answer. One of them is enough for exit 2 when nothing failed.
 
+Gates 2, 5, 6 and 7 copy `/data/log/osi-system.log` and its rotated `.old` file from the card into the guest folder before they delete the card, after a green run too. A run without that log is not judged. The last half minute of the guest may be missing in it. When a simulated uplink is not stored, look there for the frame:
+
+- Concentratord has no `Frame received` line with its counter: the frame was lost before ChirpStack.
+- The line is there, and ChirpStack's `Deduplication error` with `Zero items in collect set` follows for the same uplink: the known limit of ChirpStack in [the build guide](../../docs/build/building-firmware.md#known-limits-of-10). One repeat of the gate is allowed.
+- Any other loss is a finding about the image.
+
 `gatelib.commission(vm, gate, region)` takes a blank card to a provisioned gateway for the gates that start there. `cloud_server.CloudServer` is the isolated cloud: `queue(kind, payload, **outer)` leaves a command, with `outer` for fields beside the payload such as `eventUuid`, `effectKey` and the lease, `answers(id)` returns what the gateway answered. A guest reaches it as `https://192.0.2.100`; the emulator starts `relay.py` for each connection.
 
 ## The test link of gates 5 to 7

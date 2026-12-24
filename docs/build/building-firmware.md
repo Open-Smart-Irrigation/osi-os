@@ -313,6 +313,19 @@ There is no tested way yet to update a 1.0 gateway in place. `sysupgrade` does n
 
 The image therefore hides LuCI's page "Backup / Flash Firmware" with `usr/share/luci/menu.d/zz-osi-no-flash-page.json`. LuCI reads the menu files in name order, and the last entry for a page decides. The page is hidden, not removed: its file is still in LuCI's package, and its address answers 404. "Perform reset", which would erase the farm data too, was on that page. So were the download and the restore of the settings backup; they are hidden with it. The commands `sysupgrade` and `firstboot` still work over SSH. `verify-go-image.sh --rootfs` checks the built image for all of this.
 
+### Known limits of 1.0
+
+A gateway that stalls for more than about 200 ms can lose a single uplink. ChirpStack puts a received frame into Redis for 400 ms, waits 200 ms for copies from other gateways and then reads it back; if that read comes too late, the entry has expired and ChirpStack drops the frame. OSI OS 0.9 has the same code (4.12.1 and 4.20.2 compared). It was seen in the emulator at half speed, not on a board.
+
+The bench test on a real Pi 4 and on a real Pi 5 counts it. The first number is the frames lost this way, the second all frames received in the same log, which holds at most two files of 2 MiB:
+
+```bash
+cat /data/log/osi-system.log* | grep -c 'Zero items in collect set'
+cat /data/log/osi-system.log* | grep -c 'Frame received, uplink_id'
+```
+
+Record both numbers. One or more in the first is a finding to report before the image goes further.
+
 ### Known red on foundation/1.0, and why
 
 Up to 2026-12-21 no workflow had run on `foundation/1.0` or `edge/rewrite`. Since then a push to `foundation/1.0` starts the hygiene scan (`doc-hygiene.yml`), the GUI checks (`typecheck.yml`, `ui-core.yml`, `history-uplot-core.yml`) and the tests of the image's gates and first-boot scripts (`go-image.yml`). The triggers of the other workflows name only `main`, `master` and one old release branch, and a pull request into these branches starts nothing at all. The list below was measured by hand on 2026-12-21, at `dda592c6`, by running each step of the 21 workflows on a workstation. Of 367 steps, 238 fail because of what this branch is, 96 pass, 2 could not run there, and 31 were left out (package installs, pull-request steps, browsers, other shells).

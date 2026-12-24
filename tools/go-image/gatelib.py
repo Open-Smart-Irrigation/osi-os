@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 import shlex
 import socket
+import subprocess
 import sys
 import time
 
@@ -330,9 +331,42 @@ def start_guest(gate, args, cls=None, work='guest', **options):
     return vm
 
 
-def stop_guest(vm):
-    """End the run and drop the card copies; the logs stay."""
+def keep_system_log(card, folder):
+    """Copy /data/log/osi-system.log* off a stopped card into the folder; the names copied.
+
+    The card is about to be deleted, so its journal is replayed in place. What the guest wrote in
+    its last half minute may not have reached the card.
+    """
+    with card.open('rb') as f:
+        f.seek(446 + 16 + 8)
+        root = int.from_bytes(f.read(4), 'little') * 512
+        f.seek(root)
+        squashfs = f.read(48)
+        if squashfs[:4] != b'hsqs':
+            raise ValueError('no squashfs in the second partition')
+    # OpenWrt puts the overlay behind the squashfs, at the next 64 KiB.
+    overlay = f'{card}?offset={root + -(-int.from_bytes(squashfs[40:48], "little") // 65536) * 65536}'
+    subprocess.run(['e2fsck', '-fy', overlay], capture_output=True, timeout=300)  # exits 1 after a repair
+    kept = []
+    for name in ('osi-system.log.old', 'osi-system.log'):
+        out = folder/name
+        subprocess.run(['debugfs', '-R', f'dump /upper/data/log/{name} "{out}"', overlay], capture_output=True, timeout=300)
+        if out.is_file() and out.stat().st_size:
+            kept.append(name)
+        else:
+            out.unlink(missing_ok=True)
+    return kept
+
+
+def stop_guest(vm, gate=None):
+    """End the run and drop the card copies; the logs stay. With a gate, a run without its system log is not judged."""
     vm.stop()
+    try:
+        kept, why = keep_system_log(vm.work/'sd.img', vm.work), 'not on the card'
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        kept, why = [], f'{type(error).__name__}: {error}'
+    if gate and 'osi-system.log' not in kept:
+        gate.cannot_judge('the system log of the run is kept', why)
     for name in ('sd.img', 'inspect.img'):
         (vm.work/name).unlink(missing_ok=True)
 
