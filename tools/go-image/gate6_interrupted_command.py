@@ -452,6 +452,16 @@ def waiting_open(vm, cloud, gateway, actor, name, minutes, seconds):
     return number, expiry
 
 
+# What osi-edge may say about an open ChirpStack took: handed over, the movement of the valve not confirmed
+# (sync_cloud_valve_expiry_test.go, "APPLIED transport_pending"). It never learns that ChirpStack drops an expired one.
+HANDED_OVER = {'status': 'ACKED', 'result': 'APPLIED', 'reason': 'transport_pending', 'transportPhase': 'ACCEPTED'}
+
+
+def claims_more(answer):
+    """The answer says something else than HANDED_OVER, or names a state of the valve."""
+    return {k: answer.get(k) for k in HANDED_OVER} != HANDED_OVER or any('state' in k.lower() for k in answer)
+
+
 def judge_expiry(gate, vm, cloud, valve, gateway, actor):
     """The valve is silent past the expiry of an open that ChirpStack already holds."""
     test_input(gate, f'two timed opens with an expiry, {EXPIRES_SOON} s and {EXPIRES_LATE} s ahead')
@@ -464,10 +474,12 @@ def judge_expiry(gate, vm, cloud, valve, gateway, actor):
         valve.listen(JOIN_DRAIN_WINDOW)
         answers = collect(cloud, number)
         got = opens(valve, minutes)
-        gate.fact(f'{name}: answers', [facts(a) for a in answers])
+        gate.fact(f'{name}: answers', answers)
         gate.check(f'{name}: {frames} open frame(s)', len(got) == frames, got)
         gate.check(f'{name}: one answer that never changes', answers and all(facts(a) == facts(answers[0]) for a in answers),
-                   [facts(a) for a in answers])
+                   answers)
+        gate.check(f'{name}: the answer says handed over, not opened', answers and not any(map(claims_more, answers)),
+                   answers)
 
 
 # phase of the open | stored result | answers waiting

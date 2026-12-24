@@ -266,7 +266,13 @@ class Expiry(GateCase):
     """judge_expiry against a stand-in osi-edge and ChirpStack that share the clock of the test."""
     BOOT = 1_800_000_000
 
-    def run_expiry(self, forward=True, takes=30, drops=(), answers=lambda command, round_: answer('APPLIED')):
+    @staticmethod
+    def handed_over(command, round_):
+        """The stored answer of osi-edge to an open ChirpStack took, as its own tests expect it."""
+        return {'commandType': 'OPEN_FOR_DURATION', 'status': 'ACKED', 'result': 'APPLIED', 'duplicate': False,
+                'reason': 'transport_pending', 'transportPhase': 'ACCEPTED', 'error': None}
+
+    def run_expiry(self, forward=True, takes=30, drops=(), answers=handed_over.__func__):
         """forward: osi-edge hands the expiry on. takes: seconds until ChirpStack holds an open. drops: lost minutes."""
         self.use_clock(gate6)
         self.gate.checks = []
@@ -311,7 +317,7 @@ class Expiry(GateCase):
 
     def test_an_expired_open_stays_away_and_one_in_time_arrives(self):
         self.assertEqual(self.run_expiry(), [])
-        self.assertEqual(len(self.gate.checks), 4)
+        self.assertEqual(len(self.gate.checks), 6)
 
     def test_control_the_expiry_is_not_handed_on(self):
         self.assertEqual(self.run_expiry(forward=False), ['open that expires in ChirpStack: 0 open frame(s)'])
@@ -322,14 +328,27 @@ class Expiry(GateCase):
     def test_control_the_answer_changes(self):
         def answers(command, round_):
             late = command['payload']['duration_minutes'] == gate6.EXPIRED_MINUTES and round_ > 1
-            return answer('REJECTED_PERMANENT' if late else 'APPLIED')
-        self.assertEqual(self.run_expiry(answers=answers),
-                         ['open that expires in ChirpStack: one answer that never changes'])
+            return {**self.handed_over(command, round_), 'transportPhase': 'UNKNOWN' if late else 'ACCEPTED'}
+        name = 'open that expires in ChirpStack'
+        self.assertEqual(self.run_expiry(answers=answers), [f'{name}: one answer that never changes',
+                                                            f'{name}: the answer says handed over, not opened'])
+
+    def test_control_the_answer_claims_an_opening(self):
+        for claim in ({'state': 'OPEN'}, {'appliedState': 'OPEN'}, {'reason': None}, {'transportPhase': None},
+                      {'status': 'NACKED', 'result': 'REJECTED_PERMANENT'}):
+            with self.subTest(claim):
+                self.assertEqual(self.run_expiry(answers=lambda c, n: {**self.handed_over(c, n), **claim}),
+                                 [f'{name}: the answer says handed over, not opened'
+                                  for name in ('open that expires in ChirpStack', 'open with time left')])
 
     def test_an_open_that_never_reaches_chirpstack_in_time_is_not_judged(self):
         for late in (0, 30):        # with 0 the last look finds it, but its time is over
-            with self.assertRaisesRegex(NotJudged, 'before its time runs out'):
-                self.run_expiry(takes=gate6.EXPIRES_SOON + late)
+            with self.subTest(late):
+                gate = self.gate = gatelib.Gate('test', self.gate.board, self.gate.image, self.root/f'late-{late}')
+                code = gate.run(lambda _: self.run_expiry(takes=gate6.EXPIRES_SOON + late))
+                result = json.loads((gate.out/'result.json').read_text())
+                self.assertEqual((code, result['status'], result['checks']), (gatelib.UNJUDGED, 'could not judge', []))
+                self.assertIn('before its time runs out', result['not_judged'][0]['reason'])
 
 
 def request(path, body=None, done=True, at=0.0, method='POST'):

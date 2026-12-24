@@ -52,7 +52,9 @@ others on the air.
   ChirpStack while the valve is silent. The valve reports only after the guest's
   clock has passed the expiry, and must get nothing. An open that expires in an
   hour goes the same way and must arrive once. Without a queue row before the
-  expiry the case is not judged.
+  expiry the case is not judged. Both answers must say that ChirpStack took the
+  open (`APPLIED`, `transport_pending`, phase `ACCEPTED`) and name no valve state.
+  The gate has no cloud broker, so it does not see the status message on MQTT.
 - Gate 6, answer pending: the server refuses answers with 503. When the first
   answer arrives, osi-edge is killed. Proof: the ledger row holds a final result
   and the answer still waits in `command_ack_outbox`.
