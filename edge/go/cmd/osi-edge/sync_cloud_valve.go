@@ -84,8 +84,32 @@ type cloudValveRequest struct {
 	seconds                     float64
 	minutes                     int
 	zone                        sql.NullInt64
+	expires                     jsvalue.Value // the sender's expiry of a timed open
 	refusal                     jsvalue.Value // Route Command's REJECTED_PERMANENT ACK
 	data                        jsvalue.Value // the actuator_command data the encoder reads
+}
+
+// cloudTimedOpen reports the kinds dispatchCloudValve sends as a timed open.
+func cloudTimedOpen(kind string) bool {
+	switch kind {
+	case valveOpen, "VALVE_COMMAND", "SET_STREGA_TIMED_ACTION":
+		return true
+	}
+	return false
+}
+
+// cloudValveExpiry is the expiry executeValveAttempt reads from the command,
+// expires_at || expiresAt (dispatch.js:583), chosen as the ledger fence chooses
+// it. 0.9 loses it for a VALVE_COMMAND (command-ingress.js:24-27) and never
+// sees one that stands only on the delivery; Go uses both (edge/DELTAS.md). A
+// blank payload field, no expiry to the fence, is returned as it stands: the
+// reservation refuses it, as in 0.9.
+func cloudValveExpiry(source jsvalue.Value) jsvalue.Value {
+	if supplied := commandExpiries(source); len(supplied) > 0 {
+		return supplied[0]
+	}
+	payload := source.Get("payload")
+	return jsOr(payload.Get("expires_at"), payload.Get("expiresAt"))
 }
 
 // parseCloudValve is routeCommand's branch for kind, on the merged command
@@ -203,8 +227,10 @@ func (r cloudValveRequest) claim(source jsvalue.Value, clock func() time.Time) f
 		if err := checkCommandPeer(ctx, tx); err != nil {
 			return err
 		}
-		if r.kind != valveClose {
-			expiry, err := valveCommandExpiry(source, r.kind, valveISO(clock()), time.UTC)
+		// The reservation answers an elapsed expiry of a timed open itself. A
+		// partial opening and a flushing (sendCloudStregaSetting) have only this.
+		if r.kind != valveClose && !cloudTimedOpen(r.kind) {
+			expiry, err := valveCommandExpiry(source, r.kind, valveISO(clock()))
 			if err != nil {
 				return err
 			}
@@ -273,6 +299,10 @@ func (b *backend) dispatchCloudValve(ctx context.Context, peer dispatchPeer, cmd
 	// REJECTED_PERMANENT ACK; a transient scope fault (no statusCode) is
 	// the outer catch's write_failed. The encoder answers either again.
 	open := kind != valveClose
+	if cloudTimedOpen(kind) {
+		// The fence behind errBoundMiss has read these fields.
+		r.expires = cloudValveExpiry(source)
+	}
 	if open {
 		if err := requireCommandDevice(ctx, b.db, kind, r.device); err != nil {
 			return err
@@ -385,6 +415,7 @@ func (b *backend) sendCloudValve(ctx context.Context, r cloudValveRequest, sourc
 		action = valveClose
 	}
 	options := valveDispatchOptions{cloud: &cloudValveClaim{kind: r.kind, effect: r.effect, logZone: logZone, claim: r.claim(source, clock),
+		expires: r.expires, clock: clock,
 		seconds: int(math.Ceil(r.seconds/60)) * 60}}
 	if action == valveOpen {
 		options.actor = r.actor

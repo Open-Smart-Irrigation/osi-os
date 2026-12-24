@@ -211,10 +211,10 @@ func TestSyncSchedulerReplayPrecedence(t *testing.T) {
 				t.Fatal(err, ack)
 			}
 		} else {
-			if err == nil || err.Error() != jsvalue.PrimitiveConversionError || ack.Kind != jsvalue.Null || jwrDB(t, b, "SELECT count(*) FROM applied_commands") != "1" {
+			// The effect's owner answers before the unreadable expiry is refused.
+			if err != nil || !ack.Get("duplicate").Bool || ack.Get("effectKey").MustString() != schedulerKey || jwrDB(t, b, queuePending, "9") != rainJSON(ack) || jwrDB(t, b, "SELECT count(*) FROM applied_commands") != "1" {
 				t.Fatal(err, ack)
 			}
-			assertReplayQueueUnchanged(t, b)
 		}
 	}
 }

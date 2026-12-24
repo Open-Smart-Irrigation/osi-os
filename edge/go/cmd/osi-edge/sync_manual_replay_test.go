@@ -185,15 +185,14 @@ func TestSyncManualReplayBindingMiss(t *testing.T) {
 	assertReplayQueueUnchanged(t, b)
 }
 
-func TestSyncManualReplayExpiryBeforeEffect(t *testing.T) {
+func TestSyncManualReplayExpiryAfterEffect(t *testing.T) {
 	b := supportFixture(t).b
 	historyRun(t, b, seedExpiryQueue, actionReplayInsert+manualOwner)
 	env := jwoTestParse(t, strings.Replace(manualRaw, `"duration_minutes"`, `"expires_at":{"toString":null},"duration_minutes"`, 1))
 	ack, err := runManualReplay(t, b, env)
-	if err == nil || err.Error() != jsvalue.PrimitiveConversionError || ack.Kind != jsvalue.Null || jwrDB(t, b, "SELECT count(*) FROM applied_commands") != "1" {
+	if err != nil || !ack.Get("duplicate").Bool || jwrDB(t, b, queuePending, "9") != rainJSON(ack) || jwrDB(t, b, "SELECT count(*) FROM applied_commands") != "1" {
 		t.Fatal(ack, err)
 	}
-	assertReplayQueueUnchanged(t, b)
 }
 
 func TestSyncManualReplayEmptyKey(t *testing.T) {

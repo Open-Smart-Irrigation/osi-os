@@ -27,6 +27,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"osi-edge/internal/jsvalue"
 	"osi-edge/internal/procfence"
@@ -211,6 +212,56 @@ type cloudValveClaim struct {
 	// liveWriteExpectation leaves duration_seconds undefined for a cloud open,
 	// so the encoder compares with duration_minutes*60 (live-authorize.js:498-503).
 	seconds int
+	// expires is the queue expiry the sender put on a timed open, undefined
+	// without one, and clock the dispatcher's clock it is compared with. A
+	// CLOSE never carries it: live-transport.js:293-296 builds that command
+	// without the sender's expiry.
+	expires jsvalue.Value
+	clock   func() time.Time
+}
+
+// reserveExpiry is reserveValveCommandTx's check of the sender's expiry
+// (dispatch.js:583-593): the instant as nowIso writes it, or "" without one.
+// nowIso reads fewer forms than new Date and refuses the others; only that
+// refusal is taken from valveEffectInstant, never its instant.
+func (c *cloudValveClaim) reserveExpiry() (string, error) {
+	if c == nil || !c.expires.Truthy() {
+		return "", nil
+	}
+	at, ok := parseCommandExpiry(c.expires)
+	if !ok || valveEffectInstant(c.expires).IsZero() {
+		return "", valveCodedError{"invalid_timestamp", "now must be a valid timestamp"}
+	}
+	if c.elapsed(at) {
+		return "", valveCodedError{"command_expired", "command expiry must be after now"}
+	}
+	return valveISO(at), nil
+}
+
+// elapsed compares in milliseconds, as 0.9 does: an expiry equal to now has
+// passed.
+func (c *cloudValveClaim) elapsed(at time.Time) bool {
+	return at.UnixMilli() <= c.clock().UnixMilli()
+}
+
+// expired reports whether the expiry stored on this attempt has passed.
+func (c *cloudValveClaim) expired(transport jsvalue.Value) bool {
+	at, ok := explicitValveExpiry(transport)
+	return ok && c != nil && c.elapsed(at)
+}
+
+// explicitValveExpiry is the queue expiry the sender put on the command, as
+// the reservation stored it. One that cannot be read is the zero time, long
+// past, and never counts as no expiry.
+func explicitValveExpiry(transport jsvalue.Value) (time.Time, bool) {
+	stored := nullish(transport.Get("effect_snapshot").Get("explicit_expiry_at"))
+	if stored.Kind == jsvalue.Null {
+		return time.Time{}, false
+	}
+	if at, ok := parseCommandExpiry(stored); ok {
+		return at, true
+	}
+	return time.Time{}, true
 }
 
 // stregaTimedOpen is a TIMED_ACTION OPEN as write-strega-expectation hands
@@ -429,6 +480,13 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 		if err := options.cloud.claim(ctx, tx); err != nil {
 			return "write_failed", "", err
 		}
+		expires, err := options.cloud.reserveExpiry()
+		if err != nil {
+			return "write_failed", "", err
+		}
+		if expires != "" {
+			transport = expiringValveTransport(snapshot, expires)
+		}
 	}
 	if options.scheduleID != "" {
 		result, err := tx.ExecContext(ctx, `UPDATE valve_once_dispatch_intents SET state='ATTEMPTED',
@@ -493,11 +551,20 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 	// the rejection records depend on this read.
 	b.checkValveObservationClock()
 
-	if err := b.claimValveAttempt(ctx, expectationID, &transport, action != valveClose); err != nil {
+	if err := b.claimValveAttempt(ctx, expectationID, &transport, action != valveClose, options.cloud); err != nil {
 		return "write_failed", "", err
 	}
 	attemptedAt := transport.Get("attempted_at").MustString()
-	phase, queueID, enqueueErr := radio.enqueueValveFrame(ctx, valve.eui, port, frame, &transport)
+	var enqueueErr error
+	if options.cloud.expired(transport) {
+		// osi-chirpstack-helper attachExpiry, the last check before the RPC.
+		phase, enqueueErr = "enqueue_failed_before_acceptance", errors.New("Command expired")
+		transport.Set(jsvalue.Property("failure_code", jsvalue.Str(phase)))
+		transport.Set(jsvalue.Property("failed_at", jsvalue.Str(valveISO(eventTraceNow()))))
+		transport.Set(jsvalue.Property("phase", jsvalue.Str(phase)))
+	} else {
+		phase, queueID, enqueueErr = radio.enqueueValveFrame(ctx, valve.eui, port, frame, &transport)
+	}
 	_, err = b.db.ExecContext(ctx, "UPDATE valve_actuation_expectations SET transport_json=? WHERE expectation_id=?",
 		valveJSON(transport), expectationID)
 	if phase == "ACCEPTED" && err != nil {
@@ -516,14 +583,18 @@ func (b *backend) dispatchValve(ctx context.Context, valve valveDevice, commandI
 	return phase, queueID, errors.Join(err, enqueueErr)
 }
 
-// Ordinary commands deliberately omit ExpiresAt. The stored effect cutoff is
-// observation evidence and never a gateway-imposed radio queue expiry.
+// ExpiresAt is set only from the expiry the sender put on the command
+// (explicit_expiry_at; dispatch.js:1159-1174). Every other frame omits it: the
+// calculated 31-minute cutoff is observation evidence and never a radio queue
+// expiry of the gateway's own.
 func (radio *valveRadio) enqueueValveFrame(ctx context.Context, eui string, port uint32, frame []byte, transport *jsvalue.Value) (phase, queueID string, err error) {
 	callCtx, stop := radio.request(ctx)
 	defer stop()
-	reply, err := radio.Enqueue(callCtx, &api.EnqueueDeviceQueueItemRequest{
-		QueueItem: &api.DeviceQueueItem{DevEui: eui, FPort: port, Data: frame},
-	})
+	item := &api.DeviceQueueItem{DevEui: eui, FPort: port, Data: frame}
+	if at, ok := explicitValveExpiry(*transport); ok {
+		item.ExpiresAt = timestamppb.New(at)
+	}
+	reply, err := radio.Enqueue(callCtx, &api.EnqueueDeviceQueueItemRequest{QueueItem: item})
 	eventTrace("enqueue-continuation", eui)
 	at := jsvalue.Str(valveISO(eventTraceNow()))
 	queueID = reply.GetId()
@@ -574,13 +645,18 @@ func valveAttemptAt(transport *jsvalue.Value, at time.Time) {
 // snapshot. Its clock read (claimContext) comes before the claim transaction:
 // its receipt becomes attempt_receipt, and only a trusted verdict stamps
 // attempt_trusted_at. With mayOpen its commit is on disk before it returns.
-func (b *backend) claimValveAttempt(ctx context.Context, id string, transport *jsvalue.Value, mayOpen bool) error {
+// An open whose sender's expiry has passed is refused and keeps its
+// reservation without a phase (dispatch.js:1059-1061).
+func (b *backend) claimValveAttempt(ctx context.Context, id string, transport *jsvalue.Value, mayOpen bool, cloud *cloudValveClaim) error {
 	clock := b.checkValveObservationClock()
 	tx, err := b.db.beginValveClaim(ctx, mayOpen)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if cloud.expired(*transport) {
+		return valveCodedError{"command_expired", "immutable queue cutoff has elapsed"}
+	}
 	now := clock.now
 	transport.Set(jsvalue.Property("phase", jsvalue.Str("INTENT")))
 	transport.Set(jsvalue.Property("intent_at", jsvalue.Str(valveISO(now))))
@@ -755,6 +831,20 @@ func valveEffectSnapshot(eui string, port uint32, frame []byte, anchor time.Time
 		jsvalue.Property("reservation_end_at", end),
 		jsvalue.Property("expires_at", cutoff),
 	)
+}
+
+// expiringValveTransport is the transport of an open whose sender set an
+// expiry (dispatch.js:614,634; effects.js:153-171). The queue cutoff is the
+// earlier of the calculated one and the expiry. The physical horizons stay: a
+// valve that fetched the frame before the expiry can still start and run.
+func expiringValveTransport(snapshot jsvalue.Value, expires string) jsvalue.Value {
+	explicit := jsvalue.Str(expires)
+	snapshot.Set(jsvalue.Property("explicit_expiry_at", explicit))
+	if valveEffectInstant(explicit).Before(valveEffectInstant(snapshot.Get("calculated_queue_expires_at"))) {
+		snapshot.Set(jsvalue.Property("queue_expires_at", explicit))
+		snapshot.Set(jsvalue.Property("expires_at", explicit))
+	}
+	return jsvalue.Obj(jsvalue.Property("explicit_expiry_at", explicit), jsvalue.Property("effect_snapshot", snapshot))
 }
 
 // valveUnboundedCloseSnapshot is effects.js buildUnboundedSafeCloseSnapshot

@@ -114,7 +114,7 @@ func (c boundDelivery) decide(ctx context.Context, tx *farmConn) (jsvalue.Value,
 		}
 		return c.queue(ctx, tx, ack)
 	}
-	expiry, err := valveCommandExpiry(c.raw, c.kind, valveISO(c.now), time.UTC)
+	expiry, err := valveCommandExpiry(c.raw, c.kind, valveISO(c.now))
 	if err != nil {
 		return none, err
 	}
@@ -140,7 +140,9 @@ func (c boundDelivery) decide(ctx context.Context, tx *farmConn) (jsvalue.Value,
 	if !expiry.Get("terminal").Bool {
 		return none, errBoundMiss
 	}
-	if !stationString(expiry.Get("result"), "EXPIRED") {
+	// 0.9 also answers an unreadable or contradictory expiry
+	// (osi-command-ledger index.js:610-643), REJECTED_PERMANENT.
+	if !stationString(expiry.Get("result"), "EXPIRED") && !cloudTimedOpen(c.kind) {
 		return none, boundStop("expiry not proven")
 	}
 	env := editCopy(c.raw)

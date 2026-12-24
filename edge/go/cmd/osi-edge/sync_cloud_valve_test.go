@@ -34,7 +34,9 @@ var actorInput = strings.Replace(boundInput, `"payload":{`, `"payload":{"actor_u
 type loopbackRadio struct {
 	mu     sync.Mutex
 	frames [][]byte
-	lost   bool
+	// expires is each frame's queue expiry, "" for a frame without one.
+	expires []string
+	lost    bool
 	// reject is the gRPC description of an InvalidArgument refusal.
 	reject string
 	// during runs inside the enqueue call, before the reply.
@@ -58,6 +60,11 @@ func startLoopbackRadio(t *testing.T) *loopbackRadio {
 			t.Errorf("frame for %s", item.GetDevEui())
 		}
 		l.frames = append(l.frames, append([]byte{byte(item.GetFPort())}, item.GetData()...))
+		expires := ""
+		if at := item.GetExpiresAt(); at != nil {
+			expires = valveISO(at.AsTime())
+		}
+		l.expires = append(l.expires, expires)
 		if l.during != nil {
 			l.during()
 		}
@@ -350,7 +357,7 @@ func TestSyncPendingDispatchValveRestartUncertain(t *testing.T) {
 // crashRejectedGoSHA256 pins testdata/crash-rejected-go.json: one capture
 // of the Go writer's record in the crash state below, which
 // bound-parity.cjs feeds unchanged to the 0.9 ledger.
-const crashRejectedGoSHA256 = "1d11af0a78b9d8d7ade34a9a57a529f2033d8b537ea9319c3b0bc1834c638407"
+const crashRejectedGoSHA256 = "a755fb4874324214b818eff2f05821698125b931905f694ab7ef2a5bb9267671"
 
 var crashISO = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$`)
 
