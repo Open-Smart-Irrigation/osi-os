@@ -1,0 +1,123 @@
+{
+ "name": "fan-thermal-safety-below-75",
+ "description": "Below 75 C a manual speed is kept after the first tick, at 55.0 and at 74.9 C, and every tick stores a health sample.",
+ "note": "Runs alone, legacy and scoped, on the synthetic host of lib/host-fs.js. Synthetic data only.",
+ "host": {},
+ "steps": [
+  {
+   "id": "tick-first",
+   "why": "The kernel is in control from the start.",
+   "timer": "fan-thermal-safety"
+  },
+  {
+   "id": "register",
+   "http": {
+    "method": "POST",
+    "path": "/auth/register",
+    "body": {
+     "username": "farmer",
+     "password": "synthetic-pass-1"
+    }
+   }
+  },
+  {
+   "id": "login",
+   "http": {
+    "method": "POST",
+    "path": "/auth/login",
+    "body": {
+     "username": "farmer",
+     "password": "synthetic-pass-1"
+    }
+   },
+   "capture": {
+    "farmer": "json.token"
+   }
+  },
+  {
+   "id": "make-admin",
+   "why": "With scoped access the fan route needs the admin role; without it the role is not read.",
+   "sql": "UPDATE users SET role='admin' WHERE id=1"
+  },
+  {
+   "id": "fan-manual",
+   "why": "policy user_space, pwm1 128.",
+   "http": {
+    "method": "POST",
+    "path": "/api/system/fan",
+    "auth": "farmer",
+    "body": {
+     "speed": 128
+    }
+   }
+  },
+  {
+   "id": "tick-55",
+   "why": "55.0 C: kept.",
+   "timer": "fan-thermal-safety"
+  },
+  {
+   "id": "warm-74-9",
+   "host": {
+    "/sys/class/thermal/thermal_zone0/temp": "74900\n",
+    "/proc/loadavg": "1.239 2.345 3.999 2/200 1234\n",
+    "/proc/meminfo": "MemTotal:        8000000 kB\nMemFree:          500000 kB\nMemAvailable:    1234567 kB\n",
+    "/sys/devices/platform/soc/soc:firmware/get_throttled": "0x50005\n"
+   }
+  },
+  {
+   "id": "tick-74-9",
+   "why": "74.9 C: kept. The sample takes the new load, memory and throttle readings.",
+   "timer": "fan-thermal-safety"
+  },
+  {
+   "id": "fan-auto-warm",
+   "why": "Auto at 74.9 C: pwm1 255, policy step_wise.",
+   "http": {
+    "method": "POST",
+    "path": "/api/system/fan",
+    "auth": "farmer",
+    "body": {
+     "speed": 0
+    }
+   }
+  },
+  {
+   "id": "manual-from-outside",
+   "why": "Another program takes the zone after the first tick.",
+   "host": {
+    "/sys/class/thermal/thermal_zone0/policy": "user_space\n",
+    "/sys/class/hwmon/hwmon1/pwm1": "90\n",
+    "/sys/class/thermal/cooling_device0/cur_state": "3\n"
+   }
+  },
+  {
+   "id": "tick-outside",
+   "why": "74.9 C: kept, whoever set it.",
+   "timer": "fan-thermal-safety"
+  },
+  {
+   "id": "cool-44-9",
+   "host": {
+    "/sys/class/thermal/thermal_zone0/temp": "44900\n"
+   }
+  },
+  {
+   "id": "tick-44-9",
+   "why": "44.9 C: kept.",
+   "timer": "fan-thermal-safety"
+  },
+  {
+   "id": "fan-auto-idle",
+   "why": "Auto below 45 C: pwm1 may go to 0.",
+   "http": {
+    "method": "POST",
+    "path": "/api/system/fan",
+    "auth": "farmer",
+    "body": {
+     "speed": 0
+    }
+   }
+  }
+ ]
+}

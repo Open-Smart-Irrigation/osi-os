@@ -1,0 +1,87 @@
+{
+  "name": "cloud-heartbeat-no-sensors",
+  "_comment": "Missing, unreadable and malformed /sys and /proc files: null fields, and the heartbeat is still sent.",
+  "cloud": true,
+  "host": {
+    "/sys/class": null,
+    "/proc/meminfo": null,
+    "/proc/loadavg": null
+  },
+  "steps": [
+    {
+      "id": "link",
+      "why": "a linked gateway with an empty outbox, so no age depends on when the run started",
+      "sql": "INSERT INTO sync_link_state(peer_node,linked,updated_at) VALUES ('cloud',1,'2026-11-20T00:00:00.000Z') ON CONFLICT(peer_node) DO UPDATE SET linked=1; DELETE FROM sync_outbox"
+    },
+    {
+      "id": "nothing",
+      "why": "no thermal zone, fan, memory or load file since the boot",
+      "timer": "cloud-heartbeat"
+    },
+    {
+      "id": "unreadable",
+      "host": {
+        "/sys/class/thermal/thermal_zone0/temp": {
+          "unreadable": true
+        },
+        "/sys/class/hwmon/hwmon1/name": "pwmfan\n",
+        "/sys/class/hwmon/hwmon1/pwm1": {
+          "unreadable": true
+        },
+        "/proc/meminfo": "MemTotal: 8000000 kB\nMemFree: 1000000 kB\nMemAvailable: 0 kB\n",
+        "/proc/loadavg": "0.00 0.00 0.00 1/1 1\n"
+      }
+    },
+    {
+      "id": "unreadable-files",
+      "why": "a fan whose speed cannot be read is not available; free memory falls back to MemFree",
+      "timer": "cloud-heartbeat"
+    },
+    {
+      "id": "malformed",
+      "host": {
+        "/sys/class/thermal/thermal_zone0/temp": "nan\n",
+        "/sys/class/hwmon/hwmon1/pwm1": "x\n"
+      }
+    },
+    {
+      "id": "malformed-numbers",
+      "timer": "cloud-heartbeat"
+    },
+    {
+      "id": "empty",
+      "host": {
+        "/sys/class/thermal/thermal_zone0/temp": "",
+        "/sys/class/hwmon/hwmon1/pwm1": ""
+      }
+    },
+    {
+      "id": "empty-files",
+      "timer": "cloud-heartbeat"
+    },
+    {
+      "id": "partial",
+      "host": {
+        "/sys/class/thermal/thermal_zone0/temp": "51500 C\n"
+      }
+    },
+    {
+      "id": "leading-number",
+      "why": "the leading digits of the temperature count",
+      "timer": "cloud-heartbeat"
+    },
+    {
+      "id": "back",
+      "host": {
+        "/sys/class/thermal/thermal_zone0/temp": "55000\n",
+        "/sys/class/hwmon/hwmon1/pwm1": "75\n",
+        "/proc/meminfo": "MemTotal: 8000000 kB\nMemFree: 1000000 kB\nMemAvailable: 6000000 kB\n",
+        "/proc/loadavg": "0.25 0.50 0.75 1/200 1234\n"
+      }
+    },
+    {
+      "id": "recovered",
+      "timer": "cloud-heartbeat"
+    }
+  ]
+}

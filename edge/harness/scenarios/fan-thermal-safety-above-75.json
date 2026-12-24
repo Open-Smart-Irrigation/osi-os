@@ -1,0 +1,109 @@
+{
+ "name": "fan-thermal-safety-above-75",
+ "description": "At 82.0 C the tick hands a manual zone back to the kernel governor, and a manual request is refused.",
+ "note": "Runs alone, legacy and scoped, on the synthetic host of lib/host-fs.js. Synthetic data only.",
+ "host": {},
+ "steps": [
+  {
+   "id": "tick-first",
+   "timer": "fan-thermal-safety"
+  },
+  {
+   "id": "register",
+   "http": {
+    "method": "POST",
+    "path": "/auth/register",
+    "body": {
+     "username": "farmer",
+     "password": "synthetic-pass-1"
+    }
+   }
+  },
+  {
+   "id": "login",
+   "http": {
+    "method": "POST",
+    "path": "/auth/login",
+    "body": {
+     "username": "farmer",
+     "password": "synthetic-pass-1"
+    }
+   },
+   "capture": {
+    "farmer": "json.token"
+   }
+  },
+  {
+   "id": "make-admin",
+   "why": "With scoped access the fan route needs the admin role; without it the role is not read.",
+   "sql": "UPDATE users SET role='admin' WHERE id=1"
+  },
+  {
+   "id": "fan-manual",
+   "http": {
+    "method": "POST",
+    "path": "/api/system/fan",
+    "auth": "farmer",
+    "body": {
+     "speed": 128
+    }
+   }
+  },
+  {
+   "id": "tick-55",
+   "why": "55.0 C: kept.",
+   "timer": "fan-thermal-safety"
+  },
+  {
+   "id": "hot",
+   "host": {
+    "/sys/class/thermal/thermal_zone0/temp": "82000\n"
+   }
+  },
+  {
+   "id": "tick-hot",
+   "why": "pwm1 255, policy step_wise, and the sample already reads 255.",
+   "timer": "fan-thermal-safety"
+  },
+  {
+   "id": "fan-refused-hot",
+   "why": "409; the kernel keeps control.",
+   "http": {
+    "method": "POST",
+    "path": "/api/system/fan",
+    "auth": "farmer",
+    "body": {
+     "speed": 128
+    }
+   }
+  },
+  {
+   "id": "cooled",
+   "host": {
+    "/sys/class/thermal/thermal_zone0/temp": "55000\n"
+   }
+  },
+  {
+   "id": "tick-cooled",
+   "why": "The cancelled manual speed does not come back.",
+   "timer": "fan-thermal-safety"
+  },
+  {
+   "id": "fan-manual-again",
+   "why": "Accepted again.",
+   "http": {
+    "method": "POST",
+    "path": "/api/system/fan",
+    "auth": "farmer",
+    "body": {
+     "speed": 200
+    }
+   }
+  },
+  {
+   "id": "tick-kept",
+   "why": "55.0 C: kept.",
+   "timer": "fan-thermal-safety"
+  }
+ ]
+}

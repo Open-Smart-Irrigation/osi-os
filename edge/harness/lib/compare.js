@@ -163,6 +163,9 @@ function compare(expected, actual, { ignore = [] } = {}) {
       const d = firstDiff(ve[area], va[area]);
       if (d) failures.push({ area, ...d });
     }
+    // Every /sys and /proc entry of a synthetic host, exactly as recorded.
+    const host = firstDiff(e.host, a.host);
+    if (host) failures.push({ area: 'host', ...host });
     const warnings = [];
     if (!failures.length && JSON.stringify(ve.body) !== JSON.stringify(va.body)) warnings.push({ area: 'body-key-order' });
     results.push({ id: e.id, pass: failures.length === 0, failures, warnings });

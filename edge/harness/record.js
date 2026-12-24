@@ -21,6 +21,7 @@ const { stagedFixture, discardStaged, commitRecording, checkReplayFixture } = re
 const { refuseRebootStep, RebootAccepted } = require('./lib/reboot-guard');
 const { checkDailyScheduleRecording } = require('./lib/daily-guard');
 const { isUnlinkedCloudConnect } = require('./lib/cloud-unlinked');
+const { checkScenario } = require('./lib/host-fs');
 const ROOT = path.resolve(__dirname, '../..');
 const sha = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
 
@@ -65,6 +66,7 @@ async function main() {
       return;
     }
   } else scenarios = o.scenarios.map((f) => ({ file: path.relative(ROOT, f), ...JSON.parse(fs.readFileSync(f, 'utf8')) }));
+  scenarios.forEach(checkScenario);
   const started = Date.now();
   // Anchor for scenario date tokens and date normalisation: the run's start
   // instant, or the faked day set for a day-independence replay.
@@ -78,8 +80,11 @@ async function main() {
   const cloudConnect = scenarios.find((s) => s.cloudConnect)?.cloudConnect;
   const cloudUnlinked = isUnlinkedCloudConnect(cloudConnect);
   if (cloudConnect && (!cloud || scenarios.length !== 1)) throw new Error('cloudConnect requires one cloud scenario');
-  const backend = o.cmd ? await startCommand({ run, command: o.cmd, fixtureDb, scoped: o.scoped, cloud, cloudConnect, useInitEnv: o.initEnv })
-    : await startNodeRed({ run, scoped: o.scoped, cloud, cloudConnect });
+  // One process boots on one host state (lib/host-fs.js).
+  const host = scenarios.find((s) => s.host !== undefined)?.host;
+  if (host && scenarios.length !== 1) throw new Error('a scenario with a "host" object runs alone');
+  const backend = o.cmd ? await startCommand({ run, command: o.cmd, fixtureDb, scoped: o.scoped, cloud, cloudConnect, host, useInitEnv: o.initEnv })
+    : await startNodeRed({ run, scoped: o.scoped, cloud, cloudConnect, host });
   const out = { meta: {}, scenarios, steps: [] };
   // The oracle's fixture is staged and only replaces fixture.db when the
   // cassette is written, so a refused recording keeps the old pair.

@@ -146,6 +146,11 @@ function make(anchorDay, { opaqueId } = {}) {
     if (Number.isInteger(n) && n >= EPOCH_S[0] && n <= EPOCH_S[1] && /(_at|At|time|Time|ts|epoch|expires|iat|exp)$/.test(key || '')) return '<epoch-s>';
     return n;
   }
+  // Free space of the filesystem that holds the run directory, a whole percent
+  // from statfs(2): it moves with whatever else that machine stores between a
+  // recording and its replay. Every valid percentage becomes the number 0, which
+  // no text can equal. Anything else skips the other rules and stays as it is.
+  const diskFree = (v) => (Number.isInteger(v) && v >= 0 && v <= 100 ? 0 : v);
   function value(v, key) {
     if (v === null || v === undefined) return v;
     if (typeof v === 'string') {
@@ -163,7 +168,7 @@ function make(anchorDay, { opaqueId } = {}) {
       const out = {};
       // A changed column's from/to keep the column's own field scope.
       const scoped = HEX64_FIELDS.has(key);
-      for (const k of Object.keys(v)) out[k] = value(v[k], scoped && (k === 'from' || k === 'to') ? key : k);
+      for (const k of Object.keys(v)) out[k] = k === 'disk_free_pct' ? diskFree(v[k]) : value(v[k], scoped && (k === 'from' || k === 'to') ? key : k);
       return out;
     }
     return v;

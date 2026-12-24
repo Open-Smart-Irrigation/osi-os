@@ -5,6 +5,7 @@ const fs = require('node:fs'), path = require('node:path'), Module = require('no
 const { DatabaseSync } = require('node:sqlite');
 const { request } = require('./backend');
 const { snapshot, diff, jsonable } = require('./snapshot');
+const { checkScenario, writeHost, readHost } = require('./host-fs');
 const fixtureRequire = Module.createRequire(path.resolve(__dirname, '../../../scripts/fixtures/release-smoke/package.json'));
 
 const CONTRACT_HEADERS = ['content-type', 'content-disposition', 'location', 'cache-control',
@@ -104,6 +105,7 @@ function sentParts(st) {
 
 async function runScenario(backend, scenario, { onStep, cloudSeen = 0, anchorMs = Date.now() } = {}) {
   const vars = {};
+  checkScenario({ steps: scenario.steps, host: backend.hostRoot && {} });
   const steps = [];
   const expand = makeExpander(anchorMs);
   let snap = snapshot(backend.db);
@@ -184,6 +186,9 @@ async function runScenario(backend, scenario, { onStep, cloudSeen = 0, anchorMs 
         rec.kind = 'sql'; rec.request = { sql: step.sql };
         const db = new DatabaseSync(backend.db);
         try { db.exec('PRAGMA busy_timeout=5000'); db.exec(step.sql); } finally { db.close(); }
+      } else if (step.host !== undefined) {
+        rec.kind = 'host'; rec.request = { host: step.host };
+        writeHost(backend.hostRoot, step.host);
       } else if (step.waitMs) {
         rec.kind = 'wait'; await new Promise((r) => setTimeout(r, step.waitMs));
       } else throw new Error('unknown step ' + JSON.stringify(step));
@@ -199,6 +204,7 @@ async function runScenario(backend, scenario, { onStep, cloudSeen = 0, anchorMs 
       const next = snapshot(backend.db);
       rec.db = jsonable(diff(snap, next));
       snap = next;
+      if (backend.hostRoot) rec.host = readHost(backend.hostRoot);
       const radio = await backend.control.radio(); rec.radio = radio.slice(radioSeen); radioSeen = radio.length;
       const mq = await backend.control.mqtt(); rec.mqtt = mq.slice(mqttSeen).filter((m) => m.topic !== undefined && !String(m.topic).startsWith('$SYS')); mqttSeen = mq.length;
       if (backend.control.cloud) {

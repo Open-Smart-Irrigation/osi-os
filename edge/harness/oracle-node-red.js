@@ -10,6 +10,9 @@
 // loads a second SQLite library (release-smoke README, "What runs").
 const fs = require('node:fs'), path = require('node:path'), http = require('node:http'), net = require('node:net'), Module = require('node:module');
 const RUN = process.env.OSI_SMOKE_RUN;
+// Before any other module can take a reference to an fs or os function: no
+// oracle reads this machine's /sys or /proc, with or without a scenario host.
+require('./lib/host-fs').isolateOracle(RUN, process.env.OSI_HARNESS_HOST === '1');
 const READY = process.env.OSI_ORACLE_READY_FILE;
 if (!READY) throw new Error('OSI_ORACLE_READY_FILE is required');
 const { startCloud } = require('./lib/cloud');

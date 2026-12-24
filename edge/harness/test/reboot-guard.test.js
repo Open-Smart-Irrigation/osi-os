@@ -163,3 +163,10 @@ test('the recorder refuses an accepted reboot before it writes', () => {
     assert.ok(record.indexOf(write) > refusedAt, write + ' must come after the refusal');
   }
 });
+
+test('the oracle leaves this machine\'s /sys and /proc behind before it loads another module', () => {
+  const source = fs.readFileSync(path.join(HARNESS, 'oracle-node-red.js'), 'utf8');
+  const required = [...source.matchAll(/require\('([^']+)'\)/g)].map((m) => m[1]);
+  assert.strictEqual(required.find((name) => !name.startsWith('node:')), './lib/host-fs');
+  assert.match(source, /^require\('\.\/lib\/host-fs'\)\.isolateOracle\(RUN, /m);
+});

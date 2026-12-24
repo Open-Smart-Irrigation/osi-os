@@ -51,6 +51,50 @@ not group- or world-writable (sticky directories such as `/tmp` excepted).
 Timers do not run on their own schedule while test hooks are on, exactly
 as the oracle pauses its inject timers after boot.
 
+## Synthetic `/sys` and `/proc`
+
+A scenario with a `"host"` object runs alone, on a synthetic Pi 5 host below
+the run directory (`lib/host-fs.js`). The object maps image paths to file
+content, laid over `DEFAULT_HOST`; `null` removes a file and
+`{"unreadable": true}` makes reads of it fail. A `{"host": {...}}` step changes
+files between steps.
+
+After every step the recorder stores each entry below `<run>/sys` and
+`<run>/proc` as `{"type": "file"}` with its bytes as `utf8`, or as `base64` when
+they are not UTF-8, as `{"type": "symlink"}` with its target in the same form, or
+as `{"type": "dir"}` for an empty directory. These are compared exactly, without
+normalisation.
+
+A backend maps `/sys/...` and `/proc/...` under `OSI_EDGE_DATA_ROOT` like every
+other image path. With a host it also starts in its own mount namespace, where
+`<run>/sys` and `<run>/proc` are mounted over `/sys` and `/proc`, so an absolute
+path reaches the same files and never the machine's. This needs `unshare`,
+`mount` and `setpriv` from util-linux and an unprivileged user namespace. A
+runner that is itself in a bubblewrap sandbox as uid 0 must start it with
+`--cap-add CAP_SETFCAP`, or the kernel refuses the nested one. If the
+namespace cannot be made, the backend does not start.
+
+The oracle never reads the machine's `/sys` or `/proc`, with or without a host:
+its `node:fs` and the procfs readers of `node:os` see only the run's trees, a
+path they do not hold is `ENOENT`. A path is refused when one of its links leaves
+them, even to come back, or when a name is not UTF-8. `/proc/self` is absent as
+well: the oracle's `osi-db-helper` logs one line that it
+could not count the native SQLite addons, and its health reports
+`native_addons` as `null`.
+
+With a host both sides get `FIRMWARE_VERSION=0.0.0-synthetic`, as the init script
+passes the version stored in UCI. The default without one differs on purpose
+(`edge/DELTAS.md`) and is not exercised here. `statfs` of `/data` answers for
+`<run>/data`. That filesystem's free space changes between a recording and its
+replay, so a whole `disk_free_pct` from 0 to 100 is compared as the number 0; `null`
+or any other value is compared as it is.
+
+Before any process starts, the recorder refuses a malformed `"host"`, a `"timer"`
+that `timers.json` does not list, a request to `/__test/`, and a scenario without a
+host that fires `fan-thermal-safety` or `cloud-heartbeat` or calls
+`/api/system/fan` or `/api/system/stats`. A command backend without a host is
+not in the mount namespace.
+
 ## What is compared
 
 Per step: HTTP status, the contract headers (`content-type`,
@@ -64,6 +108,13 @@ Cloud scenarios require Podman. The `cloud` field records packets in both
 directions, with PUBLISH payloads as base64 so comparison preserves every byte.
 The comparator matches packet IDs across PUBLISH and PUBACK and normalizes
 the numeric value of message expiry when present.
+
+A blank `cloudConnect.password` is an unlinked gateway (`lib/cloud-unlinked.js`).
+The oracle gets what the init script exports then: `OSI_CLOUD_BROKER_AUTOCONNECT=false`
+and a broker name that never resolves. A command backend still gets the stand-in's
+address. After the start and after the last step the recorder requires that nothing
+opened a TCP connection to the stand-in, that no packet was seen and that the oracle
+did not look the name up. Otherwise the run fails and writes no cassette.
 
 `cloudHoldPuback` on an uplink step intercepts the next broker PUBACK and
 marks it `forwarded: false`. A `cloudBroker: "restart"` step stops the
