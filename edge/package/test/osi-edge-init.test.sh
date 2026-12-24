@@ -248,4 +248,5 @@ if grep -Eq 'osi-backend|run-sync-init|osi-boot|pgrep|fallback-monitor' "$INIT";
     exit 1
 fi
 [ ! -e "$HERE/../files/usr/sbin/osi-backend" ] || { echo 'FAIL: the backend selector is still a package file' >&2; exit 1; }
+OSI_EDGE_TEST_INIT="$INIT" OSI_TEST_SCRATCH="$SCRATCH" sh "$HERE/osi-edge-init-cloud-broker.test.sh"
 echo 'osi-edge init tests: PASS'
