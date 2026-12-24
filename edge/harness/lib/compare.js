@@ -1,7 +1,7 @@
 'use strict';
 // Compares two cassettes step by step after normalisation. Each step is
-// judged on: status, contract headers, body, database diff, radio calls and
-// MQTT publications. A difference anywhere fails the step.
+// judged on: status, contract headers, body, database diff, radio calls,
+// MQTT publications and cloud HTTP requests. A difference anywhere fails the step.
 const { make, clockPayload, anchorDayOf, anchorInstantOf, localDay } = require('./normalize');
 const { isDeepStrictEqual } = require('node:util');
 
@@ -103,6 +103,122 @@ function stregaOwners(db, n) {
     }) } };
 }
 
+// Path-scoped only: body.batchId of a history batch request, and last_batch_id
+// of sync_history_cursors in an added row and in a changed column's from and
+// to, are numbered (normalize.js historyBatch). A field of either name anywhere
+// else stays exact.
+const HISTORY_BATCHES = '/api/v1/sync/edge/history/batches';
+function historyBatchIds(db, n) {
+  const cursors = db?.sync_history_cursors;
+  if (!cursors) return db;
+  return { ...db, sync_history_cursors: { ...cursors,
+    added: (cursors.added || []).map((r) => ('last_batch_id' in r ? { ...r, last_batch_id: n.historyBatch(r.last_batch_id) } : r)),
+    changed: (cursors.changed || []).map((r) => {
+      const col = r.cols?.last_batch_id;
+      return col ? { ...r, cols: { ...r.cols, last_batch_id: { ...col, from: n.historyBatch(col.from), to: n.historyBatch(col.to) } } } : r;
+    }) } };
+}
+const historyRequest = (r, n) => (r.path === HISTORY_BATCHES && r.body && typeof r.body === 'object' && 'batchId' in r.body
+  ? { ...r, body: { ...r.body, batchId: n.historyBatch(r.body.batchId) } } : r);
+
+// Accepted difference D3 (edge/DELTAS.md): for a failed ACK delivery 0.9 keeps
+// part of the cloud's answer in command_ack_outbox.last_error, Go only the
+// kind and the HTTP status. Where Go's text is exactly that short form of the
+// 0.9 text, same kind and same status, the 0.9 side is read as the short form.
+// Any other text on either side, and every other column, is compared as is.
+function shortAckError(text) {
+  const m = /^(?:(transport): \{"statusCode":(\d+),"payload":|(dead_letter): http (\d+) \{"payload":)/.exec(text);
+  return m && `${m[1] || m[3]}: http ${m[2] || m[4]}`;
+}
+function ackErrors(expected, actual) {
+  const theirs = expected?.command_ack_outbox, ours = actual?.command_ack_outbox;
+  if (!theirs?.changed || !ours?.changed) return expected;
+  const changed = theirs.changed.map((r) => {
+    const go = ours.changed.find((o) => o.__rowid === r.__rowid)?.cols.last_error, was = r.cols.last_error;
+    if (!was || !go) return r;
+    const read = (side) => {
+      const short = typeof was[side] === 'string' ? shortAckError(was[side]) : null;
+      return short !== null && short === go[side] ? short : was[side];
+    };
+    return { ...r, cols: { ...r.cols, last_error: { ...was, from: read('from'), to: read('to') } } };
+  });
+  return { ...expected, command_ack_outbox: { ...theirs, changed } };
+}
+
+// Accepted difference (edge/DELTAS.md): when the cloud gives no answer to a
+// history batch, or a status other than 2xx, 0.9 keeps its client's error text
+// in sync_history_cursors.last_error and Go one fixed text. The 0.9 text is read
+// as Go's where Go holds exactly that text and, on both sides, the row's new
+// last_batch_id is the batch that failed in this step. As the old value of a
+// later change it is read only if it is the very text that was read when it was
+// written. A cursor that is removed or gets another identity loses that text,
+// and a text still held then is compared as it is. Any other text, NULL and
+// every other column are compared as they are. seen keeps, per row, Go's text
+// (a column that keeps its text is not in the diff) and the 0.9 text read.
+const BATCH_FAILED = 'History batch delivery failed';
+function failedBatches(step, answers) {
+  const refused = (a) => a?.route === 'batches' && !(a.status >= 200 && a.status < 300);
+  return (step.cloudHttp || []).filter((r, i) => r.path === HISTORY_BATCHES && refused(answers?.[i])).map((r) => r.body?.batchId).filter(Boolean);
+}
+function batchErrors(expected, actual, answers, seen) {
+  const theirs = expected.db?.sync_history_cursors, ours = actual.db?.sync_history_cursors;
+  const failed = [failedBatches(expected, answers), failedBatches(actual, answers)];
+  const moved = (r) => !!r && ('peer_node' in r.cols || 'table_name' in r.cols);
+  const changed = theirs?.changed?.map((r) => {
+    const id = r.__rowid, row = ours?.changed?.find((o) => o.__rowid === id), was = r.cols.last_error, text = seen.read.get(id);
+    if (moved(r) || moved(row)) {
+      seen.read.delete(id);
+      return was || text === undefined ? r : { ...r, cols: { ...r.cols, last_error: { from: BATCH_FAILED, to: text } } };
+    }
+    if (!was) return r;
+    seen.read.delete(id);
+    if (!row) return r;
+    const go = row.cols.last_error || { from: seen.go.get(id), to: seen.go.get(id) };
+    const from = text !== undefined && was.from === text && go.from === BATCH_FAILED;
+    const to = typeof was.to === 'string' && was.to !== '' && go.to === BATCH_FAILED
+      && failed[0].includes(r.cols.last_batch_id?.to) && failed[1].includes(row.cols.last_batch_id?.to);
+    if (to) seen.read.set(id, was.to);
+    return { ...r, cols: { ...r.cols, last_error: { from: from ? BATCH_FAILED : was.from, to: to ? BATCH_FAILED : was.to } } };
+  });
+  for (const side of [theirs, ours]) for (const r of [...(side?.removed || []), ...(side?.added || [])]) seen.read.delete(r.__rowid);
+  for (const r of ours?.removed || []) seen.go.delete(r.__rowid);
+  for (const r of ours?.added || []) seen.go.set(r.__rowid, r.last_error);
+  for (const r of ours?.changed || []) if (r.cols.last_error) seen.go.set(r.__rowid, r.cols.last_error.to);
+  return changed ? { ...expected.db, sync_history_cursors: { ...theirs, changed } } : expected.db;
+}
+
+// Accepted difference (edge/DELTAS.md): the JSON state in the value column of an
+// app_settings row whose key starts with history_repair_segment: may leave out
+// its top-level budgetFailures, which reads as the number 0. Every other value of
+// it, every other key and every other row are compared as they are. rows holds
+// one side's key and recorded value per row, because the diff names only the
+// rowid and the changed columns: a row whose key was not seen stays as recorded,
+// and a value that moves to another key without a change is compared again under
+// that key. If it was not seen, leaving the prefix is a difference by itself.
+const isRepair = (key) => typeof key === 'string' && key.startsWith('history_repair_segment:');
+function repairStates(db, rows, side) {
+  const settings = db?.app_settings;
+  if (!settings) return db;
+  const read = (key, text) => {
+    if (!isRepair(key) || typeof text !== 'string' || !/^\{[^]*\}$/.test(text)) return text;
+    let state;
+    try { state = JSON.parse(text); } catch { return text; }
+    return Object.hasOwn(state, 'budgetFailures') ? text : JSON.stringify({ ...state, budgetFailures: 0 });
+  };
+  const whole = (r) => ({ ...r, value: read(r.key, r.value) });
+  const changed = (settings.changed || []).map((r) => {
+    const { key, value } = r.cols, known = rows.get(r.__rowid) || {};
+    const was = key ? key.from : known.key, now = key ? key.to : known.key;
+    rows.set(r.__rowid, { key: now, value: value ? value.to : known.value });
+    const pair = value || (key && known.value !== undefined ? { from: known.value, to: known.value }
+      : isRepair(was) && !isRepair(now) ? { from: null, to: `<not seen in this scenario: ${side}>` } : null);
+    return pair ? { ...r, cols: { ...r.cols, value: { from: read(was, pair.from), to: read(now, pair.to) } } } : r;
+  });
+  for (const r of settings.removed || []) rows.delete(r.__rowid);
+  for (const r of settings.added || []) rows.set(r.__rowid, { key: r.key, value: r.value });
+  return { ...db, app_settings: { ...settings, added: (settings.added || []).map(whole), removed: (settings.removed || []).map(whole), changed } };
+}
+
 // clocks holds one side's Gen1 clock push rows from earlier steps. A radio
 // frame re-sent in a later step (a queue flush restores it) is normalised
 // against that backend's own latest earlier CLOCK_SYNC row for the device,
@@ -122,7 +238,7 @@ function view(step, n, cloud = cloudView(), clocks = []) {
   const clockPushes = (pushes?.added || []).filter((p) => p.purpose === 'CLOCK_SYNC' && p.fport === 12);
   const db = stregaOwners(clockPushes.length ? { ...step.db, valve_schedule_pushes: { ...pushes,
     added: pushes.added.map((p) => clockPushes.includes(p) ? { ...p, payload_hex: clockPayload(p.payload_hex, p.transport_json, p.queued_at) } : p) } } : step.db, n);
-  v.db = dropVolatileChanges(n.value(db));
+  v.db = dropVolatileChanges(n.value(historyBatchIds(db, n)));
   v.radio = n.value((step.radio || []).map(({ id, ...r }) => {
     const same = (p) => p.device_eui === r.eui && p.payload_hex === r.hex;
     const latest = clocks.findLast((p) => p.device_eui === r.eui);
@@ -138,6 +254,8 @@ function view(step, n, cloud = cloudView(), clocks = []) {
   // broker packet must still appear, in order), not their interleaving.
   const packets = cloud(step.cloud, n);
   v.cloud = { client: packets.filter((p) => p.direction !== 'broker'), broker: packets.filter((p) => p.direction === 'broker') };
+  // In arrival order: these requests are not reordered or paired up.
+  v.cloudHttp = n.value((step.cloudHttp || []).map((r) => historyRequest(r, n)));
   return v;
 }
 
@@ -147,9 +265,18 @@ function compare(expected, actual, { ignore = [] } = {}) {
   const ke = [], ka = [];
   const results = [];
   const byId = new Map(actual.steps.map((s) => [s.id, s]));
-  for (const e of expected.steps) {
-    const a = byId.get(e.id);
-    if (!a) { results.push({ id: e.id, pass: false, failures: [{ area: 'missing-step' }] }); continue; }
+  // Both sides ran the recording's script, so its answers are theirs too.
+  const script = new Map((expected.scenarios || []).flatMap((s) => (s.steps || []).map((st) => [s.name + '/' + st.id, { scenario: s, answers: st.cloudHttp }])));
+  // A scenario starts from a new snapshot (run.js): nothing seen before it counts.
+  let scenario, seen, settings;
+  for (const recorded of expected.steps) {
+    const ran = byId.get(recorded.id);
+    if (!ran) { results.push({ id: recorded.id, pass: false, failures: [{ area: 'missing-step' }] }); continue; }
+    const source = script.get(recorded.id);
+    if (!seen || source?.scenario !== scenario) { scenario = source?.scenario; seen = { go: new Map(), read: new Map() }; settings = [new Map(), new Map()]; }
+    const read = batchErrors(recorded, ran, source?.answers, seen);
+    const e = { ...recorded, db: repairStates(ackErrors(read, ran.db), settings[0], 'expected') };
+    const a = { ...ran, db: repairStates(ran.db, settings[1], 'actual') };
     // A step marked anchorTimeZone computes "today" in that zone: each side's
     // dates are relative to its own local day there, so the result does not
     // depend on the hour of either run.
@@ -158,7 +285,7 @@ function compare(expected, actual, { ignore = [] } = {}) {
     const va = zone ? na.withAnchorDay(localDay(anchorInstantOf(actual), zone), () => view(a, na, ca, ka)) : view(a, na, ca, ka);
     const failures = [];
     if (a.error || e.error) failures.push({ area: 'step-error', expected: e.error || null, actual: a.error || null });
-    for (const area of ['status', 'headers', 'body', 'bomUtf8', 'db', 'radio', 'mqtt', 'cloud']) {
+    for (const area of ['status', 'headers', 'body', 'bomUtf8', 'db', 'radio', 'mqtt', 'cloud', 'cloudHttp']) {
       if (ignore.includes(area) || ignore.includes(e.id + ':' + area)) continue;
       const d = firstDiff(ve[area], va[area]);
       if (d) failures.push({ area, ...d });
@@ -169,6 +296,10 @@ function compare(expected, actual, { ignore = [] } = {}) {
     const warnings = [];
     if (!failures.length && JSON.stringify(ve.body) !== JSON.stringify(va.body)) warnings.push({ area: 'body-key-order' });
     results.push({ id: e.id, pass: failures.length === 0, failures, warnings });
+  }
+  // Found over the whole run, some of it only after the backend stopped.
+  if (expected.cloudHttpProblems?.length || actual.cloudHttpProblems?.length) {
+    results.push({ id: 'cloud-http-run', pass: false, failures: [{ area: 'cloud-http-script', expected: expected.cloudHttpProblems || [], actual: actual.cloudHttpProblems || [] }], warnings: [] });
   }
   return { pass: results.every((r) => r.pass), passed: results.filter((r) => r.pass).length, total: results.length, results };
 }

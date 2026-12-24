@@ -15,9 +15,10 @@
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
 const { execSync } = require('node:child_process');
 const { startNodeRed, startCommand } = require('./lib/backend');
-const { runScenario } = require('./lib/run');
+const { runScenario, makeExpander, expandDeep } = require('./lib/run');
 const { compare } = require('./lib/compare');
 const { stagedFixture, discardStaged, commitRecording, checkReplayFixture } = require('./lib/fixture');
+const cloudHttpServer = require('./lib/cloud-http');
 const { refuseRebootStep, RebootAccepted } = require('./lib/reboot-guard');
 const { checkDailyScheduleRecording } = require('./lib/daily-guard');
 const { isUnlinkedCloudConnect } = require('./lib/cloud-unlinked');
@@ -83,13 +84,46 @@ async function main() {
   // One process boots on one host state (lib/host-fs.js).
   const host = scenarios.find((s) => s.host !== undefined)?.host;
   if (host && scenarios.length !== 1) throw new Error('a scenario with a "host" object runs alone');
-  const backend = o.cmd ? await startCommand({ run, command: o.cmd, fixtureDb, scoped: o.scoped, cloud, cloudConnect, host, useInitEnv: o.initEnv })
-    : await startNodeRed({ run, scoped: o.scoped, cloud, cloudConnect, host });
+  cloudHttpServer.checkScenarios(scenarios, (v) => expandDeep(v, makeExpander(anchorMs)));
+  // A replay listens on the recording's port: the URL sits in compared rows.
+  const wantsCloudHttp = scenarios.some((s) => s.cloudHttp === true);
+  if (wantsCloudHttp && o.cmd) cloudHttpServer.requireLoopbackOnly();
+  // Read before the stand-in listens: a missing counter must not leave it open.
+  const outbound = wantsCloudHttp && o.cmd ? cloudHttpServer.outboundCounters() : null;
+  const cloudHttp = wantsCloudHttp ? await cloudHttpServer.start({ port: expected?.meta.cloudHttpPort }) : undefined;
+  const extraEnv = cloudHttp ? cloudHttpServer.env(cloudHttp.url) : {};
+  const start = (reuseDb) => (o.cmd ? startCommand({ run, command: o.cmd, fixtureDb, scoped: o.scoped, cloud, cloudConnect, host, useInitEnv: o.initEnv, extraEnv, reuseDb })
+    : startNodeRed({ run, scoped: o.scoped, cloud, cloudConnect, host, extraEnv, reuseDb }));
+  let backend;
+  try {
+    backend = await start(false);
+  } catch (error) {
+    await cloudHttp?.stop();
+    throw error;
+  }
   const out = { meta: {}, scenarios, steps: [] };
   // The oracle's fixture is staged and only replaces fixture.db when the
   // cassette is written, so a refused recording keeps the old pair.
   const staged = backend.name === 'node-red' ? stagedFixture(o.out).staged : null;
   let refused = null;
+  // The oracle's log ends with its process, so it is read before each stop.
+  const collectLogs = async () => {
+    if (!backend.control.logs) return;
+    const logs = await backend.control.logs();
+    out.errors = [...(out.errors || []), ...logs.filter((l) => l.level === 'error')];
+    if (cloudHttp) out.netRefused = [...(out.netRefused || []), ...logs.filter((l) => l.level === 'NET_REFUSED').map((l) => l.msg)];
+  };
+  const restart = async () => {
+    await collectLogs();
+    const old = backend;
+    backend = null; // nothing left to stop if the new process does not start
+    await old.stop();
+    for (const f of ['oracle.log', 'backend.log']) if (fs.existsSync(path.join(run, f))) fs.renameSync(path.join(run, f), path.join(run, 'before-restart-' + f));
+    // The oracle links its modules here at every start and stops on a leftover.
+    fs.rmSync(path.join(run, 'node_modules'), { recursive: true, force: true });
+    backend = await start(true);
+    return backend;
+  };
   try {
     if (cloud) await backend.control.cloud(cloudUnlinked ? 'unlinked' : 'connected');
     if (staged) {
@@ -105,18 +139,22 @@ async function main() {
         refuseRebootStep(record, () => backend.child.kill('SIGKILL'));
         onRadio?.(record);
       };
-      const r = await runScenario(backend, { ...sc, steps }, { cloudSeen, onStep, anchorMs });
+      const r = await runScenario(backend, { ...sc, steps }, { cloudSeen, onStep, anchorMs, cloudHttp, restart });
       cloudSeen = r.cloudSeen;
       out.steps.push(...r.steps); out.finalSchema = r.finalSchema;
     }
     if (cloud && cloudUnlinked) await backend.control.cloud('no-dial');
-    if (backend.control.logs) out.errors = (await backend.control.logs()).filter((l) => l.level === 'error');
+    await collectLogs();
   } catch (error) {
     if (!(error instanceof RebootAccepted)) throw error;
     refused = error.message;
   } finally {
     if (refused) await new Promise((r) => backend.child.exitCode !== null || backend.child.signalCode !== null ? r() : backend.child.once('exit', r));
-    await backend.stop();
+    try { await backend?.stop(); } finally {
+      // Judged only now: a request or a dial during shutdown counts too.
+      const problems = [...(await cloudHttp?.stop() || []), ...(outbound ? cloudHttpServer.outboundSince(outbound) : [])];
+      if (problems.length) out.cloudHttpProblems = problems;
+    }
   }
   if (refused) {
     discardStaged(o.out);
@@ -124,8 +162,18 @@ async function main() {
     process.exitCode = 2;
     return;
   }
+  // The oracle reached for a host outside loopback, or a recording's cloud
+  // script did not match what 0.9 asked for: neither is a usable run.
+  const badCloud = [...(out.netRefused || []).map((m) => 'non-loopback destination ' + m),
+    ...(expected ? [] : out.cloudHttpProblems || [])];
+  if (badCloud.length) {
+    for (const m of badCloud) console.error('REFUSED cloudHttp:', m);
+    discardStaged(o.out);
+    process.exitCode = 2;
+    return;
+  }
   const flows = path.join(ROOT, 'conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/flows.json');
-  out.meta = { backend: backend.name, recordedAt: new Date().toISOString(), anchorDay, anchorMs, seconds: (Date.now() - started) / 1000, scoped: o.scoped,
+  out.meta = { backend: backend.name, recordedAt: new Date().toISOString(), anchorDay, anchorMs, ...(cloudHttp && { cloudHttpPort: cloudHttp.port }), seconds: (Date.now() - started) / 1000, scoped: o.scoped,
     gitHead: execSync('git rev-parse HEAD', { cwd: ROOT, encoding: 'utf8' }).trim(), flowsSha256: sha(flows),
     fixtureSha256: staged && fs.existsSync(staged) ? sha(staged) : (fixtureDb ? sha(fixtureDb) : null),
     node: process.versions.node, nodeRed: backend.info ? backend.info.metadata.nodeRed : undefined,

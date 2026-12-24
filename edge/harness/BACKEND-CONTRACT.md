@@ -39,6 +39,7 @@ not group- or world-writable (sticky directories such as `/tmp` excepted).
 | `AUTH_TOKEN_SECRET` | Token secret (synthetic). Same precedence as the flows: `AUTH_TOKEN_SECRET`, then `JWT_SECRET`, then `/data/db/osi_auth_token_secret`, then `/var/lib/node-red/.node-red/osi_auth_token_secret`, else generate one. |
 | `OSI_SCOPED_ACCESS` | `1` or `0`, read per request as the flows do. |
 | `DEVICE_EUI`, `LINK_GATEWAY_DEVICE_EUI`, `TZ`, `CHIRPSTACK_*` | As the Node-RED init script sets them (synthetic values). |
+| `DEVICE_EUI_CONFIDENCE`, `OSI_CLOUD_REST_TIMEOUT_MS` | Only for a scenario with `"cloudHttp": true`: `authoritative` and `2000`. |
 
 ## Test hooks (only with `OSI_EDGE_TEST_HOOKS=1`)
 
@@ -101,8 +102,8 @@ Per step: HTTP status, the contract headers (`content-type`,
 `content-disposition`, `location`, `cache-control`, CORS headers), the body
 after normalisation (`lib/normalize.js`: volatile ids and clocks become
 placeholders that keep their text form), the UTF-8 BOM, the database diff
-of every table (rows added, removed, changed), the gRPC calls and the MQTT
-publications. JSON key order alone is reported as a warning.
+of every table (rows added, removed, changed), the gRPC calls, the MQTT
+publications and the cloud HTTP requests. JSON key order alone is reported as a warning.
 
 Cloud scenarios require Podman. The `cloud` field records packets in both
 directions, with PUBLISH payloads as base64 so comparison preserves every byte.
@@ -120,6 +121,89 @@ did not look the name up. Otherwise the run fails and writes no cassette.
 marks it `forwarded: false`. A `cloudBroker: "restart"` step stops the
 container, sends its `outageUplinks` to the local broker, then starts the
 same container and waits for a fresh CONNACK.
+
+## Cloud HTTP stand-in
+
+A scenario with `"cloudHttp": true` runs against a loopback stand-in for the
+osi-server REST API (`lib/cloud-http.js`), started by the recorder for both
+backends. Setup SQL writes its address with the `{{cloudHttp}}` token. Each
+step lists the requests it must cause, with the answer to each:
+
+    { "id": "flush", "timer": "command-ack-flush",
+      "cloudHttp": [{ "route": "acks", "drop": true }] }
+
+An answer is a status with a JSON body, `drop` (reset the connection after the
+request arrived) or `hang` (never answer). `delayMs` postpones it. The module
+refuses an answer osi-server cannot give (fields, statuses, counts, lease and
+expiry times) and names the source line of each shape. Two answers that
+osi-server does not give today need a `hypothetical` field that says why: a 200
+to a guarded batch whose request lacks `capabilities`, and an events answer
+with `supportedSyncCapabilities`. Scenarios are checked before a backend
+starts.
+
+An answer is also checked against the request it is given to. A guarded route
+answers 200 only if the request lists the capability. A bootstrap answer
+applies or rejects every item sent. A batch answer covers the rows sent, in
+order, up to the first one refused. For `device_data` the stand-in reads each
+row as osi-server does: a row with a value the server cannot read is
+quarantined with that reason, a row with another hash is refused as
+`hash_mismatch`, and no other row is. A batch out of order gets one result, for
+the first row that broke the order. A manifest answer names exactly the counts
+and hashes that differ. A support answer names the request it accepts, and is a
+400 exactly when the report fails the public contract, with that reason. A
+mismatch is a problem of the run, like an unscripted request.
+
+A batch id comes from the gateway's clock, so a scripted batch answer writes
+`"batchId": "{{batchId}}"` and the stand-in echoes the id of the request. The
+comparator numbers the clock part of the id, apart from the UUIDs, in the
+`batchId` of a history batch request and in
+`sync_history_cursors.last_batch_id`, and compares the rest. Sync tokens need no
+such rule: scenarios script them with fixed dates.
+
+`node check-moved-farm.js CASSETTE...` reads a run of
+`cloud-http-bootstrap-moved-farm` and checks that both attempts carry every
+seeded farm row once, with its seeded values.
+
+A `"restart": true` step stops the backend and starts it again on the same
+database. What the new process does while it starts belongs to that step.
+
+The `cloudHttp` area compares method, path with query, the `authorization`,
+`content-type` and `x-osi-*` headers, and the body, in arrival order. An empty
+body, JSON `null` and text that is not JSON are different bodies. The replay
+listens on the recording's port, so the address needs no normalisation.
+
+A request counts from its first line, even if its body never ends. These
+problems are collected over the whole run and judged after the backend has
+stopped: an unscripted request (during a step, between steps or during
+shutdown), a request cut short, and an answer nobody asked for. Any of them
+refuses a recording. In a replay they fail the extra result `cloud-http-run`.
+
+`support-delivery-tick` falls back to the production cloud when no server
+address is configured. The recorder therefore refuses it, before anything
+starts, in a scenario without `"cloudHttp": true`; it refuses any address
+outside `127.0.0.1` in the steps of a scenario that has it; and it sets
+`OSI_CLOUD_SERVER_URL` to the stand-in for both backends.
+
+Neither backend may reach another host. A recording is refused if the oracle
+tried a destination outside loopback. A replay of a command backend starts
+only where every network interface is loopback, for example under
+`bwrap --unshare-net`. There the kernel refuses every other destination, and
+the recorder compares its counters before the start and after the stop: sends
+without a route (`OutNoRoutes`), and UDP to a closed port (`NoPorts`), which is
+what a name lookup causes. Any increase fails `cloud-http-run`. A lookup
+through a Unix socket would not count, so the box should also hide `/run`.
+
+Three differences are accepted, each with a row in `edge/DELTAS.md`:
+
+- The text of `command_ack_outbox.last_error` after a failed delivery (D3). The
+  comparator still requires the same kind and HTTP status.
+- The text of `sync_history_cursors.last_error` after a history batch without a
+  2xx answer. Go's text must be exactly `History batch delivery failed`, 0.9's
+  must not be empty, and the row must belong to that batch.
+- A missing top-level `budgetFailures` in the state of a
+  `history_repair_segment:*` row of `app_settings`, which equals the number 0.
+
+Every other column, value and row is compared as recorded.
 
 ## Byte-exact vectors
 

@@ -1,0 +1,93 @@
+{
+ "name": "cloud-http-capability-removed-rejected",
+ "_comment": "The cloud supported conditional irrigation. Its answer lists no capability and rejects a stale zone event. The next flush uses the ordinary route: neither the rejected event nor the new policy event is sent.",
+ "cloudHttp": true,
+ "steps": [
+  {
+   "id": "register",
+   "http": {
+    "method": "POST",
+    "path": "/auth/register",
+    "body": {
+     "username": "farmer",
+     "password": "synthetic-pass-1"
+    }
+   }
+  },
+  {
+   "id": "linked-gateway",
+   "sql": "INSERT INTO irrigation_zones(name,user_id,timezone,zone_uuid,gateway_device_eui,sync_version,created_at,updated_at) VALUES ('Zone A',1,'UTC','0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c11','0016C001F1000001',3,'2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z');INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,claimed_at,irrigation_zone_id,current_state,strega_model,gateway_device_eui) VALUES ('A840410000000051','Valve A','STREGA_VALVE',1,'2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z',1,'CLOSED','MOTORIZED','0016C001F1000001');UPDATE users SET user_uuid='5a1c0d7e-2b34-4c56-8d78-9e0f1a2b3c01',auth_mode='server',server_username='farmer',server_url='{{cloudHttp}}',server_sync_token='synthetic-sync-token',cloud_user_id=1,server_linked_at='2026-11-23T06:00:00.000Z' WHERE id=1;INSERT OR REPLACE INTO installation_identity(singleton_id,installation_uuid,current_gateway_device_eui,created_at,updated_at) VALUES (1,'3f0a9b8c-7d6e-4f5a-8b4c-3d2e1f0a9b03','0016C001F1000001','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z');INSERT OR REPLACE INTO sync_link_state(peer_node,linked,server_url,cloud_user_id,gateway_device_eui,updated_at,installation_uuid) VALUES ('cloud',1,'{{cloudHttp}}','1','0016C001F1000001','2026-11-23T06:00:00.000Z','3f0a9b8c-7d6e-4f5a-8b4c-3d2e1f0a9b03');DELETE FROM sync_outbox;UPDATE sync_link_state SET peer_capabilities_json='[\"conditional_irrigation_v1\"]',peer_capabilities_context_json=json_object('server_url',server_url,'cloud_user_id',cloud_user_id,'gateway_device_eui',gateway_device_eui,'installation_uuid',installation_uuid),peer_capabilities_request_id='synthetic-request-1' WHERE peer_node='cloud';INSERT INTO sync_outbox(event_uuid,aggregate_type,aggregate_key,op,payload_json,sync_version,occurred_at,gateway_device_eui) VALUES ('2f1e4d6b-0000-4000-8000-000000005001','ZONE','0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c11','ZONE_UPSERTED','{\"contract_version\":1,\"zone_uuid\":\"0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c11\",\"name\":\"Zone A\",\"gateway_device_eui\":\"0016C001F1000001\",\"timezone\":\"UTC\",\"latitude\":46.5,\"longitude\":7.25,\"phenological_stage\":\"default\",\"calibration_key\":\"default\",\"crop_type\":null,\"variety\":null,\"soil_type\":null,\"irrigation_method\":null,\"area_m2\":null,\"irrigation_efficiency_pct\":null,\"scheduling_mode\":\"local\",\"prediction_card_enabled\":0,\"notes\":null,\"sync_version\":2,\"deleted_at\":null,\"user\":{\"user_uuid\":\"5a1c0d7e-2b34-4c56-8d78-9e0f1a2b3c01\",\"username\":\"farmer\",\"cloudUserId\":1}}',2,'2026-11-23T07:00:01.000Z','0016C001F1000001');INSERT INTO sync_outbox(event_uuid,aggregate_type,aggregate_key,op,payload_json,sync_version,occurred_at,gateway_device_eui) VALUES ('2f1e4d6b-0000-4000-8000-000000005002','IRRIGATION_POLICY','7e5d3c1b-9a8f-4b6c-8d2e-1f0a9b8c7d65','IRRIGATION_POLICY_UPSERTED','{\"contract_version\":1,\"policy_uuid\":\"7e5d3c1b-9a8f-4b6c-8d2e-1f0a9b8c7d65\",\"zone_uuid\":\"0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c11\",\"condition\":{\"kind\":\"SWT\",\"sources\":[]},\"timezone\":\"UTC\",\"enabled\":0,\"observation_window_minutes\":60,\"min_interval_minutes\":60,\"max_daily_minutes\":240,\"delivery_settings\":{},\"effective_from\":null,\"sync_version\":1,\"updated_at\":\"2026-11-23T06:00:00.000Z\",\"deleted_at\":null}',1,'2026-11-23T07:00:02.000Z','0016C001F1000001');"
+  },
+  {
+   "id": "flush-removed",
+   "timer": "sync-outbox-flush",
+   "cloudHttp": [
+    {
+     "route": "conditional",
+     "status": 200,
+     "body": {
+      "results": [
+       {
+        "eventUuid": "2f1e4d6b-0000-4000-8000-000000005001",
+        "status": "REJECTED",
+        "retryable": false,
+        "reason": "stale_sync_version",
+        "resourceType": null,
+        "resourceId": null,
+        "appliedSyncVersion": null,
+        "rejectionCode": "stale_sync_version",
+        "rejectionClass": "PERMANENT"
+       },
+       {
+        "eventUuid": "2f1e4d6b-0000-4000-8000-000000005002",
+        "status": "APPLIED",
+        "retryable": false,
+        "reason": null,
+        "resourceType": "IRRIGATION_POLICY",
+        "resourceId": "7e5d3c1b-9a8f-4b6c-8d2e-1f0a9b8c7d65",
+        "appliedSyncVersion": 1,
+        "rejectionCode": null,
+        "rejectionClass": null
+       }
+      ]
+     },
+     "hypothetical": "server after the repair: it accepts the guarded batch and lists no capability. 44d39fd2 sends no supportedSyncCapabilities here and answers 503 to a guarded batch without `capabilities` in its request"
+    }
+   ]
+  },
+  {
+   "id": "new-events",
+   "sql": "INSERT INTO sync_outbox(event_uuid,aggregate_type,aggregate_key,op,payload_json,sync_version,occurred_at,gateway_device_eui) VALUES ('2f1e4d6b-0000-4000-8000-000000005003','ZONE','0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c11','ZONE_UPSERTED','{\"contract_version\":1,\"zone_uuid\":\"0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c11\",\"name\":\"Zone A\",\"gateway_device_eui\":\"0016C001F1000001\",\"timezone\":\"UTC\",\"latitude\":46.5,\"longitude\":7.25,\"phenological_stage\":\"default\",\"calibration_key\":\"default\",\"crop_type\":null,\"variety\":null,\"soil_type\":null,\"irrigation_method\":null,\"area_m2\":null,\"irrigation_efficiency_pct\":null,\"scheduling_mode\":\"local\",\"prediction_card_enabled\":0,\"notes\":null,\"sync_version\":4,\"deleted_at\":null,\"user\":{\"user_uuid\":\"5a1c0d7e-2b34-4c56-8d78-9e0f1a2b3c01\",\"username\":\"farmer\",\"cloudUserId\":1}}',4,'2026-11-23T07:00:03.000Z','0016C001F1000001');INSERT INTO sync_outbox(event_uuid,aggregate_type,aggregate_key,op,payload_json,sync_version,occurred_at,gateway_device_eui) VALUES ('2f1e4d6b-0000-4000-8000-000000005004','IRRIGATION_POLICY','7e5d3c1b-9a8f-4b6c-8d2e-1f0a9b8c7d65','IRRIGATION_POLICY_UPSERTED','{\"contract_version\":1,\"policy_uuid\":\"7e5d3c1b-9a8f-4b6c-8d2e-1f0a9b8c7d65\",\"zone_uuid\":\"0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c11\",\"condition\":{\"kind\":\"SWT\",\"sources\":[]},\"timezone\":\"UTC\",\"enabled\":0,\"observation_window_minutes\":60,\"min_interval_minutes\":60,\"max_daily_minutes\":240,\"delivery_settings\":{},\"effective_from\":null,\"sync_version\":1,\"updated_at\":\"2026-11-23T06:00:00.000Z\",\"deleted_at\":null}',1,'2026-11-23T07:00:04.000Z','0016C001F1000001');"
+  },
+  {
+   "id": "flush-next",
+   "timer": "sync-outbox-flush",
+   "cloudHttp": [
+    {
+     "route": "events",
+     "status": 200,
+     "body": {
+      "results": [
+       {
+        "eventUuid": "2f1e4d6b-0000-4000-8000-000000005003",
+        "status": "APPLIED",
+        "retryable": false,
+        "reason": null,
+        "resourceType": "ZONE",
+        "resourceId": "0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c11",
+        "appliedSyncVersion": 4,
+        "rejectionCode": null,
+        "rejectionClass": null
+       }
+      ]
+     },
+     "hypothetical": "server after the repair: it still lists no capability. 44d39fd2 sends no supportedSyncCapabilities here and answers 503 to a guarded batch without `capabilities` in its request"
+    }
+   ]
+  },
+  {
+   "id": "flush-nothing-left",
+   "timer": "sync-outbox-flush"
+  }
+ ]
+}

@@ -1,0 +1,58 @@
+{
+ "name": "cloud-http-bootstrap-refused",
+ "_comment": "403 keeps the token; the next bootstrap sends the same state with it and succeeds.",
+ "cloudHttp": true,
+ "steps": [
+  {
+   "id": "register",
+   "http": {
+    "method": "POST",
+    "path": "/auth/register",
+    "body": {
+     "username": "farmer",
+     "password": "synthetic-pass-1"
+    }
+   }
+  },
+  {
+   "id": "linked-gateway",
+   "sql": "INSERT INTO irrigation_zones(name,user_id,timezone,zone_uuid,gateway_device_eui,sync_version,created_at,updated_at) VALUES ('Zone A',1,'UTC','0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c11','0016C001F1000001',3,'2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z');INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,claimed_at,irrigation_zone_id,current_state,strega_model,gateway_device_eui) VALUES ('A840410000000051','Valve A','STREGA_VALVE',1,'2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z',1,'CLOSED','MOTORIZED','0016C001F1000001');UPDATE users SET user_uuid='5a1c0d7e-2b34-4c56-8d78-9e0f1a2b3c01',auth_mode='server',server_username='farmer',server_url='{{cloudHttp}}',server_sync_token='synthetic-sync-token',cloud_user_id=1,server_linked_at='2026-11-23T06:00:00.000Z' WHERE id=1;UPDATE users SET last_auth_sync_status='repair_required' WHERE id=1;INSERT OR REPLACE INTO installation_identity(singleton_id,installation_uuid,current_gateway_device_eui,created_at,updated_at) VALUES (1,'3f0a9b8c-7d6e-4f5a-8b4c-3d2e1f0a9b03','0016C001F1000001','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z');INSERT OR REPLACE INTO sync_link_state(peer_node,linked,server_url,cloud_user_id,gateway_device_eui,updated_at,installation_uuid) VALUES ('cloud',1,'{{cloudHttp}}','1','0016C001F1000001','2026-11-23T06:00:00.000Z','3f0a9b8c-7d6e-4f5a-8b4c-3d2e1f0a9b03');DELETE FROM sync_outbox;UPDATE users SET server_sync_token='eyJhbGciOiJIUzUxMiJ9.eyJzdWIiOiJmYXJtZXIiLCJpYXQiOjk0NjY4NDgwMCwiZXhwIjoyNTI0NjA4MDAwLCJ0b2tlbl91c2UiOiJzeW5jIiwidXNlcl9pZCI6MSwiZ2F0ZXdheV9kZXZpY2VfZXVpIjoiMDAxNkMwMDFGMTAwMDAwMSIsImNhcGFiaWxpdHlfcmVwb3J0X3ZlcnNpb24iOjF9.2zs0AWXIyLFRjDC7htvqmNTfF5Q_YJJNokuXMjFR52mgUKUMg5yVVlQ-yqRGw10lceLW59HtaC08OYvRc1VoSA',server_sync_token_expires_at=2524608000000 WHERE id=1;"
+  },
+  {
+   "id": "bootstrap-403",
+   "timer": "sync-bootstrap",
+   "cloudHttp": [
+    {
+     "route": "bootstrap",
+     "status": 403
+    }
+   ]
+  },
+  {
+   "id": "bootstrap-again",
+   "timer": "sync-bootstrap",
+   "cloudHttp": [
+    {
+     "route": "bootstrap",
+     "status": 200,
+     "body": {
+      "success": true,
+      "applied": 3,
+      "skipped": 0,
+      "rejected": [],
+      "gatewayMigration": {
+       "migrated": false,
+       "previousGatewayDeviceEuis": [],
+       "currentGatewayDeviceEui": "0016C001F1000001"
+      },
+      "token": "eyJhbGciOiJIUzUxMiJ9.eyJzdWIiOiJmYXJtZXIiLCJpYXQiOjE3OTU0MTM2MDAsImV4cCI6NDA3MDkwODgwMCwidG9rZW5fdXNlIjoic3luYyIsInVzZXJfaWQiOjEsImdhdGV3YXlfZGV2aWNlX2V1aSI6IjAwMTZDMDAxRjEwMDAwMDEiLCJjYXBhYmlsaXR5X3JlcG9ydF92ZXJzaW9uIjoyfQ.xHExoTOfWLubrJs-sUIL6jpJ83-TN-W2kOXEwkqoOQRrUbwT_xUwRqZy2a64y0qhU_QukKsY4XECIVFc7HiCvQ",
+      "syncTokenExpiresAt": 4070908800000,
+      "supportedSyncCapabilities": [
+       "conditional_irrigation_v1"
+      ]
+     }
+    }
+   ]
+  }
+ ]
+}

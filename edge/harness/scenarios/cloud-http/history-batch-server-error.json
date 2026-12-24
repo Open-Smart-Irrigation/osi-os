@@ -1,0 +1,102 @@
+{
+ "name": "cloud-http-history-batch-server-error",
+ "_comment": "A 500, then no answer until the client times out, then the retry delivers the rows.",
+ "cloudHttp": true,
+ "steps": [
+  {
+   "id": "register",
+   "http": {
+    "method": "POST",
+    "path": "/auth/register",
+    "body": {
+     "username": "farmer",
+     "password": "synthetic-pass-1"
+    }
+   }
+  },
+  {
+   "id": "linked-gateway",
+   "sql": "INSERT INTO irrigation_zones(name,user_id,timezone,zone_uuid,gateway_device_eui,sync_version,created_at,updated_at) VALUES ('Zone A',1,'UTC','0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c11','0016C001F1000001',3,'2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z');INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,claimed_at,irrigation_zone_id,current_state,strega_model,gateway_device_eui) VALUES ('A840410000000051','Valve A','STREGA_VALVE',1,'2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z',1,'CLOSED','MOTORIZED','0016C001F1000001');UPDATE users SET user_uuid='5a1c0d7e-2b34-4c56-8d78-9e0f1a2b3c01',auth_mode='server',server_username='farmer',server_url='{{cloudHttp}}',server_sync_token='synthetic-sync-token',cloud_user_id=1,server_linked_at='2026-11-23T06:00:00.000Z' WHERE id=1;UPDATE users SET last_auth_sync_status='repair_required' WHERE id=1;INSERT OR REPLACE INTO installation_identity(singleton_id,installation_uuid,current_gateway_device_eui,created_at,updated_at) VALUES (1,'3f0a9b8c-7d6e-4f5a-8b4c-3d2e1f0a9b03','0016C001F1000001','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z');INSERT INTO devices(deveui,name,type_id,user_id,created_at,updated_at,claimed_at,irrigation_zone_id,dendro_enabled,gateway_device_eui) VALUES ('A840410000000001','Tree A','DRAGINO_LSN50',1,'2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z',1,1,'0016C001F1000001');INSERT INTO device_data(deveui,recorded_at,swt_1,swt_2,bat_v,ext_temperature_c) VALUES ('A840410000000001','2026-11-18T06:00:00.000Z',21.5,25.0,3.61,17.25);INSERT INTO device_data(deveui,recorded_at,swt_1,swt_2,bat_v,ext_temperature_c) VALUES ('A840410000000001','2026-11-21T06:00:00.000Z',24.25,27.75,3.61,17.25);INSERT INTO device_data(deveui,recorded_at,swt_1,swt_2,bat_v,ext_temperature_c) VALUES ('A840410000000001','2026-11-21T12:00:00.000Z',26,29.5,3.61,17.25);INSERT INTO dendrometer_readings(deveui,position_um,adc_v,bat_v,is_valid,recorded_at) VALUES ('A840410000000001',4125,1.25,3.61,1,'2026-11-21T06:00:00.000Z');INSERT INTO dendrometer_readings(deveui,position_um,adc_v,bat_v,is_valid,recorded_at) VALUES ('A840410000000001',4180.5,1.25,3.61,1,'2026-11-21T12:00:00.000Z');INSERT INTO chameleon_readings(deveui,recorded_at,payload_version,status_flags,temp_c,r1_ohm_comp,r2_ohm_comp,r3_ohm_comp,array_id,bat_v,f_port,f_cnt,calibration_status,created_at) VALUES ('A840410000000001','2026-11-21T06:00:00.000Z',2,0,17.25,5210,6120,7030,'00000000000000AA',3.61,2,41,'ok','2026-11-21T06:00:00.000Z');INSERT INTO dendrometer_daily(deveui,date,d_max_um,d_min_um,mds_um,stress_level,data_quality,valid_readings_count,computed_at,sync_version) VALUES ('A840410000000001','2026-11-20',4180.5,4125,55.5,'none','good',96,'2026-11-21T01:00:00.000Z',1);INSERT INTO dendrometer_daily(deveui,date,d_max_um,d_min_um,mds_um,stress_level,data_quality,valid_readings_count,computed_at,sync_version) VALUES ('A840410000000001','2026-11-21',4180.5,4125,55.5,'none','good',96,'2026-11-22T01:00:00.000Z',1);INSERT INTO zone_daily_environment(zone_id,date,rainfall_mm,flow_liters,rain_source,computed_at,sync_version) VALUES (1,'2026-11-20',2.5,120,'local_gauge','2026-11-21T01:00:00.000Z',1);INSERT INTO zone_daily_environment(zone_id,date,rainfall_mm,flow_liters,rain_source,computed_at,sync_version) VALUES (1,'2026-11-21',2.5,120,'local_gauge','2026-11-22T01:00:00.000Z',1);INSERT INTO zone_daily_recommendations(zone_id,date,zone_stress_summary,rainfall_mm,water_delivered_liters,irrigation_action,action_reasoning,recommendation_json,computed_at,usable_tree_count,sync_version) VALUES (1,'2026-11-21','none',2.5,120,'maintain','Synthetic reason','{\"action\":\"maintain\"}','2026-11-22T01:00:00.000Z',1,1);INSERT INTO irrigation_events(user_id,irrigation_zone_id,action,reason,aggregate_kpa,threshold_kpa,duration_minutes,valve_deveui,event_uuid,created_at) VALUES (1,1,'OPEN','synthetic',26,25,15,'A840410000000051','irrig-0016C001F1000001-000000000000001','2026-11-21T13:00:00.000Z');INSERT INTO valve_actuation_expectations(expectation_id,device_eui,zone_id,commanded_at,commanded_duration_seconds,expected_close_at,volume_source,observed_open_at,observed_close_at,reconciliation_state,created_at,trigger) VALUES ('9a7b5c3d-0000-4000-8000-000000000001','A840410000000051',1,'2026-11-21T13:00:00.000Z',900,'2026-11-21T14:00:00.000Z','none','2026-11-21T13:00:00.000Z','2026-11-21T14:00:00.000Z','OBSERVED_COMPLETE','2026-11-21T13:00:00.000Z','manual');INSERT OR REPLACE INTO sync_link_state(peer_node,linked,server_url,cloud_user_id,gateway_device_eui,updated_at,installation_uuid) VALUES ('cloud',1,'{{cloudHttp}}','1','0016C001F1000001','2026-11-23T06:00:00.000Z','3f0a9b8c-7d6e-4f5a-8b4c-3d2e1f0a9b03');DELETE FROM sync_outbox;INSERT OR REPLACE INTO sync_history_cursors(peer_node,table_name,state,snapshot_high_id,snapshot_high_key,last_acked_id,last_acked_key,shadow_completed_at,durable_enabled_at) VALUES ('cloud','device_data','backfill',3,NULL,NULL,NULL,'2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z');INSERT OR REPLACE INTO sync_history_cursors(peer_node,table_name,state,snapshot_high_id,snapshot_high_key,last_acked_id,last_acked_key,shadow_completed_at,durable_enabled_at) VALUES ('cloud','chameleon_readings','tail',1,NULL,1,'CHAMELEON_READING|0016C001F1000001|1','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z');INSERT OR REPLACE INTO sync_history_cursors(peer_node,table_name,state,snapshot_high_id,snapshot_high_key,last_acked_id,last_acked_key,shadow_completed_at,durable_enabled_at) VALUES ('cloud','dendrometer_readings','tail',2,NULL,2,'DENDRO_READING|0016C001F1000001|2','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z');INSERT OR REPLACE INTO sync_history_cursors(peer_node,table_name,state,snapshot_high_id,snapshot_high_key,last_acked_id,last_acked_key,shadow_completed_at,durable_enabled_at) VALUES ('cloud','dendrometer_daily','tail',NULL,'A840410000000001|2026-11-21',NULL,'A840410000000001|2026-11-21','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z');INSERT OR REPLACE INTO sync_history_cursors(peer_node,table_name,state,snapshot_high_id,snapshot_high_key,last_acked_id,last_acked_key,shadow_completed_at,durable_enabled_at) VALUES ('cloud','zone_daily_environment','tail',NULL,'0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c11|2026-11-21',NULL,'0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c11|2026-11-21','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z');INSERT OR REPLACE INTO sync_history_cursors(peer_node,table_name,state,snapshot_high_id,snapshot_high_key,last_acked_id,last_acked_key,shadow_completed_at,durable_enabled_at) VALUES ('cloud','zone_daily_recommendations','tail',NULL,'0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c11|2026-11-21',NULL,'0b8f6a3e-6c1a-4f61-9a43-2f1d8b3e9c11|2026-11-21','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z');INSERT OR REPLACE INTO sync_history_cursors(peer_node,table_name,state,snapshot_high_id,snapshot_high_key,last_acked_id,last_acked_key,shadow_completed_at,durable_enabled_at) VALUES ('cloud','irrigation_events','tail',1,NULL,1,'IRRIGATION_EVENT|irrig-0016C001F1000001-000000000000001|1','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z');INSERT OR REPLACE INTO sync_history_cursors(peer_node,table_name,state,snapshot_high_id,snapshot_high_key,last_acked_id,last_acked_key,shadow_completed_at,durable_enabled_at) VALUES ('cloud','valve_actuation_expectations','tail',NULL,'9a7b5c3d-0000-4000-8000-000000000001',NULL,'9a7b5c3d-0000-4000-8000-000000000001','2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z');INSERT OR REPLACE INTO sync_history_cursors(peer_node,table_name,state,snapshot_high_id,snapshot_high_key,last_acked_id,last_acked_key,shadow_completed_at,durable_enabled_at) VALUES ('cloud','tensiomark_observations','tail',0,NULL,0,NULL,'2026-11-23T06:00:00.000Z','2026-11-23T06:00:00.000Z');"
+  },
+  {
+   "id": "batch-500",
+   "timer": "sync-history-batch",
+   "cloudHttp": [
+    {
+     "route": "batches",
+     "status": 500,
+     "body": {
+      "title": "Internal Server Error",
+      "status": 500,
+      "detail": "An unexpected error occurred",
+      "instance": "/api/v1/sync/edge/history/batches"
+     }
+    }
+   ]
+  },
+  {
+   "id": "backoff-over-1",
+   "sql": "UPDATE sync_history_cursors SET next_attempt_at='2026-11-23T08:00:00.000Z' WHERE table_name='device_data';"
+  },
+  {
+   "id": "restart-1",
+   "restart": true
+  },
+  {
+   "id": "batch-timeout",
+   "timer": "sync-history-batch",
+   "cloudHttp": [
+    {
+     "route": "batches",
+     "hang": true
+    }
+   ]
+  },
+  {
+   "id": "backoff-over-2",
+   "sql": "UPDATE sync_history_cursors SET next_attempt_at='2026-11-23T08:00:00.000Z' WHERE table_name='device_data';"
+  },
+  {
+   "id": "restart-2",
+   "restart": true
+  },
+  {
+   "id": "batch-retry",
+   "timer": "sync-history-batch",
+   "cloudHttp": [
+    {
+     "route": "batches",
+     "status": 200,
+     "body": {
+      "batchId": "{{batchId}}",
+      "tableName": "device_data",
+      "hashVersion": 1,
+      "ackedThroughId": 3,
+      "ackedThroughKey": "DEVICE_DATA|0016C001F1000001|3",
+      "recommendedBatchSize": 500,
+      "minIntervalMs": 30000,
+      "results": [
+       {
+        "historyKey": "DEVICE_DATA|0016C001F1000001|1",
+        "status": "APPLIED",
+        "reason": null
+       },
+       {
+        "historyKey": "DEVICE_DATA|0016C001F1000001|2",
+        "status": "APPLIED",
+        "reason": null
+       },
+       {
+        "historyKey": "DEVICE_DATA|0016C001F1000001|3",
+        "status": "APPLIED",
+        "reason": null
+       }
+      ],
+      "phase": "backfill",
+      "durableMirrorConfirmed": true
+     }
+    }
+   ]
+  }
+ ]
+}

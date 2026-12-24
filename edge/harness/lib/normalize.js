@@ -16,6 +16,11 @@ const HEX64_FIELDS = new Set(['status_secret', 'status_secret_hash', 'payload_ha
 // The UUID shares the numbering of every other UUID, so it must stay the
 // request_id and aggregate_key of the same side.
 const WORK_REQUEST_EVENT = /^work-request-([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/;
+// Path-scoped only (compare.js historyBatchIds): a history batch's id is
+// Date.now().toString(36), '-' and its table (sync-history-build in flows.json,
+// buildBatch in Go). The clock part is numbered, so the cursor must keep the id
+// its own side sent; the table stays literal.
+const BATCH_ID = /^([0-9a-z]{8})-([a-z_]+)$/;
 // Path-scoped only (compare.js stregaOwners): a local STREGA settings frame's
 // opaque queue owner, 'strega-config:' + Date.now() + ':' + Math.random()
 // (osi-valve-control live-transport.js). Only that whole form qualifies: an
@@ -184,7 +189,16 @@ function make(anchorDay, { opaqueId } = {}) {
   // The owner shares the numbering, so every reference to one owner keeps one
   // number and two owners never share one. Anything else is returned as is.
   const stregaOwner = (s) => (stregaConfigOwner(s) ? (opaqueId ? opaqueId('strega-config', s) : id('strega-config', s)) : s);
-  return { value, withAnchorDay, stregaOwner };
+  // Batch ids have a numbering of their own: one more or one less UUID earlier
+  // in the run says nothing about them. Anything else is returned as is.
+  const batches = new Map();
+  const historyBatch = (s) => {
+    const b = typeof s === 'string' && BATCH_ID.exec(s), ms = b ? parseInt(b[1], 36) : NaN;
+    if (!(ms >= EPOCH_MS[0] && ms <= EPOCH_MS[1])) return s;
+    if (!batches.has(s)) batches.set(s, batches.size + 1);
+    return `<batch#${batches.get(s)}>-${b[2]}`;
+  };
+  return { value, withAnchorDay, stregaOwner, historyBatch };
 }
 
 // A Gen1 FPort 12 frame contains one byte per local clock digit (HHMMSS0wDDMMYY).
