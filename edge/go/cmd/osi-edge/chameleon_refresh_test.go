@@ -188,3 +188,140 @@ func TestChameleonRefreshRollback(t *testing.T) {
 	h.check("SELECT count(*) FROM chameleon_calibrations WHERE sensor1_b=2", "1")
 	h.check("SELECT count(*) FROM chameleon_readings WHERE calibration_status IS NULL", "1")
 }
+
+// Both the scheduled calibration lookup and the manual refresh select only the
+// newest linked account (ORDER BY server_linked_at DESC, id DESC) and never
+// fall back to an older linked row or environment variables.
+func TestChameleonCalibrationSelectsNewestLinkedAccount(t *testing.T) {
+	const (
+		oldURL   = "https://older.invalid"
+		newURL   = "https://newer.invalid"
+		oldToken = "synthetic-older-token"
+		newToken = "synthetic-newer-token"
+		oldTime  = "2026-01-01T00:00:00.000Z"
+		newTime  = "2026-02-01T00:00:00.000Z"
+	)
+	type acct struct {
+		url, token, linkedAt any
+	}
+	for _, tc := range []struct {
+		name      string
+		u1, u2    acct
+		linkURL   string
+		wantURL   string
+		wantToken string
+	}{
+		{
+			name: "newest link has higher id",
+			u1:   acct{oldURL, oldToken, oldTime}, u2: acct{newURL, newToken, newTime},
+			linkURL: newURL, wantURL: newURL, wantToken: newToken,
+		},
+		{
+			name: "newest link has lower id",
+			u1:   acct{newURL, newToken, newTime}, u2: acct{oldURL, oldToken, oldTime},
+			linkURL: newURL, wantURL: newURL, wantToken: newToken,
+		},
+		{
+			name: "tied link times use higher id",
+			u1:   acct{oldURL, oldToken, newTime}, u2: acct{newURL, newToken, newTime},
+			linkURL: newURL, wantURL: newURL, wantToken: newToken,
+		},
+		{
+			name: "missing link time sorts last",
+			u1:   acct{newURL, newToken, oldTime}, u2: acct{oldURL, oldToken, nil},
+			linkURL: newURL, wantURL: newURL, wantToken: newToken,
+		},
+		{
+			name: "newest link has null token",
+			u1:   acct{oldURL, oldToken, oldTime}, u2: acct{newURL, nil, newTime},
+			linkURL: newURL,
+		},
+		{
+			name: "newest link has null token with link on older server",
+			u1:   acct{oldURL, oldToken, oldTime}, u2: acct{newURL, nil, newTime},
+			linkURL: oldURL,
+		},
+		{
+			name: "newest link has empty token",
+			u1:   acct{oldURL, oldToken, oldTime}, u2: acct{newURL, "", newTime},
+			linkURL: newURL,
+		},
+		{
+			name: "newest link has blank token",
+			u1:   acct{oldURL, oldToken, oldTime}, u2: acct{newURL, " ", newTime},
+			linkURL: newURL,
+		},
+		{
+			name: "newest link has blank address",
+			u1:   acct{oldURL, oldToken, oldTime}, u2: acct{" ", newToken, newTime},
+			linkURL: oldURL,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := crRig(t)
+			t.Setenv("CLOUD_SERVER_URL", "https://env.invalid")
+			t.Setenv("CLOUD_SYNC_TOKEN", "synthetic-env-token")
+			t.Setenv("SYNC_TOKEN", "synthetic-env-legacy")
+			for id, a := range map[int]acct{1: tc.u1, 2: tc.u2} {
+				if _, err := h.b.db.Exec(
+					`UPDATE users SET auth_mode='server', server_url=?, server_sync_token=?, server_linked_at=?, cloud_user_id='42' WHERE id=?`,
+					a.url, a.token, a.linkedAt, id,
+				); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := h.b.db.Exec(`UPDATE sync_link_state SET server_url=?, cloud_user_id='42' WHERE peer_node='cloud'`, tc.linkURL); err != nil {
+				t.Fatal(err)
+			}
+
+			// 1. Scheduled calibration lookup
+			var batchSeen []*http.Request
+			batchTr := cfTransport(func(r *http.Request) (*http.Response, error) {
+				batchSeen = append(batchSeen, r)
+				return cycleReply(200, `{}`), nil
+			})
+			if err := h.b.fetchPeerCalibrations(t.Context(), batchTr, cfClock); err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantURL == "" {
+				if len(batchSeen) != 0 {
+					t.Fatalf("scheduled lookup sent %d requests, want 0 (%s)", len(batchSeen), batchSeen[0].URL)
+				}
+			} else {
+				if len(batchSeen) != 1 {
+					t.Fatalf("scheduled lookup sent %d requests, want 1", len(batchSeen))
+				}
+				if got, want := batchSeen[0].URL.String(), tc.wantURL+chameleonLookupPath; got != want {
+					t.Fatalf("scheduled lookup URL = %q, want %q", got, want)
+				}
+				if got, want := batchSeen[0].Header.Get("Authorization"), "Bearer "+tc.wantToken; got != want {
+					t.Fatalf("scheduled lookup auth = %q, want %q", got, want)
+				}
+			}
+
+			// 2. Manual calibration refresh
+			var manualSeen []*http.Request
+			h.b.chameleonRefresh.transport = cfTransport(func(r *http.Request) (*http.Response, error) {
+				manualSeen = append(manualSeen, r)
+				return cycleReply(200, cpRow(cfMissing, 3, "")), nil
+			})
+			if tc.wantURL == "" {
+				jwrWant(t, crPost(h, 503), `{"error":"sync not configured"}`)
+				if len(manualSeen) != 0 {
+					t.Fatalf("manual refresh sent %d requests, want 0 (%s)", len(manualSeen), manualSeen[0].URL)
+				}
+			} else {
+				jwrWant(t, crPost(h, 200), `{"status":"calibrated","sensor_id":"S-TEST-NEW"}`)
+				if len(manualSeen) != 1 {
+					t.Fatalf("manual refresh sent %d requests, want 1", len(manualSeen))
+				}
+				if got, want := manualSeen[0].URL.String(), tc.wantURL+"/api/v1/sync/chameleon/calibrations/"+cfMissing; got != want {
+					t.Fatalf("manual refresh URL = %q, want %q", got, want)
+				}
+				if got, want := manualSeen[0].Header.Get("Authorization"), "Bearer "+tc.wantToken; got != want {
+					t.Fatalf("manual refresh auth = %q, want %q", got, want)
+				}
+			}
+		})
+	}
+}
