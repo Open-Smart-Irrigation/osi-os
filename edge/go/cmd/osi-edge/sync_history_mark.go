@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"time"
 
@@ -102,10 +103,12 @@ func (w *historyWork) markBatch(ctx context.Context, tx *farmConn, status int, r
 	if err = historyExecSQL(ctx, tx, "UPDATE sync_history_cursors SET last_batch_id=?,last_batch_at=?,last_error=?,retry_count=0,next_attempt_at=?"+historyCursorWhere, w.batchID, w.now, rainTextArg(message), rainTextArg(next), s.table); err != nil {
 		return err
 	}
-	segments := map[string]bool{}
+	// In record order, as in 0.9: it sets the row order of
+	// sync_history_segments.
+	var segments []string
 	for _, r := range w.records {
-		if r.segment != "" {
-			segments[r.segment] = true
+		if r.segment != "" && !slices.Contains(segments, r.segment) {
+			segments = append(segments, r.segment)
 		}
 		for _, d := range w.dirty[r.key] {
 			if !accepted[r.key] && !accepted[dispatchText(d.Get("row_key"))] {
@@ -154,7 +157,7 @@ func (w *historyWork) markBatch(ctx context.Context, tx *farmConn, status int, r
 			}
 		}
 	}
-	for key := range segments {
+	for _, key := range segments {
 		if err = w.recompute(ctx, tx, key, rainArg(cursor.Get("snapshot_high_id"))); err != nil {
 			return err
 		}

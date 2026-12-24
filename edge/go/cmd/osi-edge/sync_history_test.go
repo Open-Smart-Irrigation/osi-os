@@ -1,12 +1,21 @@
 package main
 
 import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
+	"log"
+	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -160,6 +169,170 @@ func TestSyncHistoryFailures(t *testing.T) {
 		h.historyTurn(true, tr)
 		h.check("SELECT status FROM sync_history_dirty_keys", "pending")
 		h.check("SELECT count(*) FROM sync_history_quarantine", "0")
+	}
+}
+
+// 0.9 recomputes the segments of a batch from a Set, so sync_history_segments
+// gets its rows in record order. Any other order depends on chance.
+func TestSyncHistorySegmentOrder(t *testing.T) {
+	h := syncHistoryRig(t)
+	h.b.historyExec(t, `INSERT INTO device_data(id,deveui,recorded_at,swt_1) VALUES
+ (2,'A840410000000001','2025-12-30T12:00:00Z',1),(3,'A840410000000001','2026-01-02T08:00:00Z',1),(4,'A840410000000001','2025-12-28T12:00:00Z',1),
+ (5,'A840410000000001','2026-01-01T13:00:00Z',1),(6,'A840410000000001','2025-12-31T12:00:00Z',1),(7,'A840410000000001','2025-12-29T12:00:00Z',1);
+ DELETE FROM sync_history_dirty_keys; DELETE FROM sync_outbox;`)
+	answer := func(phase string) cfTransport {
+		return cycleAnswer(200, `{"phase":"`+phase+`","durableMirrorConfirmed":true,"ackedThroughId":7}`)
+	}
+	h.firstHistory(answer("shadow"))
+	for range 50 {
+		h.firstHistory(answer("backfill"))
+		h.check("SELECT group_concat(substr(segment_key,18)) FROM (SELECT segment_key FROM sync_history_segments ORDER BY rowid)",
+			"2026-01-01,2025-12-30,2026-01-02,2025-12-28,2025-12-31,2025-12-29")
+		h.b.historyExec(t, `DELETE FROM sync_history_segments;
+ UPDATE sync_history_cursors SET state='backfill',last_acked_id=NULL,backfill_completed_at=NULL WHERE table_name='device_data'`)
+	}
+}
+
+const historyPrivate = "?token=PRIVATE user:PRIVATE@host Authorization: Bearer PRIVATE <html>PRIVATE\nPRIVATE"
+
+// The log line is one of a fixed set of texts, whatever the error holds.
+func TestSyncHistoryNoAnswerLog(t *testing.T) {
+	// A peer that is not an HTTP server: net/http puts its first line in the error.
+	garbled := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		_, _ = conn.Write([]byte("PRIVATE\r\n\r\n"))
+	}))
+	defer garbled.Close()
+	secure := httptest.NewUnstartedServer(http.NotFoundHandler())
+	secure.Config.ErrorLog = log.New(io.Discard, "", 0)
+	secure.StartTLS()
+	defer secure.Close()
+	fail := func(err error) cfTransport {
+		return func(*http.Request) (*http.Response, error) { return nil, err }
+	}
+	to := func(transport http.RoundTripper, target string) cfTransport {
+		return func(r *http.Request) (*http.Response, error) {
+			r = r.Clone(r.Context())
+			r.URL, _ = url.Parse(target)
+			return transport.RoundTrip(r)
+		}
+	}
+	otherHost := secure.Client().Transport.(*http.Transport).Clone()
+	otherHost.TLSClientConfig.ServerName = "private.invalid"
+	cases := []struct {
+		name string
+		tr   cfTransport
+		want string // "" when the cloud did answer
+	}{
+		{"unknown", fail(errors.New(historyPrivate)), "transport error"},
+		{"empty", fail(errors.New("")), "transport error"},
+		{"garbled", to(http.DefaultTransport, garbled.URL), "transport error"},
+		{"untrusted", to(http.DefaultTransport, secure.URL), "certificate not signed by a trusted root"},
+		{"other host", to(otherHost, secure.URL), "certificate does not match the host name"},
+		{"no answer", func(*http.Request) (*http.Response, error) { return nil, nil }, errCloudReplyClosed.Error()},
+		{"too long", cycleAnswer(200, strings.Repeat("PRIVATE ", 1<<18)), errCloudReplyTooLong.Error()},
+		{"refused", cycleAnswer(503, `{"message":"PRIVATE"}`), ""},
+	}
+	for _, kind := range []struct {
+		err  error
+		want string
+	}{
+		{errCloudURLInvalid, "Invalid URL"},
+		{errCloudURLParts, "Cloud REST URL with user, query or fragment refused"},
+		{errCloudScheme, errCloudScheme.Error()},
+		{errAccountPending, errAccountPending.Error()},
+		{errGatewayUnlinked, errGatewayUnlinked.Error()},
+		{&net.DNSError{Err: historyPrivate, Name: historyPrivate, Server: historyPrivate}, "host name lookup failed"},
+		{&net.DNSError{Err: historyPrivate, IsTimeout: true}, "host name lookup failed"},
+		{x509.CertificateInvalidError{Reason: x509.Expired, Detail: historyPrivate}, "certificate expired or not yet valid"},
+		{x509.CertificateInvalidError{Reason: x509.NotAuthorizedToSign, Detail: historyPrivate}, "certificate invalid"},
+		{&tls.CertificateVerificationError{Err: errors.New(historyPrivate)}, "certificate invalid"},
+		{tls.RecordHeaderError{Msg: historyPrivate}, "no TLS answer"},
+		{context.Canceled, "request canceled"},
+		{context.DeadlineExceeded, "request timed out"},
+		{cloudTimeoutError(historyPrivate), "request timed out"},
+		{os.ErrDeadlineExceeded, "request timed out"},
+		{syscall.ETIMEDOUT, "request timed out"},
+		{syscall.ECONNREFUSED, "connection refused"},
+		{syscall.ECONNRESET, "connection reset"},
+		{syscall.EPIPE, "connection reset"},
+		{syscall.ENETUNREACH, "network unreachable"},
+		{syscall.EHOSTUNREACH, "network unreachable"},
+		{io.EOF, "connection closed before an answer"},
+		{io.ErrUnexpectedEOF, "connection closed before an answer"},
+	} {
+		wrapped := fmt.Errorf("%s: %w", historyPrivate, kind.err)
+		cases = append(cases, struct {
+			name string
+			tr   cfTransport
+			want string
+		}{fmt.Sprintf("%T %s", kind.err, kind.want), fail(wrapped), kind.want})
+		for _, err := range []error{
+			kind.err,
+			&url.Error{Op: historyPrivate, URL: "https://host/" + historyPrivate, Err: kind.err},
+			&url.Error{Op: "Post", URL: historyPrivate, Err: &net.OpError{Op: "dial", Net: historyPrivate, Err: wrapped}},
+			errors.Join(errors.New(historyPrivate), wrapped),
+		} {
+			if got := historyErrorText(err); got != kind.want {
+				t.Errorf("%T: %q, want %q", kind.err, got, kind.want)
+			}
+		}
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := syncHistoryRig(t)
+			h.historyTail()
+			messages := quietLog(t)
+			for _, part := range []struct {
+				path     string
+				manifest bool
+			}{{"batches", false}, {"manifests", true}} {
+				messages.Reset()
+				if part.manifest {
+					h.historyTurn(true, tc.tr)
+				} else {
+					h.b.historyExec(t, "UPDATE device_data SET swt_1=swt_1+1")
+					h.firstHistory(tc.tr)
+				}
+				h.check("SELECT last_error FROM sync_history_cursors WHERE table_name='device_data'", "History batch delivery failed")
+				got := messages.String()
+				if tc.want == "" {
+					if got != "" {
+						t.Fatalf("%s: log %q", part.path, got)
+					}
+					continue
+				}
+				// The log package puts "date time " in front.
+				line := strings.SplitN(got, " ", 3)
+				if len(line) != 3 || line[2] != "History "+part.path+" delivery failed: "+tc.want+"\n" {
+					t.Fatalf("%s: log %q, want %q", part.path, got, tc.want)
+				}
+				for _, private := range []string{"PRIVATE", "Bearer", "token=", "<html>", "private.invalid", "127.0.0.1", cfToken, cfServer} {
+					if strings.Contains(got, private) {
+						t.Fatalf("%s: log holds %q", part.path, private)
+					}
+				}
+			}
+		})
+	}
+}
+
+// The timer of syncJSONExchange replaces the transport error with its own.
+func TestSyncHistoryTimeoutLog(t *testing.T) {
+	t.Setenv("OSI_CLOUD_REST_TIMEOUT_MS", "1000")
+	h := syncHistoryRig(t)
+	messages := quietLog(t)
+	h.firstHistory(cfTransport(func(r *http.Request) (*http.Response, error) {
+		<-r.Context().Done()
+		return nil, errors.New(historyPrivate)
+	}))
+	if got := messages.String(); !strings.HasSuffix(got, " History batches delivery failed: request timed out\n") || strings.Contains(got, "PRIVATE") {
+		t.Fatalf("log %q", got)
 	}
 }
 

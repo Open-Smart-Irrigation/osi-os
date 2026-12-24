@@ -84,6 +84,12 @@ var (
 	errCloudReplyTooLong = errors.New("Cloud REST IPv4 response exceeds 1 MiB")
 )
 
+// cloudTimeoutError keeps the 0.9 text and still is a context.DeadlineExceeded.
+type cloudTimeoutError string
+
+func (e cloudTimeoutError) Error() string { return string(e) }
+func (e cloudTimeoutError) Unwrap() error { return context.DeadlineExceeded }
+
 // syncJSONExchange is syncJSONRequest with the reason a request got no HTTP
 // answer (code 0), worded as osi-cloud-http words its rejection where it
 // has one. An HTTP answer, a body that is not JSON included, has no error.
@@ -94,7 +100,7 @@ func syncJSONExchange(ctx context.Context, transport http.RoundTripper, method, 
 	defer cancel()
 	failed := func(err error) (int, jsvalue.Value, error) {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			err = errors.New("Cloud REST IPv4 request timed out after " + strconv.FormatFloat(float64(timeout)/float64(time.Millisecond), 'f', -1, 64) + "ms")
+			err = cloudTimeoutError("Cloud REST IPv4 request timed out after " + strconv.FormatFloat(float64(timeout)/float64(time.Millisecond), 'f', -1, 64) + "ms")
 		}
 		return 0, none, err
 	}
