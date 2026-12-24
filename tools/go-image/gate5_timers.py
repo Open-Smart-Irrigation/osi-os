@@ -232,8 +232,10 @@ def judge(gate, timers, first_seen, linked, again=()):
             # Readings are 10 s apart and a loaded emulator is slow; a missed period is still seen.
             late = not timer.daily and after > timer.first + LATE_SECONDS
             once = bool(timer.again) and timer.name not in again
-            gate.check(name, not late and not once, f'{due}; trace seen {after:.0f} s after the start; ' + (
+            slow = timer.name in again and again[timer.name] - after > timer.period + LATE_SECONDS
+            gate.check(name, not late and not once and not slow, f'{due}; trace seen {after:.0f} s after the start; ' + (
                 'it did not fire again for a second row' if once else
+                f'second row seen only after {again[timer.name]:.0f} s, its period is {timer.period} s' if slow else
                 f'second row seen after {again[timer.name]:.0f} s, so it repeats' if timer.again else
                 'two firings, so it repeats' if timer.firings == 2 else 'one firing, the interval is not proven'))
 

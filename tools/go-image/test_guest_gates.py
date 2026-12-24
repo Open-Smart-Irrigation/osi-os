@@ -104,6 +104,11 @@ class Accounts:
         return ('200\n' if good else '401\n') + ('kept' if good and '/tmp/osi-gate-token; [' in script else '')
 
 
+def clock(module, *readings):
+    """The host clock of one gate, read exactly as often as there are readings."""
+    return mock.patch.object(module, 'time', mock.Mock(**{'monotonic.side_effect': readings}))
+
+
 class StandInGuest:
     """Answers command() by the step's name; a restart can change the answers."""
     API_WAIT_SECONDS = 1
@@ -217,11 +222,12 @@ class Gate2(Case):
                                                send=send or (lambda g, *_: g.check('uplink', True))))
 
     def test_good_guest_passes(self):
-        self.run2()
+        with clock(gate2, 100, 123.4):
+            self.run2()
         self.assertEqual((self.result['exit'], self.red, self.open), (0, [], []))
         facts = self.result['facts']
         self.assertEqual(facts['restarts after the radio was switched on'], 1)
-        self.assertRegex(facts['end of the storage growth after the console answers'], r'^\d+ s$')
+        self.assertEqual(facts['end of the storage growth after the console answers'], '23 s')
         self.assertEqual(len(facts['"will retry next boot" lines']), 1)
         self.assertEqual(facts['storage in bytes']['card'], 16 << 30)
         self.assertEqual(self.result['findings'], [])
@@ -511,12 +517,13 @@ class Gate2(Case):
 
     def test_uplink(self):
         gatelib.BOARDS['pi5'].guest()
-        self.assertEqual(self.uplink(region='EU868', override=False), 0, self.result)
+        with clock(gate2, 50, 52.54):
+            self.assertEqual(self.uplink(region='EU868', override=False), 0, self.result)
         self.assertEqual((self.result['deviations'], self.channel.frequency), ([], 868100000))
         self.assertIn('join-accept scheduled +5 s', self.result['checks'][2]['detail'])
         # One frame, and nothing but the marker between the answer to the join and it.
         self.assertEqual(self.steps, ['listen', 'mark', 'join', 'mark', 'frame 1'])
-        self.assertLess(self.result['facts']['seconds from the join answer to the first frame'], 5)
+        self.assertEqual(self.result['facts']['seconds from the join answer to the first frame'], 2.5)
         self.assertEqual(self.uplink(region='EU868', rx=6000000), 0)
         # With changed profiles there is an answer, but no pass.
         self.assertEqual(self.uplink(), 3)
@@ -789,11 +796,12 @@ class Gate3(Case):
         vm.tool('uci', f'echo "uci $*" >>{calls}\n')
         vm.tool('ubus', f'echo "ubus $*" >>{calls}\n[ "$(grep -c ^ubus {calls})" -ge 3 ]\n')
         vm.tool('sleep', 'exit 0\n')
-        gate = self.gate(lambda g: gate3.give_network(g, vm))
+        with clock(gate3, 100, 161.6):
+            gate = self.gate(lambda g: gate3.give_network(g, vm))
         done = calls.read_text().splitlines()
         self.assertEqual((done[-4:], self.open), (['uci commit network'] + ['ubus call network reload'] * 3, []))
         self.assertEqual(len(gate.allowed), 1)
-        self.assertIn('seconds until the network of the guest runs', gate.facts)
+        self.assertEqual(gate.facts['seconds until the network of the guest runs'], 62)
         vm.tool('ubus', 'exit 1\n')
         with mock.patch.object(gate3, 'NETWORK_SECONDS', 1):
             self.gate(lambda g: gate3.give_network(g, vm))
@@ -810,7 +818,9 @@ class Gate3(Case):
         self.assertEqual(self.open, [f'gate stopped: the capture missed deliberate calls: {gate3.CONTROL_CALLS[1]}'])
 
     def test_quiet_gateway_passes(self):
-        self.assertEqual(self.outbound(), 0)
+        with clock(gate3, 100, 1001.7):
+            self.assertEqual(self.outbound(), 0)
+        self.assertEqual(self.result['facts']['seconds this watch took, by the clock of the host'], 902)
         self.assertEqual(self.result['facts']['scope of the outbound check'], gate3.SCOPE)
         self.assertIn('without a weather location and without a pending support request', gate3.SCOPE)
 
@@ -849,6 +859,9 @@ class Gate3(Case):
         self.assertEqual(self.outbound(control=CONTROL[:1]), 2)
         self.assertEqual(self.outbound(**{'default route': ''}), 2)
         self.assertEqual(self.outbound(**{'clean state': '0/1/0'}), 2)
+        # A watch that was cut short: 143 is the exit of a killed sleep.
+        self.assertEqual(self.outbound(watch=(143, '')), 2)
+        self.assertIn("guest step 'watch' returned 143", self.open[0])
 
     RELAY = '104.248.8.210'
     # The answer of the kernel as the third run of 24 December captured it.
@@ -901,10 +914,10 @@ class Gate3(Case):
                 'an answer with another content': ip4(ME, '100.100.100.100', 1, self.PROBE[:-1] + b'x'),
                 'an answer with more content': ip4(ME, '100.100.100.100', 1, self.PROBE + b'x'),
                 'an answer about another address': ip4(ME, '100.100.100.100', 1, self.PROBE.replace(b'dddd', b'dddx', 1)),
-                'a second answer': self.THEIRS[3],
                 }.items():
-            with self.subTest(text):
-                self.assertEqual((self.tailscale(calls=[*self.THEIRS, frame]), self.red), (1, [name]))
+            with self.subTest(text):    # in the place of the real answer, so that its content decides, not the count
+                self.assertEqual((self.tailscale(calls=[*self.THEIRS[:3], frame]), self.red), (1, [name]))
+        self.assertEqual((self.tailscale(calls=[*self.THEIRS, self.THEIRS[3]]), self.red), (1, [name]))
         # Its own calls before it was started by the harness, or in an image that runs it anyway.
         for frame in self.THEIRS:
             self.assertEqual((self.tailscale(before=[frame]), self.red), (1, [name]))

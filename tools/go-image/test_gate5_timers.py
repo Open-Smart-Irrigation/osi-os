@@ -196,7 +196,7 @@ class Interval(GateCase):
             'service environment': (0, 'OSI_EDGE_DB\nDEVICE_EUI'), 'test route': (0, '{"message":"no"}'),
             'keep log': (0, ''), 'api up': (0, '')})
 
-    def run_gate(self, broken=(), late=(), once=()):
+    def run_gate(self, broken=(), late=(), once=(), slow=()):
         begun = []
         periods = {t.name: t.period for t in gate5.TIMERS if t.again}
 
@@ -207,7 +207,7 @@ class Interval(GateCase):
         def rows(shell):
             for name, effect in EFFECTS.items():
                 due = {t.name: t.first for t in gate5.TIMERS}[name] + (400 if name in late else 0)
-                due += done[name] * periods.get(name, 0)
+                due += done[name] * (periods.get(name, 0) + (400 if name in slow else 0))
                 if begun and name not in broken and self.clock.now - begun[0] >= due and \
                         done[name] <= (name in periods and name not in once):
                     self.vm.sql(effect)
@@ -254,6 +254,12 @@ class Interval(GateCase):
         self.assertCountEqual(self.run_gate(once=names), names)
         self.assertEqual({c['detail'].rpartition('; ')[2] for c in self.gate.checks if c['name'].split()[1] in names},
                          {'it did not fire again for a second row'})
+
+    def test_control_a_second_firing_that_comes_late_is_red(self):
+        names = ['conditional-due-tick', 'valve-clock-tick', 'valve-observe-tick', 'valve-once-tick']
+        self.assertCountEqual(self.run_gate(slow=names), names)
+        for detail in [c['detail'] for c in self.gate.checks if c['name'].split()[1] in names]:
+            self.assertRegex(detail, r'second row seen only after \d+ s, its period is 60 s$')
 
     def test_a_dashboard_that_does_not_answer_after_the_start_is_not_judged(self):
         self.vm.answers['api up'] = (1, '')

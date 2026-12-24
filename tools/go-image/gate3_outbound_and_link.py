@@ -99,8 +99,10 @@ def outbound(gate, vm, seconds):
     gate.fact('time servers of the image', sorted(names))
     if not must(vm, 'default route', "ip route | grep '^default' || true"):
         raise NotJudged('the guest has no default route, so it cannot try to reach anybody')
-    ask(vm, 'watch', f'sleep {seconds}', seconds + 300)
+    start = time.monotonic()
+    must(vm, 'watch', f'sleep {seconds}', seconds + 300)
     gate.fact('seconds watched after the dashboard server answered', seconds)
+    gate.fact('seconds this watch took, by the clock of the host', round(time.monotonic() - start))
 
     before = len(capture.frames(vm.net_capture()))
     # The proof that the capture sees what it is there to see.
