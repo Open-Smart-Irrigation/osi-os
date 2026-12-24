@@ -150,6 +150,8 @@ func importCount(ctx context.Context, tx *sql.Tx, code, finding, query string, a
 // CheckImportDeviceClasses refuses any Class C profile (class_c_present), then
 // any Class B profile or device with enabled_class NULL or <> 'A'
 // (profile_unsafe): ChirpStack schedules downlinks for non-Class-A devices.
+// Valid only on the unmigrated ChirpStack 4.12.1 copy; 4.20 keeps its public
+// profile catalogue in device_profile.
 func CheckImportDeviceClasses(ctx context.Context, tx *sql.Tx) error {
 	err := importCount(ctx, tx, ImportClassCPresent, "a profile supports Class C",
 		"SELECT COUNT(*) FROM device_profile WHERE supports_class_c <> 0")
@@ -176,6 +178,8 @@ func CheckImportJoinProfiles(ctx context.Context, tx *sql.Tx, apps ExpectedAppli
 
 // CheckImportProfileRegion requires EU868 of every device profile, also of
 // those OSI did not create (region_unsupported).
+// Valid only on the unmigrated ChirpStack 4.12.1 copy; 4.20 keeps its public
+// profile catalogue in device_profile.
 func CheckImportProfileRegion(ctx context.Context, tx *sql.Tx) error {
 	return importStepError(ctx, ImportInternalError, importCount(ctx, tx, ImportRegionUnsupported, "a profile is not EU868",
 		`SELECT COUNT(*) FROM device_profile

@@ -1201,7 +1201,8 @@ func (c copyCheck) region() error {
 }
 
 // importProfileRegions requires EU868 in every profile, also in one OSI did
-// not create.
+// not create. Valid only on the unmigrated ChirpStack 4.12.1 copy; 4.20 keeps
+// its public profile catalogue in device_profile.
 func importProfileRegions(ctx context.Context, chirpstack importQuerier) error {
 	return importEach(ctx, chirpstack, "SELECT 1 FROM device_profile WHERE region<>'EU868' OR COALESCE(region_config_id,'') NOT IN ('','eu868') LIMIT 1",
 		func(*sql.Rows) error { return refuseRegionUnsupported })
