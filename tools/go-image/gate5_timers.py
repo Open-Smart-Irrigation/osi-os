@@ -241,7 +241,7 @@ def judge(gate, timers, first_seen, linked, again=()):
 
 
 def hooks_off(gate, vm, when):
-    names = must(vm, 'service environment', "tr '\\0' '\\n' </proc/$(pidof osi-edge)/environ | cut -d= -f1").split()
+    names = must(vm, 'service environment', gatelib.MAIN_PID + "tr '\\0' '\\n' </proc/$(main_pid)/environ | cut -d= -f1").split()
     if 'OSI_EDGE_DB' not in names:
         raise NotJudged('the environment of osi-edge could not be read')
     found = [n for n in names if re.match('OSI_EDGE_(TEST|DATA_ROOT|EVENT_TRACE)|OSI_TRACE', n)]

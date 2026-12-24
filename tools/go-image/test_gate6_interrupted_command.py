@@ -121,6 +121,9 @@ class Cuts(GateCase):
         for tool in ('killall', 'kill'):
             self.vm.tool(tool, f'echo {tool} "$@" >>{self.vm.root}/signals')
         self.vm.tool('pidof', 'echo 4711')
+        parent = mock.patch.object(gatelib, 'MAIN_PID', 'main_pid() { pidof osi-edge; }\n')
+        parent.start()
+        self.addCleanup(parent.stop)
         # kill is built into the shell, so the scripts call the tool by path.
         run = self.vm.command
         self.vm.command = lambda shell, timeout=90, **kw: run(
@@ -158,7 +161,7 @@ class Cuts(GateCase):
         """judge_guest against a stand-in edge: edge(cloud, number, restarted) puts answers into the server."""
         self.use_clock(gate6)
         cloud = server()
-        valve = mock.Mock(frames=[])
+        valve = mock.Mock(frames=[], heard=0)
         state = {'pending': '990102|', 'cuts': 0}
 
         def poll(test, seconds, step=1.0):
@@ -181,6 +184,7 @@ class Cuts(GateCase):
         self.vm.answers.update({'gateway eui': (0, GATEWAY), 'actor': (0, 'u'), 'cut answer pending': cut,
                                 'cut transport open': cut_open, 'settle': (0, ''), 'service state': (0, 'same'),
                                 'api up': (self.states.get('api', 0), ''),
+                                'frames for the radio': lambda shell: (0, str(5 + self.states.get('lost', 0)*state['cuts'])),
                                 'ledger rows': (0, self.states.get('rows', '1'))})
         state.update(self.states)
         self.gate.facts[gate6.SERVICE] = ['same']
@@ -216,6 +220,12 @@ class Cuts(GateCase):
         # A setting is not a valve command.
         self.gate.checks = []
         self.assertEqual(self.flow(self.good, [*self.FRAMES, (4, 11, '00050002')]), [])
+
+    def test_a_frame_given_to_the_radio_and_never_heard_is_not_judged(self):
+        self.states = {'lost': 1}
+        self.assertEqual(self.flow(self.good, self.FRAMES), [])
+        self.assertEqual(self.gate.unjudged, [{'name': 'the valve hears every frame',
+                                               'reason': 'ChirpStack gave the radio 3 frame(s) and the simulated valve heard 0'}])
 
     def test_control_osi_edge_stops_asking_after_the_restart(self):
         self.states = {'silent': True}
@@ -285,14 +295,14 @@ class Expiry(GateCase):
     def run_expiry(self, forward=True, takes=30, drops=(), answers=handed_over.__func__, late=(), told=True, stops=None,
                    other=False):
         """forward: osi-edge hands the expiry on. takes: seconds until ChirpStack holds an open. drops: lost opens, told:
-        and concentratord logs that. late: opens the radio sends late. stops: answers after which osi-edge asks no more.
+        and ChirpStack had given them to the radio. late: opens the radio sends late. stops: answers after which osi-edge asks no more.
         other: ChirpStack holds a setting for the valve before it gets the open."""
         self.use_clock(gate6)
         self.gate.checks = []
         cloud, queue, offered = server(), [], {}
         rounds = {}
-        valve = mock.Mock(frames=[])
-        lost, on_air = [], []
+        valve = mock.Mock(frames=[], heard=0)
+        lost, on_air, given = [], [], []
 
         def now():
             return self.BOOT + self.clock.now
@@ -324,6 +334,8 @@ class Expiry(GateCase):
             for data, expiry in queue:
                 if expiry is None or now() < expiry:
                     (lost if data in drops else on_air).append(data)
+                    if data not in drops or told:
+                        given.append(data)
             queue.clear()
             listen(0)
 
@@ -331,9 +343,10 @@ class Expiry(GateCase):
             for data in list(on_air):
                 if data not in late or seconds == gate6.JOIN_DRAIN_WINDOW:
                     valve.frames.append((len(valve.frames), 2, data))
+                    valve.heard += 1
                     on_air.remove(data)
         valve.send.side_effect, valve.listen.side_effect = send, listen
-        self.vm.answers['dropped downlinks'] = lambda shell: (0, str(len(lost) if told else 0))
+        self.vm.answers['frames for the radio'] = lambda shell: (0, str(5 + len(given)))
         self.vm.answers['guest time'] = lambda shell: (0, str(int(now())))
         sent = cloud.sent
         cloud.sent = lambda path: (edge(), sent(path))[1]
@@ -359,21 +372,26 @@ class Expiry(GateCase):
     def test_control_an_open_in_time_does_not_arrive(self):
         self.assertEqual(self.run_expiry(drops=('4106',), told=False), ['open with time left: 1 open frame(s)'])
 
-    def test_a_frame_that_concentratord_dropped_is_not_judged(self):
+    def test_a_frame_lost_on_its_way_is_not_judged(self):
+        """Given to the radio and never heard: with an expired open that would look like the right silence."""
         for forward, data in ((False, '4104'), (True, '4106')):
-            with self.subTest(data), self.assertRaisesRegex(NotJudged, 'concentratord dropped a frame'):
+            with self.subTest(data), self.assertRaisesRegex(NotJudged, r'gave the radio 1 frame\(s\) and the simulated valve heard 0'):
                 self.run_expiry(forward=forward, drops=(data,))
 
-    def test_the_log_of_the_card_is_read_for_dropped_frames(self):
-        log, line = self.root/'osi-system.log', 'x user.warn chirpstack-concentratord-sx1302[2970]: '
+    def test_the_log_of_the_card_is_read_for_the_frames_given_to_the_radio(self):
+        log, line = self.root/'osi-system.log', 'x user.info chirpstack-mqtt-forwarder[4190]: '
+        valve = mock.Mock(heard=3)
         with mock.patch.object(gate6, 'SYSTEM_LOG', str(log)):
-            with self.assertRaises(NotJudged):
-                gate6.dropped(self.vm)
-            log.write_text(line + 'Enqueueing timestamped packet\n')
-            self.assertEqual(gate6.dropped(self.vm), '0')
-            log.with_suffix('.log.old').write_text(line + 'Scheduled packet is too old, count_us: 1, current_counter_us: 2\n')
-            log.write_text(line + 'Too late to enqueue packet, downlink_id: 1\n')
-            self.assertEqual(gate6.dropped(self.vm), '2')
+            for text in (None, line + 'Received uplink frame, uplink_id: 1\n'):     # no line is no count
+                if text:
+                    log.write_text(text)
+                with self.assertRaises(NotJudged):
+                    gate6.air_count(self.vm, valve)
+            log.with_suffix('.log.old').write_text(line + 'Received downlink command, downlink_id: 1\n')
+            log.write_text(line + 'Received downlink command, downlink_id: 2\n')
+            self.assertEqual(gate6.air_count(self.vm, valve), (2, 3))
+            self.assertEqual(gate6.lost_on_air(self.vm, valve, (1, 2)), '')
+            self.assertIn('gave the radio 2 frame(s) and the simulated valve heard 1', gate6.lost_on_air(self.vm, valve, (0, 2)))
 
     def test_control_another_item_in_the_queue_is_not_the_open(self):
         with self.assertRaisesRegex(NotJudged, 'before its time runs out'):
@@ -509,6 +527,19 @@ class Radio(unittest.TestCase):
         device = self.device([(3, 2, b'\x41\x01'), (3, 2, b'\x41\x01'), (4, 2, b'\x41\x02')])
         device.listen(5)
         self.assertEqual((len(gate6.opens(device, 1)), len(gate6.opens(device, 2))), (1, 1))
+
+    def test_every_frame_that_comes_by_is_counted(self):
+        """Also a replay, one for the sensor and one without a command: ChirpStack gave the radio each of them."""
+        device = Device(SENSOR, bytes(16), 11)
+        for_valve, for_sensor = (b'\x60' + address + b'\x00\x01\x00' + rest for address, rest in (
+            (b'\x01\0\0\0', b'\x02\x41\x01mic!'), (b'\x02\0\0\0', b'mic!')))
+        device.air = gate6.Radio(mock.Mock())
+        device.air.downlinks.extend([for_sensor, for_valve, for_valve, b'\x20' + bytes(16)])
+        device.session = mock.Mock(devaddr=1)
+        device.session.downlink = lambda packet: {'fcnt': 1, 'fport': 2, 'payload': b'\x41\x01'}
+        with mock.patch.object(device.air, '_packet', side_effect=TimeoutError):
+            device.listen(5)
+        self.assertEqual((device.heard, len(device.frames)), (4, 1))
 
     def test_a_second_frame_with_a_new_counter_counts(self):
         device = self.device([(3, 2, b'\x41\x01'), (4, 2, b'\x41\x01')])

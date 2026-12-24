@@ -160,6 +160,12 @@ def guest_arguments(p):
 
 # ---- the guest
 
+# Shell function for the process that procd started. pidof also names the helpers osi-edge starts, until each has become
+# its own program; seen in gate 7, where it gave four numbers.
+MAIN_PID = """main_pid() { for p in $(pidof osi-edge); do grep -qs '^PPid:[^0-9]*1$' /proc/$p/status && echo $p; done; }
+"""
+
+
 def ask(vm, label, script, timeout=90):
     """Run a shell script in the guest; (exit status, output).
 

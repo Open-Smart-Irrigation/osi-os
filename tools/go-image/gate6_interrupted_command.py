@@ -244,6 +244,7 @@ class Device:
         self.eui, self.fport, self.channel, self.counter, self.air = eui, fport, channel, 0, None
         self.refused = [] if refused is None else refused     # sends the concentrator did not take, one list per gate
         self.frames = []          # (FCnt, FPort, payload in hex), replays left out as a device does
+        self.heard = 0            # every frame of the gateway that came by while this device listened, for any device
 
     def join(self):
         for _ in range(3):
@@ -257,10 +258,14 @@ class Device:
 
     def listen(self, seconds):
         """Accept command frames for some seconds; the new ones."""
-        end, first = time.monotonic() + seconds, len(self.frames)
+        end, first, for_me = time.monotonic() + seconds, len(self.frames), _valve_data(self.session.devaddr)
+
+        def matches(packet):
+            self.heard += 1
+            return for_me(packet)
         while (left := end - time.monotonic()) > 0:
             try:
-                frame = self.session.downlink(self.air.receive(left, _valve_data(self.session.devaddr)))
+                frame = self.session.downlink(self.air.receive(left, matches))
             except TimeoutError:
                 break
             if not self.frames or frame['fcnt'] > self.frames[-1][0]:
@@ -341,6 +346,23 @@ def deliver_queue(vm, valve):
         if not queue.items:
             return
     raise NotJudged('ChirpStack still holds commands for the valve after five reports')
+
+
+SYSTEM_LOG = '/data/log/osi-system.log'
+
+
+def air_count(vm, valve):
+    """(frames ChirpStack gave the radio by the system log on the card, frames the valve heard); a log without any such
+    line is no count. The emulator loses a frame without a word when it is too slow: concentratord then programs the
+    send after its time and calls it sent, and the radio model waits for the next turn of the counter."""
+    valve.listen(1)     # what is on the air already
+    return (int(must(vm, 'frames for the radio', f"cat {SYSTEM_LOG}* | grep -c 'Received downlink command'")), valve.heard)
+
+
+def lost_on_air(vm, valve, before):
+    """What is wrong when the valve did not hear exactly the frames ChirpStack gave the radio since then, or ''."""
+    given, heard = (now - then for now, then in zip(air_count(vm, valve), before))
+    return '' if given == heard else f'ChirpStack gave the radio {given} frame(s) and the simulated valve heard {heard}'
 
 
 def opens(valve, minutes):
@@ -466,8 +488,6 @@ def waiting_open(vm, cloud, gateway, actor, name, minutes, seconds):
 # (sync_cloud_valve_expiry_test.go, "APPLIED transport_pending"). It never learns that ChirpStack drops an expired one.
 HANDED_OVER = {'commandType': 'OPEN_FOR_DURATION', 'status': 'ACKED', 'result': 'APPLIED', 'reason': 'transport_pending',
                'transportPhase': 'ACCEPTED'}
-SYSTEM_LOG = '/data/log/osi-system.log'
-DROPPED = 'Scheduled packet is too old|Too late to enqueue'     # concentratord, for a frame it did not send
 
 
 def claims_more(answer):
@@ -475,12 +495,6 @@ def claims_more(answer):
     rest = json.dumps({k: v for k, v in answer.items() if k != 'commandType'})
     return ({k: answer.get(k) for k in HANDED_OVER} != HANDED_OVER or bool(answer.get('error'))
             or bool(re.search('state|open', rest, re.IGNORECASE)))
-
-
-def dropped(vm):
-    """How many downlinks concentratord did not send, by the system log on the card."""
-    return must(vm, 'dropped downlinks', f"""[ -s {SYSTEM_LOG} ] || exit 2
-cat {SYSTEM_LOG}* | grep -cE '{DROPPED}' || [ $? = 1 ]""")
 
 
 def judge_expiry(gate, vm, cloud, valve, gateway, actor):
@@ -492,12 +506,12 @@ def judge_expiry(gate, vm, cloud, valve, gateway, actor):
         number, expiry = waiting_open(vm, cloud, gateway, actor, name, minutes, seconds)
         if not frames and not gatelib.poll(lambda: guest_time(vm) > expiry + 5, 2*seconds, 5):
             raise NotJudged(f'{name}: the clock of the guest does not reach the expiry')
-        lost_before, early = dropped(vm), len(cloud.command_answers(number))
+        before, early = air_count(vm, valve), len(cloud.command_answers(number))
         deliver_queue(vm, valve)
         valve.listen(JOIN_DRAIN_WINDOW)
         got = opens(valve, minutes)
-        if not got and dropped(vm) != lost_before:
-            raise NotJudged(f'{name}: concentratord dropped a frame, so the silence of the valve says nothing about ChirpStack')
+        if not got and (lost := lost_on_air(vm, valve, before)):
+            raise NotJudged(f'{name}: {lost}, so the silence of the valve says nothing about ChirpStack')
         answers = collect(gate, name, cloud, number)
         gate.fact(f'{name}: answers', answers)
         gate.check(f'{name}: {frames} open frame(s)', len(got) == frames, got)
@@ -524,12 +538,12 @@ READ = f"q() {{ sqlite3 -readonly -batch -cmd '.timeout 5000' {DB} \"$1\"; }}\n"
 
 def cut_transport_open(vm, number):
     """ChirpStack is stopped, so the open stays on its way for up to 20 s; kill osi-edge in that time."""
-    state = must(vm, 'cut transport open', READ + f"""killall -STOP chirpstack || exit 4
+    state = must(vm, 'cut transport open', gatelib.MAIN_PID + READ + f"""killall -STOP chirpstack || exit 4
 end=$(( $(cut -d. -f1 /proc/uptime) + 120 ))
 rc=5
 while [ "$(cut -d. -f1 /proc/uptime)" -lt "$end" ]; do
     if [ "$(q "SELECT count(*) FROM valve_actuation_expectations WHERE command_id='{number}' AND json_extract(transport_json,'$.phase')='ATTEMPTED'")" = 1 ]; then
-        kill -9 $(pidof osi-edge); rc=$?
+        kill -9 $(main_pid); rc=$?
         q "{cut_state(number)}"
         break
     fi
@@ -561,7 +575,7 @@ def judge_guest(gate, vm, cloud, valve, rule=None):
     test_input(gate, 'three timed opens offered by the test server; osi-edge killed during each')
     gateway = must(vm, 'gateway eui', 'uci get osi-server.cloud.device_eui').upper()
     actor = sql(vm, 'actor', f"SELECT user_uuid FROM users WHERE username='{USER}'")
-    results = []
+    results, start = [], air_count(vm, valve)
     with_expiry = judge_expiry(gate, vm, cloud, valve, gateway, actor)
 
     name = 'answer pending'
@@ -570,7 +584,7 @@ def judge_guest(gate, vm, cloud, valve, rule=None):
     if not gatelib.poll(lambda: cloud.command_answers(number), POLL_SECONDS):
         raise NotJudged(f'{name}: osi-edge does not answer the command before the cut')
     stored = cloud.command_answers(number)[0]
-    state = must(vm, 'cut answer pending', READ + f'kill -9 $(pidof osi-edge) || exit 4\nq "{cut_state(number)}"')
+    state = must(vm, 'cut answer pending', gatelib.MAIN_PID + READ + f'kill -9 $(main_pid) || exit 4\nq "{cut_state(number)}"')
     phase, result, waiting = state.split('|')
     if result in ('', 'IN_PROGRESS', 'UNKNOWN') or waiting == '0':
         raise NotJudged(f'{name}: the cut missed its moment: {state}')
@@ -597,6 +611,8 @@ def judge_guest(gate, vm, cloud, valve, rule=None):
     valve.listen(JOIN_DRAIN_WINDOW)     # the radio can send a frame this late
     deliver_queue(vm, valve)
     gate.fact('command frames the valve accepted', valve.frames)
+    if lost := lost_on_air(vm, valve, start):
+        gate.cannot_judge('the valve hears every frame', lost)
     # The server offers the two opens with an expiry to the end. A frame of theirs after their check is one too many.
     expected = with_expiry + [f for _, _, minutes, *_ in results for f in opens(valve, minutes)]
     others = [f for f in valve.frames if f[1] in COMMAND_PORTS and f not in expected]

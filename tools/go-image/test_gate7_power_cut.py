@@ -2,6 +2,7 @@
 import base64
 import collections
 import contextlib
+import os
 import re
 import shutil
 import sqlite3
@@ -49,13 +50,13 @@ class CutCase(GateCase):
             db.execute('CREATE TABLE t(x)')
         self.vm.answers.update({'api up': (0, ''), 'settle': (0, ''), 'login': (200, 'kept'), 'service state': (0, 'same'),
                                 'clock': (0, 'b1 1782907200'),   # 1 July 2026, 12:00 UTC
-                                'boot id': (0, 'b0')})
+                                'boot id': (0, 'b0'), 'frames for the radio': (0, '5')})
         self.gate.facts[gate6.SERVICE] = ['same']
         self.vm.stop = mock.Mock(side_effect=lambda cut=False: self.after_cut())
         self.vm.start = mock.Mock()
         self.vm.send = mock.Mock()
         self.after_cut = lambda: None
-        self.sensor, self.valve = mock.Mock(), mock.Mock(frames=[], counter=0)
+        self.sensor, self.valve = mock.Mock(), mock.Mock(frames=[], counter=0, heard=0)
         self.sensor.send.side_effect = lambda payload: self.reading()
         self.cloud = server()
         self.vm.sql("INSERT INTO gateway_health_samples(gateway_device_eui,sampled_at) VALUES"
@@ -451,6 +452,21 @@ class OtherOpenings(Opening):
                          [f'irrigation:manual:{VALVE}:cloud', f'action:{VALVE}:partial_opening', f'action:{VALVE}:flushing'])
         # osi-edge reads only this name of the valve in a settings command (routedTarget).
         self.assertEqual([c['payload'].get('deviceEui') for c in commands[1:]], [VALVE, VALVE])
+
+    def test_a_frame_lost_on_its_way_is_not_judged(self):
+        given = iter(range(5, 999))         # one more frame for the radio at every look, and the valve hears none
+        self.vm.answers['frames for the radio'] = lambda shell: (0, str(next(given)))
+        why = 'ChirpStack gave the radio 1 frame(s) and the simulated valve heard 0'
+        for name in self.each():
+            gate7.STEPS[name](self.bench)
+            self.assertEqual((self.red(), self.gate.unjudged),
+                             ([], [{'name': f'{name}: the valve gets the opening once', 'reason': why}]))
+            self.assertNotIn(f'{name}: the valve gets the opening once and no other command',
+                             [c['name'] for c in self.gate.checks])
+        self.arrives = False                # the opening itself: the bench stands in the boot after the last cut
+        self.valve.frames.clear()
+        with self.assertRaisesRegex(NotJudged, r'did not receive the open; ChirpStack gave the radio \d+ frame'):
+            gate7.STEPS['cloud open'](self.bench)
 
     def test_control_second_frame_or_lost_or_second_record(self):
         lose = 'DELETE FROM valve_actuation_expectations; DELETE FROM valve_settings'
@@ -848,6 +864,15 @@ class WholeRun(CutCase):
         self.assertEqual([c['name'] for c in self.gate.checks if 'whole run' in c['name']],
                          [self.SECOND + name for name in gate7.OPENINGS] + [self.OTHER])
 
+    def test_nothing_is_green_when_a_frame_was_lost_or_none_came(self):
+        self.bench.air = (4, 0)
+        self.assertEqual((self.judge('cloud open'), self.gate.unjudged), ([], [{'name': 'openings of the whole run',
+                         'reason': 'NotJudged: ChirpStack gave the radio 1 frame(s) and the simulated valve heard 0'}]))
+        self.assertFalse([c for c in self.gate.checks if 'whole run' in c['name']])
+        self.bench.air = None
+        self.judge(lambda bench: bench.started.append('one-time open'))
+        self.assertNotIn(self.SECOND + 'one-time open', [c['name'] for c in self.gate.checks])
+
     def test_control_the_last_opening_comes_again_late(self):
         for rule in ('before', CHANGE, None):
             self.gate.checks, self.bench.started, self.valve.frames[:] = [], [], []
@@ -1096,7 +1121,10 @@ class FaultCase(CutCase):
     def setUp(self):
         super().setUp()
         root = self.vm.root
-        self.vm.tool('pidof', f'cat {root}/pid-$1 2>/dev/null | grep .')
+        # Process 1 stands for a helper that osi-edge has just started: pidof names it too, its parent is another one.
+        self.vm.tool('pidof', f'cat {root}/pid-$1 2>/dev/null | grep . && echo 1')
+        # Here the parent of the service is this test.
+        self.patch(gatelib, 'MAIN_PID', gatelib.MAIN_PID.replace('*1$', f'*{os.getpid()}$'))
         self.vm.tool('sleep', 'exec /bin/sleep 0.03')
         self.vm.tool('curl', 'printf 401')
         self.vm.answers['keep log'] = (0, 'a line')
