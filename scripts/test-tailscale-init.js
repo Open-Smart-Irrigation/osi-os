@@ -320,5 +320,11 @@ test('a cleanup that outlives the helper does not hold the service lock', { skip
     // The next `/etc/init.d/tailscale restart` takes the same lock.
     const next = spawnSync('flock', ['-w', '3', lock, 'true'], { stdio: 'ignore', timeout: 10_000 });
     assert.equal(next.status, 0, 'a later init call gets the lock while the cleanup still runs');
-  } finally { stop(pid); fs.rmSync(fixture.dir, { recursive: true, force: true }); }
+  } finally {
+    stop(pid);
+    // The helper's runner outlives the call and writes the status of the stopped stand-in last. The folder may go only after that.
+    const written = () => fs.readdirSync(fixture.dir).some((name) => fs.existsSync(path.join(fixture.dir, name, 'status')));
+    for (let i = 0; pid && i < 100 && !written(); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+    fs.rmSync(fixture.dir, { recursive: true, force: true });
+  }
 });
