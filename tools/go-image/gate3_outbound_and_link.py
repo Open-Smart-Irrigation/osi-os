@@ -35,6 +35,7 @@ SCOPE = 'a clean unlinked gateway without a weather location and without a pendi
 TAILSCALE_STATE = "tailscale status --json 2>/dev/null | jsonfilter -e '@.BackendState' 2>/dev/null"
 TAILSCALED = '/usr/sbin/tailscaled'
 TAILSCALED_STATE = '/etc/tailscale/tailscaled.state'     # the default of the image's etc/init.d/tailscale
+WATCH_SECONDS, REHEARSAL = 900, 'a rehearsal of the script, never a result'
 NETWORK_SECONDS = 600     # the growth of the storage comes first, 355 s for the whole second boot at the slowest so far
 
 
@@ -187,7 +188,9 @@ done
     if not runs:
         theirs = {}
         for text, n in capture.sent(vm.net_capture(), names, first=start)['outbound'].items():
-            (theirs if of_tailscale(text, servers) else other)[text] = n
+            # Its device is tested once per start; a second answer has another reason.
+            known = of_tailscale(text, servers) and (text != capture.TUNNEL_ANSWER or n == 1)
+            (theirs if known else other)[text] = n
         gate.fact('calls of the tailscaled the harness started', theirs)
         gate.fact('relay servers compiled into tailscaled', len(servers))
     gate.check('nothing else tries to reach anybody during the Tailscale check', not other,
@@ -320,6 +323,8 @@ def link(gate, vm, cloud):
 
 
 def judge(gate, vm, cloud, seconds, trust_server=None):
+    if seconds < WATCH_SECONDS:
+        gate.cannot_judge(REHEARSAL, f'the unlinked gateway is watched for {seconds} s instead of {WATCH_SECONDS} s')
     gatelib.first_boot(vm)
     give_network(gate, vm)
     if not gatelib.wait_api(vm) or not gatelib.identity_from_radio(vm, gate, gatelib.radio_region(gate.board)):
@@ -345,7 +350,8 @@ def judge(gate, vm, cloud, seconds, trust_server=None):
 
 def main(argv=None):
     p = gatelib.guest_arguments(gatelib.arguments(__doc__.splitlines()[0]))
-    p.add_argument('--watch', type=int, default=900, help='seconds to watch the unlinked gateway')
+    p.add_argument('--watch', type=int, default=WATCH_SECONDS,
+                   help='seconds to watch the unlinked gateway; fewer than the default is a rehearsal and never a pass')
     p.add_argument('--trust-test-server', action='store_true',
                    help='link with a copy of osi-edge that has the test authority in place of one certificate; '
                         'agreed change, named in the result')

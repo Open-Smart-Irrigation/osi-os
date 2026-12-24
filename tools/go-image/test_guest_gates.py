@@ -890,6 +890,7 @@ class Gate3(Case):
                 'an answer with another content': ip4(ME, '100.100.100.100', 1, self.PROBE[:-1] + b'x'),
                 'an answer with more content': ip4(ME, '100.100.100.100', 1, self.PROBE + b'x'),
                 'an answer about another address': ip4(ME, '100.100.100.100', 1, self.PROBE.replace(b'dddd', b'dddx', 1)),
+                'a second answer': self.THEIRS[3],
                 }.items():
             with self.subTest(text):
                 self.assertEqual((self.tailscale(calls=[*self.THEIRS, frame]), self.red), (1, [name]))
@@ -912,6 +913,19 @@ class Gate3(Case):
         self.assertEqual(self.tailscale(runs=True), 0)
         self.assertNotIn('start tailscaled', self.steps)
         self.assertEqual(self.result['allowed_changes'], [])
+
+    def test_a_short_watch_is_a_rehearsal(self):
+        for seconds, code in ((gate3.WATCH_SECONDS - 1, 2), (gate3.WATCH_SECONDS, 0)):
+            def prepared(vm):
+                raise StopIteration
+            with mock.patch.object(gatelib, 'first_boot', prepared):
+                def body(g):
+                    g.check('everything else is good', True)
+                    with contextlib.suppress(StopIteration):
+                        gate3.judge(g, None, None, seconds)
+                self.gate(body)
+            self.assertEqual((self.result['exit'], self.open),
+                             (code, [f'{gate3.REHEARSAL}: the unlinked gateway is watched for {seconds} s instead of 900 s'] if code else []))
 
     def test_certificate_patch(self):
         roots = (gatelib.REPO/gate3.ROOTS).read_bytes()
