@@ -25,6 +25,7 @@ ENV_FILE = '/srv/node-red/.chirpstack.env'
 LUCI = 'https://127.0.0.1/cgi-bin/luci'
 LUCI_COOKIES = '/tmp/osi-gate-luci'
 FOOTER_TAG = '<footer class="mobile-hide">'       # the shipped one; the theme hides it up to 480 pixels only
+HEARD = '/tmp/osi-gate-heard'
 RADIO_PAGE = 'admin/chirpstack/concentratord/slot1'
 FLASH_PAGE, OTHER_PAGE = 'admin/system/flash', 'admin/system/reboot'
 NO_FLASH = '/usr/share/luci/menu.d/zz-osi-no-flash-page.json'
@@ -311,6 +312,23 @@ sqlite3 -readonly {CHIRPSTACK_DB} "SELECT count(*) FROM $t"; done | tr '\\n' ' '
                not wrong and len(set(seen)) == len(IDS), ', '.join(wrong) or f'{len(set(seen))} different ids')
 
 
+def lost_uplink(gate, vm, received):
+    """Keep where a frame that was not stored was last seen: the card is gone after the run."""
+    parts = [('Concentratord', received)]
+    for label, script in (
+            ('events ChirpStack published', f"cut -c1-1500 {HEARD} | sed 's/\"payloadCodecScript.*//' | tail -n 20"),
+            ('device in ChirpStack', f"sqlite3 -readonly -header {CHIRPSTACK_DB} \"SELECT hex(dev_eui) dev_eui, last_seen_at, dr, "
+                                     "is_disabled, skip_fcnt_check, hex(dev_addr) dev_addr FROM device\""),
+            ('rows of the farm database', f"sqlite3 -readonly -header {gatelib.DB} \"SELECT deveui, recorded_at, frame_status, "
+                                          'reject_reason, payload_hex, soil_temp_c FROM watermark_readings LIMIT 20\"'),
+            ('processes', "date -u; ps w | grep -E 'chirpstack|osi-edge|mosquitto' | grep -v grep | cut -c1-200"),
+            ('log', "logread | grep -E 'chirpstack|osi-edge|mosquitto' | tail -n 80 | cut -c1-400")):
+        parts.append((label, ask(vm, f'lost uplink: {label}', f'{{ {script}; }} 2>&1; true')[1]))
+    path = gate.out/'lost-uplink.txt'
+    path.write_text(''.join(f'== {label}\n{text.strip() or "(nothing)"}\n' for label, text in parts))
+    gate.keep(path)
+
+
 def uplink(gate, vm, region, override):
     """Add a sensor, join it by radio and find its reading in the farm database."""
     profile = sql(vm, 'profile region', f'SELECT DISTINCT region FROM {OWN_PROFILES}', CHIRPSTACK_DB)
@@ -361,10 +379,20 @@ for i in $(seq 1 60); do curl -sf --max-time 3 -o /dev/null http://127.0.0.1:808
     else:
         gate.check('the join answer goes out in a receive window',
                    any(d.kind == 'tx' and d.count == at for d in frames.downlinks), text)
+    must(vm, 'listen', f"(mosquitto_sub -v -t 'application/#' >{HEARD} 2>&1 </dev/null &); sleep 2")
+    marker = radio_suite._mark_attempt(vm)
     air.send(session.uplink(radio_suite.LSN50, 1, fport=11), channel)
     stored = gatelib.poll(lambda: sql(vm, 'stored uplink', 'SELECT count(*) FROM watermark_readings '
                                       f"WHERE upper(deveui)='{SENSOR}' AND soil_temp_c=12.5") == '1', 90, 3)
-    gate.check('one simulated uplink is stored', stored, 'soil temperature 12.5 in watermark_readings')
+    if not gate.check('one simulated uplink is stored', stored, 'soil temperature 12.5 in watermark_readings'):
+        text, missing, _ = radio_suite._uplink_frame(radio_suite._concentratord_frames(vm, marker, channel),
+                                                     air.last_stamp, channel)
+        # Only to tell a lost frame from a gateway that stores none; the check above stays red.
+        air.send(session.uplink(radio_suite.LSN50, 2, fport=11), channel)
+        again = gatelib.poll(lambda: sql(vm, 'second uplink', 'SELECT count(*) FROM watermark_readings '
+                                         f"WHERE upper(deveui)='{SENSOR}' AND f_cnt=2") == '1', 45, 3)
+        gate.fact('a second frame of the same sensor is stored', 'yes' if again else 'no')
+        lost_uplink(gate, vm, text or f'not received: {missing}')
 
 
 def judge(gate, vm, override=False, first_boot=gatelib.first_boot, send=uplink):

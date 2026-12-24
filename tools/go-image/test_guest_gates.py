@@ -434,7 +434,10 @@ class Gate2(Case):
         downlinks = [radio_suite.Downlink(answer, '7', 700000000 + rx, None)] if answer else []
         frames = radio_suite.Frames(matched=[('5', 700000000)], downlinks=downlinks, marked=True, error=window)
         answers = GOOD2 | {'rewrite profiles': '', 'add sensor': add,
-                           'stored uplink': lambda _: str(len(case.stored))} | changes
+                           'stored uplink': lambda _: str(len(case.stored)), 'listen': '', 'second uplink': '1',
+                           'lost uplink: events ChirpStack published': 'application/1/device/2/event/up',
+                           'lost uplink: device in ChirpStack': 'A840410000000002', 'lost uplink: rows of the farm database': '',
+                           'lost uplink: processes': 'osi-edge', 'lost uplink: log': 'one line'} | changes
         vm = StandInGuest(answers, self.dir)
         with mock.patch.object(radio_suite, 'Radio', Air), \
                 mock.patch.object(radio_suite, '_mark_attempt', lambda vm: 'marker'), \
@@ -469,6 +472,18 @@ class Gate2(Case):
                 self.assertEqual(len(self.red), 1, self.red)
                 self.assertIn(red, self.red[0])
         self.assertEqual(self.uplink(region='EU868', window='persistent log unreadable'), 2)
+
+    def test_a_lost_uplink_leaves_its_trace(self):
+        gatelib.BOARDS['pi5'].guest()
+        self.assertEqual(self.uplink(region='EU868'), 0)
+        self.assertEqual(self.result['evidence'], [])
+        self.assertEqual(self.uplink(region='EU868', **{'stored uplink': '0'}), 1)
+        self.assertEqual(self.result['facts']['a second frame of the same sensor is stored'], 'yes')
+        (path,) = self.result['evidence']
+        text = Path(path).read_text()
+        self.assertIn('== Concentratord\nConcentratord uplink_id 5 ', text)
+        self.assertIn('== events ChirpStack published\napplication/1/device/2/event/up\n', text)
+        self.assertIn('== rows of the farm database\n(nothing)\n', text)
 
 
 class Luci:
