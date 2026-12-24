@@ -81,6 +81,22 @@ def make_image(root, path, compressed=False):
     path.write_bytes(gzip.compress(image) if compressed else image)
 
 
+class Forwarder(unittest.TestCase):
+    def test_reconnect_interval(self):
+        """One second as in 0.9 when nothing is set; a set interval stays."""
+        script = (FEED/'chirpstack-mqtt-forwarder/files/chirpstack-mqtt-forwarder.sh').read_text()
+        with tempfile.TemporaryDirectory(prefix='forwarder-') as folder:
+            script = script.replace('. /lib/functions.sh', '').replace('/var/etc/', f'{folder}/')
+            for interval, expected in (('', '1s'), ('5s', '5s')):
+                shell = script + f"""
+                    config_get() {{ eval "$1="; [ "$3" != reconnect_interval ] || reconnect_interval='{interval}'; }}
+                    config_get_bool() {{ eval "$1=0"; }}
+                    conf_rule_mqtt cfg ."""
+                Path(folder, 'chirpstack-mqtt-forwarder.toml').write_text('')
+                subprocess.run(['sh', '-c', shell], check=True, capture_output=True)
+                self.assertEqual(re.findall('reconnect_interval="(.*)"', Path(folder, 'chirpstack-mqtt-forwarder.toml').read_text()), [expected])
+
+
 class Offline(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory(dir=Path.cwd())

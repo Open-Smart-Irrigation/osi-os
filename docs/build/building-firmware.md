@@ -280,6 +280,8 @@ All paths are from the repository root. Every command below runs inside the 1.0 
 
    An `osi-edge` package that is installed by hand needs its own signature. It is made where the private key is, with the same `apk`: `apk adbsign --allow-untrusted --sign-key <private folder>/private-key.pem osi-edge-1.0.0-r2.apk`. The `verify` command above then checks the file.
 
+   The package does not stop the running service. Installed over a running `osi-edge`, it would leave the old program running beside the new file. So stop it first with `/etc/init.d/osi-edge stop`, wait until `pidof osi-edge` prints nothing, and only then call `apk`. There is no field update for 1.0 yet; this is for test boards.
+
 3. **Checks.** From the repository root:
 
    ```bash
