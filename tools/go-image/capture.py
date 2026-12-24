@@ -17,7 +17,7 @@ EMULATOR = ({b'\x52\x55' + ipaddress.ip_address(a).packed for a in OURS}
             | {b'\x52\x56\0\0\0' + bytes([n]) for n in (2, 3)})
 # Neighbour and router discovery, and the group reports that go with it.
 IPV6_NEIGHBOURS = {131, 132, 133, 134, 135, 136, 143}
-# At its start tailscaled 1.80.3 writes a TCP segment with this content and no time to live into
+# At its start tailscaled 1.104.6 writes a TCP segment with this content and no time to live into
 # its own network device, from and to its service address, to see whether the kernel joins such
 # segments. The kernel answers that the time to live ran out, and the answer leaves by the default route.
 TUNNEL_ADDRESS, TUNNEL_PROBE = ipaddress.ip_address('100.100.100.100'), b'tailscale-probe-tun-gro' * 2

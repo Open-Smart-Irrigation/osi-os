@@ -194,7 +194,8 @@ static uint64_t pi5_pcie_read(void *opaque, hwaddr addr, unsigned size)
     unsigned off = addr & ~3u;
     uint32_t word = p->regs[off / 4];
     if (off == 0x4068) {
-        word = 0x40 | ((p->regs[0x4064 / 4] & 4) ? 0x30 : 0);
+        /* 0x80 is the root port: 6.12 gives up on the bridge without it, 6.6 did not look. */
+        word = 0xc0 | ((p->regs[0x4064 / 4] & 4) ? 0x30 : 0);
     } else if (off == 0x1108) {
         word = 0x80000000 | p->phy[p->regs[0x1100 / 4] & 31];
     } else if (off >= 0x8000 && off < 0x9000) {

@@ -98,6 +98,7 @@ with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         assert read(systimer) & 2 == 0, 'system timer acknowledgement'
 
         host = 0x1000120000
+        assert read(host + 0x4068) & 0x80, 'kernel 6.12 needs the root port bit'
         cfg = host + 0x8000
         write(host + 0x9000, 1 << 20)
         assert read(cfg) == 0x00011de4

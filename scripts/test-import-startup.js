@@ -84,8 +84,8 @@ const STOCK_UCI = {
   'firewall.@zone[0].input': 'ACCEPT', 'firewall.@zone[0].output': 'ACCEPT', 'firewall.@zone[0].forward': 'ACCEPT',
   'firewall.@zone[1]': 'zone', 'firewall.@zone[1].name': 'wan', 'firewall.@zone[1].network': 'wan wan6',
   'firewall.@zone[1].input': 'REJECT', 'firewall.@zone[1].output': 'ACCEPT', 'firewall.@zone[1].forward': 'REJECT', 'firewall.@zone[1].masq': '1',
-  'wireless.radio0': 'wifi-device', 'wireless.radio0.disabled': '1', 'wireless.radio0.band': '5g',
-  'wireless.default_radio0': 'wifi-iface', 'wireless.default_radio0.ssid': 'OpenWrt', 'wireless.default_radio0.network': 'lan',
+  'wireless.radio0': 'wifi-device', 'wireless.radio0.band': '5g',
+  'wireless.default_radio0': 'wifi-iface', 'wireless.default_radio0.ssid': 'OpenWrt', 'wireless.default_radio0.network': 'lan', 'wireless.default_radio0.disabled': '1',
   'osi-server.cloud': 'osi_server', 'osi-server.cloud.device_eui': EUI, 'osi-server.cloud.device_eui_source': 'concentratord-runtime',
   'osi-server.cloud.device_eui_confidence': 'authoritative', 'osi-server.cloud.firmware_version': '0.9.0',
   'osi-server.cloud.server_host': 'cloud.example.invalid', 'osi-server.cloud.weather_provider_default': 'meteoswiss',
@@ -608,6 +608,14 @@ test('settings: wired and system values alone need no radio and create no access
   });
 });
 
+test('settings: a zone name of an old card gets the underscore that OpenWrt 25.12 uses', () => {
+  withCard('checked', {}, (card) => {
+    const { applied, stderr } = applySettings(card, [...SETTINGS_MIN, 'system.zonename=America/North_Dakota/New Salem']);
+    assert.equal(applied, true, stderr);
+    assert.equal(card.values()['system.@system[0].zonename'], 'America/North_Dakota/New_Salem');
+  });
+});
+
 test('settings: an access point, with a name and a password taken literally', () => {
   withCard('checked', {}, (card) => {
     const { applied, stderr } = applySettings(card, SETTINGS_AP);
@@ -624,7 +632,7 @@ test('settings: an access point, with a name and a password taken literally', ()
     };
     const v = card.values();
     for (const [key, value] of Object.entries(want)) assert.equal(v[key], value, key);
-    assert.equal('wireless.radio0.disabled' in v, false);
+    for (const off of ['wireless.radio0.disabled', 'wireless.default_radio0.disabled']) assert.equal(off in v, false, off);
     assert.equal(card.uciWrites().filter((w) => w.startsWith('set wireless')).pop(), 'set wireless.default_radio0.ssid');
     assert.doesNotMatch(card.read('log'), /Hof|a=b|192\.168/);
   });
@@ -645,6 +653,7 @@ test('settings: a Wi-Fi client joins the zone named lan, wherever that zone stan
     assert.equal(v[`firewall.@zone[${1 - at}].network`], 'wan wan6', label);
     assert.equal(v['wireless.default_radio0.mode'], 'sta');
     assert.equal(v['network.wwan.proto'], 'dhcp');
+    for (const off of ['wireless.radio0.disabled', 'wireless.default_radio0.disabled']) assert.equal(off in v, false, off);
     assert.equal(v['wireless.radio0.band'], '5g', 'the client keeps the radio values of the image');
     assert.equal('dhcp.wwan' in v, false);
   });

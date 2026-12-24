@@ -277,10 +277,9 @@ def configure_radio(vm, gate, region):
     services. No service is restarted by hand here.
     """
     name, plan = REGION_CONFIG[region]
-    code, _ = ask(vm, 'spi device', 'ls /dev/spidev*')
-    if code:
-        gate.deviation('no /dev/spidev* after the boot: the harness loaded the spidev module')
-        must(vm, 'load spidev', 'modprobe spidev && ls /dev/spidev*')
+    # The image has to load its SPI modules itself; Concentratord has no radio without them.
+    code, found = ask(vm, 'spi device', 'ls /dev/spidev0.0')
+    gate.check('the boot leaves /dev/spidev0.0 for the radio board', code == 0, found)
     must(vm, 'configure radio', f"""set -e
 uci set chirpstack-concentratord.@global[0].enabled=1
 uci set chirpstack-concentratord.@global[0].chipset=sx1302

@@ -85,15 +85,17 @@ if (process.argv[2] === 'config' && state.wifiAppearsAfter !== null && state.wif
 fs.writeFileSync(file, JSON.stringify(state));
 `;
 
+// What `wifi config` of OpenWrt 25.12 writes (lib/wifi/mac80211.uc). Up to 24.10
+// it disabled the radio, now the interface.
 const STOCK_WIRELESS = {
   'wireless.radio0': 'wifi-device',
-  'wireless.radio0.disabled': '1',
   'wireless.default_radio0': 'wifi-iface',
   'wireless.default_radio0.device': 'radio0',
   'wireless.default_radio0.network': 'lan',
   'wireless.default_radio0.mode': 'ap',
   'wireless.default_radio0.ssid': 'OpenWrt',
   'wireless.default_radio0.encryption': 'none',
+  'wireless.default_radio0.disabled': '1',
 };
 const BASE = {
   'firewall.@zone[0]': 'zone',
@@ -148,6 +150,8 @@ function fixture({ committed = {}, wifiAppearsAfter = null, eth0 = '00:16:c0:aa:
 }
 
 const writes = (calls) => calls.filter((c) => /^(set|add_list|delete|commit) /.test(c) && !/^commit$/.test(c));
+// Either one keeps the network off, whatever its value was before.
+const switchedOff = (committed) => ['wireless.radio0.disabled', 'wireless.default_radio0.disabled'].filter((k) => k in committed);
 const FIREWALL_ZONE = (committed) => (committed['firewall.@zone[0].network'] || '').split(' ').filter(Boolean);
 
 // The two profiles ship byte-identical files (asserted below), so the
@@ -166,7 +170,7 @@ for (const profile of [PROFILES[0]]) {
       assert.equal(committed['wireless.default_radio0.network'], 'wwan');
       assert.equal(committed['wireless.default_radio0.encryption'], 'psk2');
       assert.equal(committed['wireless.default_radio0.mode'], 'ap');
-      assert.equal('wireless.radio0.disabled' in committed, false, 'the radio is enabled');
+      assert.deepEqual(switchedOff(committed), [], 'the access point is on');
       assert.equal(committed['wireless.radio0.country'], 'CH');
       assert.equal(committed['dhcp.wwan.start'], '100');
       assert.equal(committed['network.wwan.ipaddr'], '192.168.0.1');
@@ -208,7 +212,7 @@ for (const profile of [PROFILES[0]]) {
 
   test(`${profile}: a configured SSID and its network are left alone`, () => {
     const f = fixture({
-      committed: { ...STOCK_WIRELESS, 'wireless.default_radio0.ssid': 'FarmNet', 'wireless.radio0.disabled': '0' },
+      committed: { ...STOCK_WIRELESS, 'wireless.default_radio0.ssid': 'FarmNet', 'wireless.default_radio0.disabled': '0' },
     });
     try {
       const before = f.read().committed;
@@ -236,6 +240,7 @@ for (const profile of [PROFILES[0]]) {
         assert.deepEqual(staged, {});
         assert.equal(after['wireless.default_radio0.ssid'], 'OSI-OS-aabbcc');
         assert.equal(after['wireless.default_radio0.network'], 'wwan');
+        assert.deepEqual(switchedOff(after), []);
       } finally { f.cleanup(); }
     });
   }
@@ -303,7 +308,7 @@ for (const profile of [PROFILES[0]]) {
       assert.equal(retried.committed['wireless.default_radio0.network'], 'wwan');
       assert.equal(retried.committed['wireless.default_radio0.encryption'], 'psk2');
       assert.equal(retried.committed['wireless.default_radio0.mode'], 'ap');
-      assert.equal('wireless.radio0.disabled' in retried.committed, false);
+      assert.deepEqual(switchedOff(retried.committed), []);
       assert.deepEqual(FIREWALL_ZONE(retried.committed), ['lan', 'wwan']);
     } finally { f.cleanup(); }
   });

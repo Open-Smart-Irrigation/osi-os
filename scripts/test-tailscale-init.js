@@ -18,7 +18,12 @@ const { spawnSync } = require('node:child_process');
 const ROOT = path.resolve(__dirname, '..');
 const PROFILES = ['full_raspberrypi_bcm27xx_bcm2712', 'full_raspberrypi_bcm27xx_bcm2709'];
 const INIT = 'files/etc/init.d/tailscale';
-const PACKAGE_INIT = path.join(ROOT, 'scripts/fixtures/tailscale-package-init/1.80.3-r1.init');
+// The package each profile's image installs: the 1.0 image and the Node-RED line.
+const PACKAGES = [
+  { profile: PROFILES[0], version: '1.104.6-r1', sha: 'ac5cf504b2eed19da15c1512b8566eb381460543ccaa3dafe9e67a7ecf5fe5ca' },
+  { profile: PROFILES[1], version: '1.80.3-r1', sha: 'a874f9fd10321e57b00660af11695618e23fb622bb1a40bcd0d366dad1340e56' },
+];
+const packageInit = (version) => path.join(ROOT, `scripts/fixtures/tailscale-package-init/${version}.init`);
 const HELPER = 'osi_tailscale_cleanup() {';
 
 const initPath = (profile) => path.join(ROOT, 'conf', profile, INIT);
@@ -46,20 +51,22 @@ test('both profiles ship the same executable tailscale init', () => {
   assert.equal(syntax.status, 0, syntax.stderr);
 });
 
-test('the fixture is the tailscale 1.80.3-r1 package init', () => {
-  assert.equal(sha256(PACKAGE_INIT), 'a874f9fd10321e57b00660af11695618e23fb622bb1a40bcd0d366dad1340e56');
-  assert.match(read(PACKAGE_INIT), /^START=80$/m);
-  assert.equal(read(PACKAGE_INIT).split('/usr/sbin/tailscaled --cleanup\n').length - 1, 2);
+for (const { profile, version, sha } of PACKAGES) test(`the fixture is the tailscale ${version} package init`, () => {
+  const source = read(packageInit(version));
+  assert.equal(sha256(packageInit(version)), sha);
+  assert.match(source, /^START=80$/m);
+  assert.equal(source.split('/usr/sbin/tailscaled --cleanup\n').length - 1, 2);
+  assert.ok(read(initPath(profile)).includes(`tailscale package (${version})`), 'the copy names its package');
 });
 
-test('the init changes the package file only where intended', () => {
-  const source = read(initPath(PROFILES[0]));
+for (const { profile, version } of PACKAGES) test(`${profile}: the init changes the ${version} package file only where intended`, () => {
+  const source = read(initPath(profile));
   const ours = codeLines(source);
   const helper = codeLines(helperSource(source));
   const helperAt = ours.indexOf(HELPER);
   assert.ok(helperAt > 0);
   const withoutHelper = [...ours.slice(0, helperAt), ...ours.slice(helperAt + helper.length)];
-  const expected = codeLines(read(PACKAGE_INIT)).map((line) => {
+  const expected = codeLines(read(packageInit(version))).map((line) => {
     if (line === 'START=80') return 'START=99';
     return line === '/usr/sbin/tailscaled --cleanup' ? 'osi_tailscale_cleanup' : line;
   });

@@ -106,10 +106,13 @@ test "$(hexdump -v -e '1/1 "%02x"' /proc/device-tree/system/linux,revision)" = "
 awk -v size="$ram_kib" '/^MemTotal:/ { print; valid=($2 > size*0.9 && $2 <= size) } END { exit !valid }' /proc/meminfo
 test -r /rom/etc/openwrt_release
 test -b /dev/mmcblk0p2
-test "$(cat /sys/bus/pci/devices/0000:00:00.0/vendor)" = 0x14e4
-test "$(cat /sys/bus/pci/devices/0000:01:00.0/vendor)" = 0x1de4
-test "$(cat /sys/bus/pci/devices/0000:01:00.0/device)" = 0x0001
-rp1=/sys/bus/pci/devices/0000:01:00.0
+# The 6.12 device tree numbers the PCI domains: RP1's bridge is domain 2. It was 0 with 6.6.
+pci=/sys/bus/pci/devices/0002
+if [ ! -e "$pci:00:00.0" ]; then pci=/sys/bus/pci/devices/0000; fi
+rp1=$pci:01:00.0
+test "$(cat "$pci:00:00.0/vendor")" = 0x14e4
+test "$(cat "$rp1/vendor")" = 0x1de4
+test "$(cat "$rp1/device")" = 0x0001
 test "$(basename "$(readlink "$rp1/driver")")" = rp1
 set -- "$rp1"/msi_irqs/*
 test "$#" -eq 61

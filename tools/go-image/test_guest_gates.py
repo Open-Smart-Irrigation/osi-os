@@ -322,9 +322,12 @@ class Gate2(Case):
         self.run2(**{'provisioned now': '', 'bootstrap log': 'provisioning complete'})
         self.assertEqual((self.result['exit'], self.red), (1, [name]))
 
-    def test_missing_spi_device_is_said(self):
-        self.run2(**{'spi device': (1, ''), 'load spidev': '/dev/spidev0.0'})
-        self.assertEqual((len(self.result['deviations']), self.result['exit']), (1, 3))
+    def test_missing_spi_device_is_red_and_no_module_is_loaded(self):
+        self.run2(**{'spi device': (1, '')})
+        self.assertEqual((self.result['exit'], self.red),
+                         (1, ['the boot leaves /dev/spidev0.0 for the radio board']))
+        self.assertEqual(self.result['deviations'], [])
+        self.assertNotIn('modprobe', json.dumps(self.vm.scripts))
 
     def test_secrets_stay_out_of_the_result(self):
         with mock.patch.object(gate2.secrets, 'token_urlsafe', return_value='SECRET-PASSWORD'):
@@ -867,7 +870,7 @@ class Gate3(Case):
     # The answer of the kernel as the third run of 24 December captured it.
     PROBE = bytes.fromhex('0b000e63000000004500005600000000000629126464646464646464000000000000000100000001'
                           '50100bb891d90000') + b'tailscale-probe-tun-gro' * 2
-    THEIRS = [lookup('log.tailscale.com'), tcp(ME, RELAY, 443, 2), udp(ME, '192.0.2.2', 5351),
+    THEIRS = [tcp(ME, RELAY, 443, 2), udp(ME, '192.0.2.2', 5351),
               ip4(ME, '100.100.100.100', 1, PROBE)]
 
     def tailscale(self, state='NeedsLogin', runs=False, calls=THEIRS, before=(), **changes):
@@ -888,7 +891,7 @@ class Gate3(Case):
     def test_tailscale_without_a_login(self):
         self.assertEqual(self.tailscale(), 0, self.result)
         self.assertEqual(self.result['facts']['calls of the tailscaled the harness started'],
-                         {'name lookup log.tailscale.com at 192.0.2.3': 1, 'TCP connection to 104.248.8.210:443': 1,
+                         {'TCP connection to 104.248.8.210:443': 1,
                           'UDP 5000 to 192.0.2.2:5351': 1, capture.TUNNEL_ANSWER: 1})
         self.assertEqual([a['kind'] for a in self.result['allowed_changes']], ['agreed'])
         self.assertLess(self.steps.index('outbound control'), self.steps.index('start tailscaled'))
@@ -904,8 +907,8 @@ class Gate3(Case):
     def test_tailscale_excuses_nobody_else(self):
         name = 'nothing else tries to reach anybody during the Tailscale check'
         for text, frame in {
-                'its login server': lookup('controlplane.tailscale.com'), 'a longer name': lookup('log.tailscale.com.example'),
-                'the log server at another resolver': lookup('log.tailscale.com', '203.0.113.1'),
+                'its login server': lookup('controlplane.tailscale.com'),
+                'the log server': lookup('log.tailscale.com'),
                 'another address': tcp(ME, '203.0.113.7', 443, 2), 'a relay at another port': tcp(ME, self.RELAY, 80, 2),
                 'another port of the router': udp(ME, '192.0.2.2', 1900), 'port mapping elsewhere': udp(ME, '203.0.113.7', 5351),
                 'the farm cloud': lookup('cloud.example.com'), 'a ping': ip4(ME, '100.100.100.100', 1, b'\x08' + self.PROBE[1:]),
@@ -916,8 +919,8 @@ class Gate3(Case):
                 'an answer about another address': ip4(ME, '100.100.100.100', 1, self.PROBE.replace(b'dddd', b'dddx', 1)),
                 }.items():
             with self.subTest(text):    # in the place of the real answer, so that its content decides, not the count
-                self.assertEqual((self.tailscale(calls=[*self.THEIRS[:3], frame]), self.red), (1, [name]))
-        self.assertEqual((self.tailscale(calls=[*self.THEIRS, self.THEIRS[3]]), self.red), (1, [name]))
+                self.assertEqual((self.tailscale(calls=[*self.THEIRS[:2], frame]), self.red), (1, [name]))
+        self.assertEqual((self.tailscale(calls=[*self.THEIRS, self.THEIRS[2]]), self.red), (1, [name]))
         # Its own calls before it was started by the harness, or in an image that runs it anyway.
         for frame in self.THEIRS:
             self.assertEqual((self.tailscale(before=[frame]), self.red), (1, [name]))
@@ -1254,7 +1257,7 @@ if [ $n = 1 ]; then echo '{{"BackendState":"NoState"}}'; else cat {self.dir}/sta
                 self.assertFalse(runs.exists() or stored.exists())
 
     def test_radio_settings(self):
-        vm = HostShell(self.dir, **{'/dev/spidev*': '/dev/null'})
+        vm = HostShell(self.dir, **{'/dev/spidev0.0': '/dev/null'})
         vm.tool('uci', f'echo "$@" >>{self.dir}/calls\n')
         vm.tool('ubus', f'echo "$@" >>{self.dir}/calls\n')
         self.gate(lambda g: gatelib.configure_radio(vm, g, 'EU868'))
