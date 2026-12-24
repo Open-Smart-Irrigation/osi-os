@@ -99,6 +99,8 @@ update that file.
 The radio settings are copied as they are, with one exception. On the Dragino PG1302,
 the Seeed WM1302 and the Waveshare SX1302 HAT, 0.9 ignored a switched-on GPS. 1.0
 would use it, so the import switches it off and says so in the report.
+Concentratord 4.4.8 and 4.7.2 were compared: every other board that knows GPS in 1.0 and
+existed in 0.9 already obeyed the setting there.
 
 An auth key for Tailscale is never copied. A saved Tailscale state is, so the old
 and the new card must never run at the same time.
