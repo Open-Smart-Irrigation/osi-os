@@ -33,7 +33,7 @@ test('generated configuration keeps warnings and errors, with capture active at 
   const result = spawnSync('/bin/sh', ['-eu', '-c', `
     config_load() { [ "$1" = chirpstack ]; }
     config_foreach() { "$1" network; }
-    config_get() { net_id=000000; }
+    config_get() { net_id=000000; secret=synthetic; }
     config_list_foreach() { "$3" eu868; }
     procd_open_instance() { instance_open=1; }
     procd_set_param() {
@@ -55,6 +55,7 @@ test('generated configuration keeps warnings and errors, with capture active at 
   const logging = toml.split(/(?=^\[)/m).find((section) => section.startsWith('[logging]\n'));
   assert.ok(logging, 'generated TOML declares logging');
   assert.match(logging, /^level="warn"\s*$/m);
+  assert.match(toml, /^\[api\]\nsecret="synthetic"$/m);
   assert.match(toml, /^enabled_regions=\["eu868",\]$/m);
   assert.equal(fs.readFileSync(path.join(root, 'var/etc/chirpstack/region_eu868.toml'), 'utf8'),
     '# region fixture\n');
