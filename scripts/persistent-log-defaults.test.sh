@@ -21,15 +21,15 @@ esac
 U
 printf '#!/bin/sh\necho "$*" >>"$S/logged"\n' >"$work/bin/logger"
 chmod 755 "$work/bin/uci" "$work/bin/logger"
-failed=0
+# The checks read a pipe, so they run in a subshell: what they count has to be in files.
 check() { # check NAME WANT_RC WANT_COMMITTED WANT_LOGGED_LINES (initial committed text on stdin; UCI_FAIL and DATA_FILE from the caller)
-	S=$work/$1; export S; mkdir -p "$S/root"; cat >"$S/committed"; : >"$S/staged"; : >"$S/logged"
+	echo "$1" >>"$work/ran"; S=$work/$1; export S; mkdir -p "$S/root"; cat >"$S/committed"; : >"$S/staged"; : >"$S/logged"
 	[ -z "${DATA_FILE:-}" ] || : >"$S/root/data"
 	rc=0; PATH="$work/bin:$PATH" OSI_LOG_ROOT="$S/root" sh "$script" 2>/dev/null || rc=$?
 	got=$(tr '\n' ' ' <"$S/committed")
 	if [ "$rc" = "$2" ] && [ "$got" = "$3" ] && [ "$(wc -l <"$S/logged")" = "$4" ] && [ ! -s "$S/staged" ] &&
 		{ [ "$rc" != 0 ] || [ -n "${NO_DIR:-}" ] || [ -d "$S/root/data/log" ]; }; then echo "ok   $1"
-	else echo "FAIL $1: rc=$rc committed='$got' logged=$(wc -l <"$S/logged")"; failed=1; fi
+	else echo "FAIL $1: rc=$rc committed='$got' logged=$(wc -l <"$S/logged")"; echo "$1" >>"$work/failed"; fi
 }
 p='system.@system[0]'
 full="$p.log_size=128 $p.log_buffer_size=128 $p.log_size=2048 $p.log_file=/data/log/osi-system.log "
@@ -38,5 +38,5 @@ echo "$p.log_file=/mnt/usb/log" | NO_DIR=1 check operator-choice-kept 0 "$p.log_
 echo "$p.log_size=128" | UCI_FAIL="commit system" check commit-fails-retries 1 "$p.log_size=128 " 1
 echo "$p.log_size=128" | UCI_FAIL="set $p.log_file" check no-half-settings 1 "$p.log_size=128 " 1
 echo "$p.log_size=128" | DATA_FILE=1 check folder-fails-retries 1 "$p.log_size=128 " 1
-[ "$failed" = 0 ] && echo "PERSISTENT_LOG_DEFAULTS_OK (5 cases)"
-exit "$failed"
+[ ! -e "$work/failed" ] || exit 1
+echo "PERSISTENT_LOG_DEFAULTS_OK ($(wc -l <"$work/ran" | tr -d ' ') cases)"

@@ -27,7 +27,7 @@ import time
 import uuid
 
 import gatelib
-from gatelib import BOARDS, CHIRPSTACK_DB, DB, Gate, NotJudged, OWN_PROFILES, ask, http, must, sql
+from gatelib import BOARDS, CHIRPSTACK_DB, DB, Gate, NotJudged, OWN_REGIONS, REWRITE_REGION, ask, http, must, sql
 import cloud_server
 from gate2_fresh_boot import USER, login
 from gate3_outbound_and_link import capturing
@@ -281,13 +281,13 @@ def tune_in(vm, devices):
 def add_devices(gate, vm):
     """Register and join the valve and the sensor; (valve, sensor)."""
     region = gatelib.radio_region(gate.board)
-    profile = sql(vm, 'profile region', f'SELECT DISTINCT region FROM {OWN_PROFILES}', CHIRPSTACK_DB)
+    profile = sql(vm, 'profile region', OWN_REGIONS, CHIRPSTACK_DB)
     if profile != region:
         # The radio model cannot run the provisioned region, and ChirpStack refuses a join from another one.
         gate.deviation(f'the harness changed the device profiles from {profile} to {region}, the region of the '
                        'radio model')
         must(vm, 'rewrite profiles', f"""/etc/init.d/chirpstack stop; sleep 3
-sqlite3 {CHIRPSTACK_DB} "UPDATE device_profile SET region='{region}'" && /etc/init.d/chirpstack start
+sqlite3 {CHIRPSTACK_DB} "{REWRITE_REGION.format(region)}" && /etc/init.d/chirpstack start
 for i in $(seq 1 60); do curl -sf --max-time 3 -o /dev/null http://127.0.0.1:8080 && exit 0; sleep 2; done; exit 1""", 300)
     test_input(gate, 'a simulated valve and a simulated soil sensor, added through the dashboard')
     devices = []

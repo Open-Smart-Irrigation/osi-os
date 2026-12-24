@@ -357,6 +357,15 @@ class Gate2(Case):
                 self.assertEqual([p.name for p in luci.folder.glob('osi-gate*')], [])
                 self.assertEqual(self.result['exit'], 2)
                 self.assertIn('the console broke', json.dumps(self.result))
+
+                def dead(vm, label, *a):
+                    if label == 'luci logout':
+                        raise RuntimeError('no console for the logout')
+                    return broken(vm, label, *a)
+                with mock.patch.object(gate2, 'ask', dead):     # a removal that raises does not hide the first error
+                    self.gate(lambda g: look(g, luci.shell))
+                self.assertEqual([o for o in self.open if 'gate stopped' in o], ['gate stopped: the console broke'])
+                self.assertIn(f'{name}: no console for the logout', self.open)
         self.run2(**{'luci logout': (1, '')})
         self.assertEqual((self.result['exit'], self.red), (2, []))
         self.assertEqual({o.partition(':')[0] for o in self.open}, {name})
@@ -1026,8 +1035,11 @@ INSERT INTO device_profile VALUES(10,{tenant},'own','{region}'),(11,NULL,'catalo
                 vm = HostShell(Path(tempfile.mkdtemp(dir=self.dir)), **{gatelib.CHIRPSTACK_DB: db})
                 script = next(s for label, s in self.asked if label == 'chirpstack rows')
                 self.assertEqual(vm.command(script), (0, counts))
-                self.assertEqual(sorted(gatelib.sql(vm, 'r', f'SELECT DISTINCT region FROM {gatelib.OWN_PROFILES}',
-                                                    gatelib.CHIRPSTACK_DB).splitlines()), regions.split())
+                self.assertEqual(sorted(gatelib.sql(vm, 'r', gatelib.OWN_REGIONS, gatelib.CHIRPSTACK_DB).splitlines()), regions.split())
+                subprocess.run(['sqlite3', db, gatelib.REWRITE_REGION.format('XX9')], check=True)
+                self.assertEqual(gatelib.sql(vm, 'r', 'SELECT DISTINCT region FROM device_profile WHERE tenant_id IS NULL AND id > 10 ORDER BY 1',
+                                             gatelib.CHIRPSTACK_DB).split(), ['AS923', 'EU868'])
+                self.assertEqual(gatelib.sql(vm, 'r', gatelib.OWN_REGIONS, gatelib.CHIRPSTACK_DB), 'XX9')
 
     @property
     def asked(self):

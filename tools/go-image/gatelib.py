@@ -25,6 +25,8 @@ DB = '/data/db/farming.db'
 CHIRPSTACK_DB = '/srv/chirpstack/chirpstack.sqlite'
 # ChirpStack 4.20 keeps its public catalogue, about 1100 profiles of all regions, in the same table, without a tenant.
 OWN_PROFILES = 'device_profile WHERE tenant_id IS NOT NULL'
+OWN_REGIONS = f'SELECT DISTINCT region FROM {OWN_PROFILES}'
+REWRITE_REGION = "UPDATE device_profile SET region='{}' WHERE tenant_id IS NOT NULL"
 
 
 class NotJudged(Exception):

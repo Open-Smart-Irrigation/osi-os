@@ -11,9 +11,10 @@ import json
 import re
 import secrets
 import sys
+import time
 
 import gatelib
-from gatelib import BOARDS, CHIRPSTACK_DB, Gate, NotJudged, OWN_PROFILES, PROVISIONED, ask, http, must, sql
+from gatelib import BOARDS, CHIRPSTACK_DB, Gate, NotJudged, OWN_PROFILES, OWN_REGIONS, PROVISIONED, REWRITE_REGION, ask, http, must, sql
 
 USER = 'gate-admin'
 SENSOR = 'A840410000000002'
@@ -61,7 +62,9 @@ def login(vm, password, name=USER):
 
 def growth(gate, vm, grew):
     # S08osi-rootfs-resize grows the file system after the restart; the console answers before it has ended.
-    gatelib.wait_until(vm, 'growth ended', '[ ! -e /etc/osi-rootfs-grow-needs-resize ]', 300)
+    start = time.monotonic()
+    ended = gatelib.wait_until(vm, 'growth ended', '[ ! -e /etc/osi-rootfs-grow-needs-resize ]', 300)
+    gate.fact('end of the storage growth after the console answers', f'{time.monotonic() - start:.0f} s' if ended else 'not in 300 s')
     state = ask(vm, 'growth state', 'ls /etc/osi-rootfs-grow* 2>/dev/null')[1]
     gate.fact('restarts by itself on the first boot (storage growth)', int(grew))
     gate.check('the storage growth restarts the gateway once and finishes',
@@ -331,7 +334,7 @@ def lost_uplink(gate, vm, received):
 
 def uplink(gate, vm, region, override):
     """Add a sensor, join it by radio and find its reading in the farm database."""
-    profile = sql(vm, 'profile region', f'SELECT DISTINCT region FROM {OWN_PROFILES}', CHIRPSTACK_DB)
+    profile = sql(vm, 'profile region', OWN_REGIONS, CHIRPSTACK_DB)
     gate.fact('region of the provisioned device profiles', profile)
     if profile != region:
         # chirpstack/src/uplink/join.rs:229 refuses a join from another region.
@@ -343,7 +346,7 @@ def uplink(gate, vm, region, override):
         gate.deviation(f'the harness changed the device profiles from {profile} to {region}; '
                        'the uplink is not evidence for the region the image provisions')
         must(vm, 'rewrite profiles', f"""/etc/init.d/chirpstack stop; sleep 3
-sqlite3 {CHIRPSTACK_DB} "UPDATE device_profile SET region='{region}'" && /etc/init.d/chirpstack start
+sqlite3 {CHIRPSTACK_DB} "{REWRITE_REGION.format(region)}" && /etc/init.d/chirpstack start
 for i in $(seq 1 60); do curl -sf --max-time 3 -o /dev/null http://127.0.0.1:8080 && exit 0; sleep 2; done; exit 1""", 300)
     from lorawan import LoRaWAN10
     import radio_suite
