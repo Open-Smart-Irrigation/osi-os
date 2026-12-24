@@ -72,6 +72,24 @@ class Launcher(unittest.TestCase):
                 vm.launch()
         self.assertEqual(len(started), 1)
 
+    def test_poweroff_accepts_the_kernel_line_after_a_shell_prompt(self):
+        vm = bare(self.work, boots=1)
+        for last, exit_code, error in (
+                (b'sync && poweroff\r\nroot@OpenWrt:~# [   79.430159] reboot: Power down\r\n', 0, None),
+                (b'[   79.430159] reboot: Power down\r\n', 0, None),
+                (b'[   79.430159] reboot: Power down\r\n', 1, 'exit 0, got 1')):
+            with self.subTest(last=last, exit_code=exit_code), \
+                    subprocess.Popen(['cat'], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as vm.process:
+                vm.process.stdin.write(last)
+                vm.process.stdin.close()
+                (self.work/'qemu-1.exit').write_text(f'{exit_code}\n')
+                with mock.patch.object(vm, 'send'), mock.patch.object(vm, 'stop'):
+                    if error:
+                        with self.assertRaisesRegex(RuntimeError, error):
+                            vm.poweroff()
+                    else:
+                        vm.poweroff()
+
     def image(self, kernel):
         """A disk with an MBR and one FAT partition that holds kernel8.img."""
         disk = self.work/'sd.img'

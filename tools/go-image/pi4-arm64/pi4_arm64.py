@@ -16,9 +16,10 @@ import sys
 TOOLS = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(TOOLS/'raspi4'), str(TOOLS/'raspi5')]
 from pi4 import DTB, Ethernet, Pi4, guest_identity, record_launch  # noqa: E402
-from suite_vm import reap  # noqa: E402
+from suite_vm import reap, timed  # noqa: E402
 from upgrade_suite import checked  # noqa: E402
 
+POWER_DOWN = rb'\[ *\d+\.\d+\] reboot: Power down\r?\n'
 QEMU = Path.home()/'.cache/osi-os/raspi4/qemu-system-aarch64'
 
 
@@ -121,6 +122,20 @@ class Pi4Arm64(Pi4):
             super().stop(cut)
         finally:
             self.end_side()
+
+    def poweroff(self):
+        """Shut the guest down; the emulator must end by itself with exit 0.
+
+        The shared version wants the kernel's last line at the start of a line.
+        An idle shell has just printed its prompt there.
+        """
+        self.buf = b''
+        self.send(b'sync && poweroff\n')
+        with timed(self, 'clean poweroff', 600):
+            self.expect(POWER_DOWN, 600)
+            self.wait_for_reboot()
+            self.stop()
+            self.require_qemu_exit(0)
 
     def power_cut(self):
         """Kill the emulator without telling the guest. start() boots the same disk again."""
