@@ -320,7 +320,8 @@ const bootstrapEventsSQL = `SELECT
   ie.threshold_kpa,
   ie.duration_minutes,
   ie.valve_deveui,
-  ie.payload_json
+  ie.payload_json,
+  ie.created_at
 FROM irrigation_events ie
 LEFT JOIN irrigation_zones iz ON iz.id = ie.irrigation_zone_id
 LEFT JOIN devices d ON d.deveui = ie.valve_deveui
