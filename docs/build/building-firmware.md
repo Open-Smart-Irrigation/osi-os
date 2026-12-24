@@ -243,13 +243,17 @@ All paths are from the repository root. Every command below runs inside the 1.0 
    cp feeds.conf.default openwrt/feeds.conf
    cd openwrt
    ./scripts/feeds update -a
+   git -C feeds/packages apply "$PWD/../feed-patches/packages/mosquitto-source.patch"
+   ./scripts/feeds update -i
    ./scripts/feeds install -a
    cd ..
    ```
 
+   The patch is OpenWrt's own repair of the mosquitto recipe. The mosquitto project replaced its 2.0.23 archive after the pinned commit, and without the patch the build refuses the download. If `git apply` fails, stop. The patch goes when the pinned feed has both commits that its header names.
+
    `scripts/feeds` turns the `src-link` line into a link inside `openwrt/feeds`, so its path starts from there: `../../feeds/chirpstack-openwrt-feed`. `feeds.conf` takes precedence over the tracked `openwrt/feeds.conf.default`, git ignores it, and `switch-env` leaves it alone.
 
-   `git -C openwrt/feeds/packages rev-parse HEAD` must print `edfb777ba8f968e7b937bc887ec9016441145f1a`. That commit already has Node 22.23.4 and Rust 1.96.0, so 1.0 carries no feed patch. `feeds install` prints `WARNING: Not overriding core package 'parted'`, as it should: OSI's `parted` in `openwrt/package/utils/parted` is the one that gets built, and it has to be, because the feed's copy changes the disk ID when the image grows its partition.
+   `git -C openwrt/feeds/packages rev-parse HEAD` must print `edfb777ba8f968e7b937bc887ec9016441145f1a`. That commit already has Node 22.23.4 and Rust 1.96.0, so the mosquitto patch is the only one. `feeds install` prints `WARNING: Not overriding core package 'parted'`, as it should: OSI's `parted` in `openwrt/package/utils/parted` is the one that gets built, and it has to be, because the feed's copy changes the disk ID when the image grows its partition.
 
 2. **Signing key.** Packages are signed with an elliptic-curve key pair (prime256v1), `private-key.pem` and `public-key.pem` in `openwrt/`. If the private key is missing, `openwrt/package/Makefile` (lines 62 to 66) makes a new pair without asking, and the image then trusts a key that nobody recorded.
 

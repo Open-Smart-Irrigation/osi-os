@@ -57,6 +57,10 @@ SQLITE_LINE='Build/Compile/Cargo,chirpstack,--no-default-features --features sql
 # before moving the pin.
 PACKAGES_FEED='src-git packages https://git.openwrt.org/feed/packages.git^edfb777ba8f968e7b937bc887ec9016441145f1a'
 RUST_RECIPE=$source/openwrt/feeds/packages/lang/rust/rust-package.mk
+# The one feed patch: OpenWrt's own repair of the mosquitto recipe. It goes
+# when the feed's pin has the repair.
+MOSQUITTO_PATCH=5b4e1b7aa129094145e370553014e2f70be1a01f388aca9843337d26cc70987b
+MOSQUITTO_HASH_LINE='PKG_HASH:=dc815cbd9f27db2fa7fcb06390f7ec1d65b5300827f4c1c7402e62ce9cfd5660'
 # How the base64 body of every uncompressed public key on prime256v1 begins.
 EC_KEY_START=MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE
 # node_lines FILE...: prints "FILE:LINE:TEXT" for every line that starts node
@@ -164,10 +168,17 @@ check_source() {
 	else
 		ok 'source: the pinned Rust recipe builds with --locked by default'
 	fi
-	# The build applies no patch to a feed. One left here would be believed in.
+	# One feed patch and no other. Where the feed is checked out, it must be applied.
 	n=$(find "$source/feed-patches" ! -type d 2>/dev/null)
-	[ -z "$n" ] && ok 'source: no feed patch is left that no build step applies' ||
-		fail 'source: feed patches' "$(printf '%s' "$n" | head -3 | tr '\n' ';')"
+	if [ "$n" != "$source/feed-patches/packages/mosquitto-source.patch" ] ||
+		[ "$(sha256sum <"$n" | cut -c1-64)" != "$MOSQUITTO_PATCH" ]; then
+		fail 'source: feed patches' "not the recorded mosquitto patch alone: $(printf '%s' "${n:-none}" | head -3 | tr '\n' ';')"
+	elif [ -e "$source/openwrt/feeds/packages" ] &&
+		! grep -qxF "$MOSQUITTO_HASH_LINE" "$source/openwrt/feeds/packages/net/mosquitto/Makefile" 2>/dev/null; then
+		fail 'source: feed patches' 'openwrt/feeds/packages/net/mosquitto/Makefile is not patched'
+	else
+		ok 'source: the mosquitto patch is the only feed patch, and applied where the feed is checked out'
+	fi
 	n=$(grep -nE 'RUST_PKG_LOCKED|CARGO_PKG_ARGS|--locked' "$source"/feeds/chirpstack-openwrt-feed/chirpstack/*/Makefile 2>&1)
 	[ -z "$n" ] && ok 'source: no ChirpStack package changes the recipe'\''s --locked' ||
 		fail 'source: ChirpStack --locked' "$(printf '%s' "$n" | head -3 | tr '\n' ';')"
