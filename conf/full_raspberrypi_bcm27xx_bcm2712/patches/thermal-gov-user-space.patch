@@ -1,12 +1,12 @@
-Index: openwrt/target/linux/bcm27xx/bcm2712/config-6.6
+Index: openwrt/target/linux/bcm27xx/bcm2712/config-6.12
 ===================================================================
---- openwrt.orig/target/linux/bcm27xx/bcm2712/config-6.6
-+++ openwrt/target/linux/bcm27xx/bcm2712/config-6.6
-@@ -585,6 +585,7 @@
+--- openwrt.orig/target/linux/bcm27xx/bcm2712/config-6.12
++++ openwrt/target/linux/bcm27xx/bcm2712/config-6.12
+@@ -595,6 +595,7 @@
  CONFIG_THERMAL_DEFAULT_GOV_STEP_WISE=y
  CONFIG_THERMAL_EMERGENCY_POWEROFF_DELAY_MS=0
  CONFIG_THERMAL_GOV_STEP_WISE=y
 +CONFIG_THERMAL_GOV_USER_SPACE=y
  CONFIG_THERMAL_OF=y
- CONFIG_THERMAL_WRITABLE_TRIPS=y
  CONFIG_THREAD_INFO_IN_TASK=y
+ CONFIG_TICK_CPU_ACCOUNTING=y

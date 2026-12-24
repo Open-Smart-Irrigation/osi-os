@@ -1,5 +1,3 @@
-no-uart-console.patch
+kernel-command-line.patch
 boot-config.patch
-add_designware_spi_kmod.patch
-image-with-padded-rootfs.patch
 thermal-gov-user-space.patch
