@@ -219,6 +219,62 @@ function repairStates(db, rows, side) {
   return { ...db, app_settings: { ...settings, added: (settings.added || []).map(whole), removed: (settings.removed || []).map(whole), changed } };
 }
 
+// Accepted difference (edge/DELTAS.md): Go sends occurred_at with every irrigation
+// event of a bootstrap whose created_at it can read, 0.9 sends no time. The field
+// is left out of the comparison only where 0.9 has none on that event and Go's is
+// exactly the row's created_at as ISO UTC with milliseconds and Z. created_at is
+// read from Go's own run (its dates are relative to that run's start), as the
+// scenario's SQL left it before this step: a row that the backend added or changed
+// in any column is not known here, and then the field is a difference. The row
+// and both events must have the same event_id and the same event_uuid.
+const BOOTSTRAPS = ['/api/v1/sync/edge/bootstrap', '/api/v1/sync/edge/bootstrap/conditional-irrigation-v1'];
+function instantOf(created) {
+  const m = typeof created === 'string'
+    && /^(\d{4}-\d\d-\d\d)[ T](\d\d:\d\d:\d\d)(?:\.(\d+))?(?:[Zz]|([+-])([01]\d|2[0-3]):?([0-5]\d))?$/.exec(created.trim());
+  if (!m) return null;
+  const written = `${m[1]}T${m[2]}.${((m[3] || '') + '000').slice(0, 3)}Z`, ms = Date.parse(written);
+  // Date.parse moves February 30 into March.
+  if (Number.isNaN(ms) || new Date(ms).toISOString() !== written) return null;
+  const utc = new Date(ms - Number((m[4] || '+') + (Number(m[5] || 0) * 60 + Number(m[6] || 0))) * 60000).toISOString();
+  return /^\d{4}-/.test(utc) ? utc : null;
+}
+// The bootstrap names an event by the event_uuid of its payload, else by the
+// gateway and the row number in 12 digits, where the column has 15.
+function sentUuid(row) {
+  let payload = null;
+  try { payload = JSON.parse(row.payload_json ?? 'null'); } catch { return undefined; }
+  return payload?.event_uuid ?? payload?.eventUuid ?? (typeof row.event_uuid === 'string' ? row.event_uuid.replace(/-000(\d{12})$/, '-$1') : undefined);
+}
+function eventTimes(expected, actual, seeded) {
+  const eventsOf = (r) => (r?.method === 'POST' && BOOTSTRAPS.includes(r.path) && Array.isArray(r.body?.irrigationEvents) ? r.body.irrigationEvents : null);
+  const isEvent = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+  return actual.cloudHttp?.map((r, i) => {
+    const request = expected.cloudHttp?.[i], theirs = eventsOf(request), ours = eventsOf(r);
+    if (!theirs || !ours || request.path !== r.path) return r;
+    const irrigationEvents = ours.map((event, n) => {
+      if (!isEvent(event) || !isEvent(theirs[n]) || !Object.hasOwn(event, 'occurred_at') || Object.hasOwn(theirs[n], 'occurred_at')) return event;
+      const same = (s, id = s.id, uuid = sentUuid(s)) => Number.isInteger(id) && typeof uuid === 'string' && uuid !== ''
+        && [event, theirs[n]].every((e) => e.event_id === id && e.event_uuid === uuid);
+      const row = [...seeded.values()].find((s) => same(s));
+      const at = row ? instantOf(row.created_at) : null;
+      if (at === null || event.occurred_at !== at) return event;
+      const { occurred_at, ...rest } = event;
+      return rest;
+    });
+    return { ...r, body: { ...r.body, irrigationEvents } };
+  });
+}
+function seedEvents(step, seeded) {
+  const events = step.db?.irrigation_events, sql = step.kind === 'sql';
+  for (const r of events?.removed || []) seeded.delete(r.__rowid);
+  for (const r of (sql && events?.added) || []) seeded.set(r.__rowid, r);
+  for (const r of events?.changed || []) {
+    const row = seeded.get(r.__rowid);
+    if (!sql) seeded.delete(r.__rowid);
+    else if (row) seeded.set(r.__rowid, { ...row, ...Object.fromEntries(Object.entries(r.cols).map(([c, v]) => [c, v.to])) });
+  }
+}
+
 // clocks holds one side's Gen1 clock push rows from earlier steps. A radio
 // frame re-sent in a later step (a queue flush restores it) is normalised
 // against that backend's own latest earlier CLOCK_SYNC row for the device,
@@ -268,15 +324,16 @@ function compare(expected, actual, { ignore = [] } = {}) {
   // Both sides ran the recording's script, so its answers are theirs too.
   const script = new Map((expected.scenarios || []).flatMap((s) => (s.steps || []).map((st) => [s.name + '/' + st.id, { scenario: s, answers: st.cloudHttp }])));
   // A scenario starts from a new snapshot (run.js): nothing seen before it counts.
-  let scenario, seen, settings;
+  let scenario, seen, settings, seeded;
   for (const recorded of expected.steps) {
     const ran = byId.get(recorded.id);
     if (!ran) { results.push({ id: recorded.id, pass: false, failures: [{ area: 'missing-step' }] }); continue; }
     const source = script.get(recorded.id);
-    if (!seen || source?.scenario !== scenario) { scenario = source?.scenario; seen = { go: new Map(), read: new Map() }; settings = [new Map(), new Map()]; }
+    if (!seen || source?.scenario !== scenario) { scenario = source?.scenario; seen = { go: new Map(), read: new Map() }; settings = [new Map(), new Map()]; seeded = new Map(); }
     const read = batchErrors(recorded, ran, source?.answers, seen);
     const e = { ...recorded, db: repairStates(ackErrors(read, ran.db), settings[0], 'expected') };
-    const a = { ...ran, db: repairStates(ran.db, settings[1], 'actual') };
+    const a = { ...ran, db: repairStates(ran.db, settings[1], 'actual'), cloudHttp: eventTimes(recorded, ran, seeded) };
+    seedEvents(ran, seeded);
     // A step marked anchorTimeZone computes "today" in that zone: each side's
     // dates are relative to its own local day there, so the result does not
     // depend on the hour of either run.

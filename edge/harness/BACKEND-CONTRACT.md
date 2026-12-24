@@ -193,7 +193,7 @@ without a route (`OutNoRoutes`), and UDP to a closed port (`NoPorts`), which is
 what a name lookup causes. Any increase fails `cloud-http-run`. A lookup
 through a Unix socket would not count, so the box should also hide `/run`.
 
-Three differences are accepted, each with a row in `edge/DELTAS.md`:
+Four differences are accepted, each with a row in `edge/DELTAS.md`:
 
 - The text of `command_ack_outbox.last_error` after a failed delivery (D3). The
   comparator still requires the same kind and HTTP status.
@@ -202,6 +202,11 @@ Three differences are accepted, each with a row in `edge/DELTAS.md`:
   must not be empty, and the row must belong to that batch.
 - A missing top-level `budgetFailures` in the state of a
   `history_repair_segment:*` row of `app_settings`, which equals the number 0.
+- `occurred_at` on an item of `irrigationEvents` in the request body of either
+  bootstrap route. 0.9 must not have the field on that event, and Go's value must
+  be exactly the `created_at` that the scenario's SQL gave the row, as ISO UTC
+  with milliseconds and `Z`. The row and both events must have the same
+  `event_id` and `event_uuid`, and the backend must not have changed the row.
 
 Every other column, value and row is compared as recorded.
 

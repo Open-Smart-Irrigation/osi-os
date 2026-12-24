@@ -581,3 +581,84 @@ test('D3: only the answer text after the same kind and HTTP status may differ in
     assert.strictEqual(same(long, 'transport: http 403', {}, { cols: { [col]: { from: null, to: 1 } } }), false, col);
   }
 });
+
+test('a bootstrap may add occurred_at only to an irrigation event, as the UTC instant of its seeded created_at', () => {
+  const GO = '2026-11-20T06:00:00.000Z', SEEDED = '2026-11-20 06:00:00', BOOTSTRAP = '/api/v1/sync/edge/bootstrap';
+  const uuid = (id, digits = 12) => `irrig-${EUI}-${String(id).padStart(digits, '0')}`;
+  const line = (id, created_at, edit) => ({ __rowid: id, id, event_uuid: uuid(id, 15), payload_json: null, created_at, ...edit });
+  const event = (id, edit) => ({ event_id: id, event_uuid: uuid(id), action: 'OPEN', ...edit });
+  const db = (added = [], changed = []) => (added.length || changed.length ? { irrigation_events: { added, removed: [], changed } } : {});
+  // Both sides have the same rows; theirs and ours are the bootstrap bodies.
+  const cassette = (seed, body, { path = BOOTSTRAP, method = 'POST', kind = 'sql', between = [], names } = {}) => {
+    const steps = [{ id: 'c/seed', kind, cloudHttp: [], db: db(seed) }, ...between,
+      { id: (names || 'c') + '/bootstrap', kind: 'timer', db: {}, cloudHttp: [{ method, path, headers: {}, body: { zones: [{ zone_uuid: 'z' }], ...body } }] }];
+    return { steps, scenarios: ['c', ...(names ? [names] : [])].map((name) => ({ name, steps: steps.filter((s) => s.id.startsWith(name + '/')).map((s) => ({ id: s.id.slice(name.length + 1) })) })) };
+  };
+  const run = (seed, theirs, ours, options) => compare(cassette(seed, theirs, options), cassette(seed, ours, options)).pass;
+  const one = (created, occurred_at, options) => run([line(1, created)], { irrigationEvents: [event(1)] }, { irrigationEvents: [event(1, { occurred_at })] }, options);
+
+  // The same instant, on both bootstrap routes and in every form that Go reads.
+  assert.strictEqual(one(SEEDED, GO), true);
+  assert.strictEqual(one(SEEDED, GO, { path: BOOTSTRAP + '/conditional-irrigation-v1' }), true);
+  for (const created of ['2026-11-20T06:00:00', '2026-11-20T06:00:00Z', ' 2026-11-20 06:00:00.0004 ', '2026-11-20T08:00:00+02:00', '2026-11-20T01:00:00.000-0500']) assert.strictEqual(one(created, GO), true, created);
+  assert.strictEqual(one('2026-11-20 06:00:00.129', '2026-11-20T06:00:00.129Z'), true);
+  assert.strictEqual(run([line(1, SEEDED, { payload_json: '{"eventUuid":"own"}' })], { irrigationEvents: [event(1, { event_uuid: 'own' })] }, { irrigationEvents: [event(1, { event_uuid: 'own', occurred_at: GO })] }), true, 'the uuid of the payload');
+
+  // 1 and 2: another instant, among them created_at read as local time.
+  for (const at of ['2026-11-20T06:00:01.000Z', '2026-11-20T06:00:00.001Z', '2026-11-21T06:00:00.000Z']) assert.strictEqual(one(SEEDED, at), false, at);
+  for (const at of ['2026-11-20T05:00:00.000Z', '2026-11-20T03:00:00.000Z', '2026-11-20T11:00:00.000Z']) assert.strictEqual(one(SEEDED, at), false, 'local time: ' + at);
+  // 3: the same instant in another form.
+  for (const at of ['2026-11-20T06:00:00Z', '2026-11-20T06:00:00.0Z', '2026-11-20T06:00:00.000000Z', SEEDED, '2026-11-20T06:00:00.000', '2026-11-20T06:00:00.000+00:00', '2026-11-20T07:00:00.000+01:00', Date.parse(GO), null, '']) assert.strictEqual(one(SEEDED, at), false, 'form: ' + at);
+  // 4: no readable created_at, another row's, or a time that 0.9 sends too.
+  for (const created of [null, undefined, '', 'unknown', 1795413600, '2026-11-20', '2026-11-20 6:00:00', '2026-02-30 06:00:00', '2026-11-20 24:00:00', '2026-11-20T06:00:00+01:60', '2026-11-20T06:00:00+24:00', '9999-12-31T23:59:59-01:00', '2026-11-20 06:00:00 x']) {
+    for (const at of [GO, '2026-03-02T06:00:00.000Z', '+010000-01-01T00:59:59.000Z', null]) assert.strictEqual(one(created, at), false, `created_at ${created}, sent ${at}`);
+  }
+  const OTHER = '2026-11-19T06:00:00.000Z', two = [line(1, SEEDED), line(2, OTHER)], both = (a, b) => ({ irrigationEvents: [event(2, a), event(1, b)] });
+  assert.strictEqual(run(two, both(), both({ occurred_at: OTHER }, { occurred_at: GO })), true, 'each event has its own time');
+  assert.strictEqual(run(two, both(), both({ occurred_at: GO }, { occurred_at: OTHER })), false, 'times swapped');
+  assert.strictEqual(run([line(1, SEEDED), line(2, 'unknown')], both(), both({ occurred_at: GO }, { occurred_at: GO })), false, 'unreadable on one of two');
+  assert.strictEqual(run([], { irrigationEvents: [event(1)] }, { irrigationEvents: [event(1, { occurred_at: GO })] }), false, 'no such row');
+  assert.strictEqual(run([line(1, SEEDED, { event_uuid: 'x' })], { irrigationEvents: [event(1)] }, { irrigationEvents: [event(1, { occurred_at: GO })] }), false, 'the row has another uuid');
+  assert.strictEqual(run([line(1, SEEDED), line(2, OTHER, { event_uuid: 'x' })], both(), both({ event_uuid: uuid(1), occurred_at: GO }, {})), false, 'the uuid of another row');
+  const own = { payload_json: '{"event_uuid":"own"}' }, shared = (edit) => ({ irrigationEvents: [event(2, { event_uuid: 'own', ...edit })] });
+  assert.strictEqual(run([line(1, SEEDED, own), line(2, OTHER, own)], shared(), shared({ occurred_at: GO })), false, 'the time of another row with the same uuid');
+  // As before, two instants in one form are equal once 0.9 sends the field too.
+  assert.strictEqual(run([line(1, SEEDED)], { irrigationEvents: [event(1, { occurred_at: GO })] }, { irrigationEvents: [event(1, { occurred_at: GO })] }), true, 'both send it');
+  for (const was of [null, undefined, '2026-11-20T06:00:00Z', SEEDED]) assert.strictEqual(run([line(1, SEEDED)], { irrigationEvents: [event(1, { occurred_at: was })] }, { irrigationEvents: [event(1, { occurred_at: GO })] }), false, `0.9 has ${was}`);
+  assert.strictEqual(run([line(1, SEEDED)], { irrigationEvents: [event(1, { occurred_at: GO })] }, { irrigationEvents: [event(1)] }), false, 'only 0.9 sends a time');
+  // 5: another list, place, route or method.
+  const plain = { irrigationEvents: [event(1)] }, timed = event(1, { occurred_at: GO });
+  assert.strictEqual(run([line(1, SEEDED)], plain, { ...plain, zones: [{ zone_uuid: 'z', occurred_at: GO }] }), false, 'zones');
+  assert.strictEqual(run([line(1, SEEDED)], { ...plain, valve_actuations: [event(1)] }, { ...plain, valve_actuations: [timed] }), false, 'an event in another list');
+  assert.strictEqual(run([line(1, SEEDED)], plain, { ...plain, occurred_at: GO }), false, 'the body itself');
+  assert.strictEqual(run([line(1, SEEDED)], { x: plain }, { x: { irrigationEvents: [timed] } }), false, 'below the top level');
+  assert.strictEqual(run([line(1, SEEDED)], { irrigationEvents: [event(1, { payload: {} })] }, { irrigationEvents: [event(1, { payload: { occurred_at: GO } })] }), false, 'inside the event');
+  for (const path of ['/api/v1/sync/edge/events', '/api/v1/sync/edge/history/batches', BOOTSTRAP + '/', BOOTSTRAP + '?x=1', '/x' + BOOTSTRAP]) assert.strictEqual(one(SEEDED, GO, { path }), false, path);
+  assert.strictEqual(one(SEEDED, GO, { method: 'PUT' }), false, 'PUT');
+  // The rest of the event, its order and its number stay strict.
+  assert.strictEqual(run([line(1, SEEDED)], plain, { irrigationEvents: [{ ...timed, action: 'SKIP' }] }), false, 'another field differs');
+  assert.strictEqual(run([line(1, SEEDED)], plain, { irrigationEvents: [{ ...timed, created_at: SEEDED }] }), false, 'another field is added');
+  assert.strictEqual(run(two, both(), { irrigationEvents: [event(1, { occurred_at: GO }), event(2, { occurred_at: OTHER })] }), false, 'order');
+  assert.strictEqual(run(two, plain, { irrigationEvents: [timed, event(2, { occurred_at: OTHER })] }), false, 'an event more');
+  // Only the scenario's SQL seeds: not a row or a created_at the backend wrote.
+  const between = (kind, to) => [{ id: 'c/between', kind, cloudHttp: [], db: db([], [{ __rowid: 1, cols: { created_at: { from: SEEDED, to } } }]) }];
+  assert.strictEqual(one(SEEDED, GO, { kind: 'timer' }), false, 'a row the backend wrote');
+  assert.strictEqual(one(SEEDED, OTHER, { between: between('timer', OTHER) }), false, 'a created_at the backend wrote');
+  assert.strictEqual(one(SEEDED, OTHER, { between: between('sql', OTHER) }), true, 'a created_at the scenario changed');
+  assert.strictEqual(one(SEEDED, GO, { between: between('sql', OTHER) }), false, 'the earlier created_at');
+  assert.strictEqual(one(SEEDED, GO, { names: 'd' }), false, 'a row of the scenario before');
+  // The identity must be the seed's too: any backend change to the row ends the exception.
+  const edited = (kind, col, from, to) => ({ between: [{ id: 'c/between', kind, cloudHttp: [], db: db([], [{ __rowid: 1, cols: { [col]: { from, to } } }]) }] });
+  const as = (id, edit) => ({ irrigationEvents: [event(1, { event_uuid: id, ...edit })] }), A = '{"event_uuid":"A"}', B = '{"event_uuid":"B"}';
+  for (const [kind, pass] of [['sql', true], ['timer', false]]) {
+    assert.strictEqual(run([line(1, SEEDED, { payload_json: A })], as('B'), as('B', { occurred_at: GO }), edited(kind, 'payload_json', A, B)), pass, 'payload_json uuid: ' + kind);
+    assert.strictEqual(run([line(1, SEEDED, { event_uuid: 'A' })], as('B'), as('B', { occurred_at: GO }), edited(kind, 'event_uuid', 'A', 'B')), pass, 'event_uuid column: ' + kind);
+    assert.strictEqual(one(SEEDED, GO, edited(kind, 'action', 'OPEN', 'SKIP')), pass, 'another column: ' + kind);
+  }
+  // An identity that is missing or unusable in the row and in both events proves nothing.
+  const bare = (edit) => { const { event_uuid, ...rest } = event(1, edit); return { irrigationEvents: [rest] }; };
+  for (const none of [null, undefined]) assert.strictEqual(run([line(1, SEEDED, { event_uuid: none })], bare(), bare({ occurred_at: GO })), false, `no uuid anywhere, row has ${none}`);
+  for (const [col, id] of [['""', ''], ['7', 7]]) assert.strictEqual(run([line(1, SEEDED, { payload_json: `{"event_uuid":${col}}` })], as(id), as(id, { occurred_at: GO })), false, 'unusable uuid ' + col);
+  const noId = (edit) => { const { event_id, ...rest } = event(1, edit); return { irrigationEvents: [rest] }; };
+  assert.strictEqual(run([line(1, SEEDED, { id: undefined })], noId(), noId({ occurred_at: GO })), false, 'no event_id anywhere');
+});
