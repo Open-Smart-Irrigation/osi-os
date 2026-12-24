@@ -315,6 +315,8 @@ The image therefore hides LuCI's page "Backup / Flash Firmware" with `usr/share/
 
 ### Known limits of 1.0
 
+If an open command expires while it waits for the valve, the cloud can show the valve as open although it stayed closed. The local answer does not claim that. The display is expected to correct itself with the next report of the valve (not tested). OSI OS 0.9 sends the same status message.
+
 A gateway that stalls for more than about 200 ms can lose a single uplink. ChirpStack puts a received frame into Redis for 400 ms, waits 200 ms for copies from other gateways and then reads it back; if that read comes too late, the entry has expired and ChirpStack drops the frame. OSI OS 0.9 has the same code (4.12.1 and 4.20.2 compared). It was seen in the emulator at half speed, not on a board.
 
 The bench test on a real Pi 4 and on a real Pi 5 counts it. The first number is the frames lost this way, the second all frames received in the same log, which holds at most two files of 2 MiB:
