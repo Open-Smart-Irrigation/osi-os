@@ -1,16 +1,20 @@
 # Fstools formatting fixture
 
-`common.c` is unchanged from fstools revision `408c2cc4`, the source pinned
-by `openwrt/package/system/fstools/Makefile`. Its original LGPL notice is
-preserved. The source archive was verified against `PKG_MIRROR_HASH`.
+`common.c` is `libfstools/common.c` of fstools revision `16718b6e`, unchanged.
+`openwrt/package/system/fstools/Makefile` pins that revision, and the source
+archive matched its `PKG_MIRROR_HASH`. The licence line at the top is the
+file's own (GPL-2.0-or-later).
 
-The policy test applies the production patch, compiles the actual policy
-and formatting functions with fake I/O, and checks blank overlays and
-recognized ext4/F2FS filesystems. It does not call a real formatter.
+The policy test compiles the formatting functions with fake I/O. No patch is
+applied. It gives them the kernel command line of each full image and checks
+that a blank overlay becomes ext4; without the setting a card-sized overlay
+has to become F2FS. It also checks that an existing ext4 or F2FS filesystem
+is left alone. It does not call a real formatter.
 
 `overlay-lifecycle.c` preserves the cleanup functions (`handle_rmdir`,
 `foreachdir`, `overlay_delete`), state functions (`fs_state_get`,
-`fs_state_set`) and state enum from the same pinned source. Only headers
+`fs_state_set`) and state enum of the earlier pin `408c2cc4`. The functions are
+the same in `16718b6e`; the enum has moved to `libfstools.h` there. Only headers
 needed by the isolated harness are supplied. The test's preinit driver uses
 the UNKNOWN/PENDING/READY branch from `mount_overlay`; the S95 fixture uses
 the existing ext4/F2FS `done` transition. Cleanup operates on disposable

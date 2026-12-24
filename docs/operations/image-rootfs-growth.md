@@ -8,22 +8,35 @@ it preserves the partition start and the boot partition.
 ## Image policy and shipped paths
 
 The osi-os lead approved ext4 for newly formatted full-image overlays on
-20 November 2026. `CONFIG_FSTOOLS_ROOTDISK_EXT4=y` selects this policy in
-both full image configs. It changes fstools' choice only for an unformatted
-or factory-reset overlay. An existing ext4 or F2FS filesystem bypasses the
-formatting branch. There is no conversion or reformat of existing media.
-The F2FS module package remains disabled.
+20 November 2026. The kernel command line selects it:
+`fstools_overlay_fstype=ext4` at the end of `cmdline.txt` on the boot
+partition. The patch `kernel-command-line.patch` of the two 1.0 profiles,
+bcm2712 and bcm2711, puts it there, and fstools revision `16718b6e` reads it
+from `/proc/cmdline`. Images of 0.9 used an own patch to fstools and
+`CONFIG_FSTOOLS_ROOTDISK_EXT4=y` for the same policy; 1.0 has neither.
 
-Before this pin, shipped images can create F2FS. Both Pi subtarget kernel
-configs enable built-in `CONFIG_F2FS_FS=y`; disabling the separate
-`kmod-fs-f2fs` package does not disable that built-in support. The pinned
-fstools revision `408c2cc4` chooses F2FS above 100 MiB. The full profiles
-of 0.9 allocate a 14 GiB root partition, leaving well over that threshold
-after squashfs. An existing ext4 overlay is reused, and a blank overlay at or
-below the threshold takes ext4 instead.
+The setting counts only while the overlay is blank, on first boot or after a
+factory reset. An existing ext4 or F2FS filesystem bypasses the formatting
+branch. There is no conversion or reformat of existing media. The F2FS
+module package remains disabled.
 
-The retained v0.8.0, v0.8.1 and v0.8.2 image build trees contain this same
-fstools policy and generated Pi 4 and Pi 5 kernels with F2FS built in.
+Without the setting fstools formats F2FS on any overlay above 100 MiB.
+Every bcm27xx kernel config has `CONFIG_F2FS_FS=y`, which disabling the
+separate `kmod-fs-f2fs` package does not change. The root partition of the
+1.0 profiles is 12 GiB, far above that threshold after squashfs. An overlay
+at or below the threshold takes ext4 in either case.
+
+fstools reads only the first 1023 bytes of `/proc/cmdline`, and the Pi
+firmware puts its own words in front of `cmdline.txt`. A setting beyond that
+point is lost without a message, and the card gets F2FS. So the first boot of
+a new image has to show both: the setting within the first 1023 bytes, and
+`ext4` for `/overlay` in `/proc/mounts`. `scripts/verify-go-image.sh` checks
+the patch in the source, and `scripts/test-image-boot-growth.js` runs the
+fstools code with the command line of each full image, without the setting,
+and with the setting too far back.
+
+The retained v0.8.0, v0.8.1 and v0.8.2 image build trees contain the same
+F2FS default and generated Pi 4 and Pi 5 kernels with F2FS built in.
 Their squashfs artifacts are about 68 MiB on Pi 4 and 73 MiB on Pi 5,
 leaving over 13 GiB for the fresh overlay. Thus the normal blank-card path
 of those images formats F2FS. Existing gateways may already use it. These
@@ -92,7 +105,7 @@ cursor: an earlier commit-record I/O failure need not increment it, and
 `syncfs` can return zero once that transaction has ended. The new probe
 starts a journal operation and therefore rejects an already-aborted journal,
 even while the cached mount and READY link still appear writable. The pinned
-kernel's [ext4 journal-handle check](https://github.com/gregkh/linux/blob/v6.6.86/fs/ext4/ext4_jbd2.c#L64)
+kernel's [ext4 journal-handle check](https://github.com/gregkh/linux/blob/v6.12.112/fs/ext4/ext4_jbd2.c#L64)
 returns EROFS on this path.
 
 Any flush or probe error poisons the monitor for the rest of the

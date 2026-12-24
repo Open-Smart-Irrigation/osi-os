@@ -145,8 +145,8 @@ image for the Pi 4, 400 and CM4, device `rpi-4`. It is the Pi 4 image of 1.0
 (see [The 1.0 cold build](#the-10-cold-build)); bcm2709 is the 0.9 image and
 1.0 does not build it. Its `files/` is a symlink to the
 bcm2712 payload, so it ships the same payload bytes without a third copy.
-Its `.config` is the bcm2709 package selection with the target and
-architecture switched; run `make defconfig` inside `openwrt/` after
+Its `.config` is the bcm2712 one with the target, the architecture and the
+Pi 4 differences switched; run `make defconfig` inside `openwrt/` after
 `switch-env` and before the first build, and keep the resulting `.config`.
 
 ```bash
@@ -167,7 +167,7 @@ normal. Check progress with:
 ```bash
 tail -n 80 tmp/build-pi5-full-image.log
 tail -n 80 tmp/build-pi4-full-image.log
-pgrep -af 'make -j4|make\[|mksquashfs|mkfs|gen_rpi|gzip|opkg|ipkg'
+pgrep -af 'make -j4|make\[|mksquashfs|mkfs|gen_rpi|gzip|apk'
 ```
 
 ## Post-Build Verification
@@ -214,31 +214,23 @@ The images of `foundation/1.0` carry the Go runtime and no Node payload. Their t
 
 - `openwrt/` and `feeds/chirpstack-openwrt-feed` are tracked trees, not submodules. `make init` and `make update` cannot run: their submodule steps name the upstream repositories for both paths.
 - The Pi 5 overlay carries no Node payload. Six of the seven checks under Pre-Build Checks read it, or the parity of the two Node-RED profiles, and fail on this branch. See [Known red on foundation/1.0](#known-red-on-foundation10-and-why). Do not run `deploy.sh` or `scripts/deploy-bundle.sh` from this branch: 1.0 reaches a gateway on a fresh card (owner ruling, 6 December 2026), and 213 of the 231 Pi 5 files that `deploy.sh` names were removed.
-- The packages feed gets a Node patch and two Rust patches, and the toolchain needs LLVM 21.
+- `openwrt/` is OpenWrt 25.12.6, the base of ChirpStack Gateway OS 4.13.0. Packages are `.apk` files, and the image carries `apk` where 24.10 had `opkg`. The packages feed is used as pinned, without a patch.
 - Node is only a build tool here, for ChirpStack's web interface, and no profile can select it for an image. The 0.9 images need Node in the image, so they are built from `main`.
 
-No 1.0 build has run yet. This section is written from the tree. The first build corrects it.
+A Pi 5 image was built from this section on 23 December 2026, on the earlier base, OpenWrt 24.10.7. Nothing has been built on 25.12.6 yet: what is new below is read from the source, and the first build corrects it.
 
 Targets, in this order: `full_raspberrypi_bcm27xx_bcm2712` (Pi 5), then `full_raspberrypi_bcm27xx_bcm2711` (Pi 4, 64-bit). The second's `files/` is a link to the first's.
 
 ### Before the build
 
 - **The Go side.** `edge/rewrite` is merged forward into `foundation/1.0` first. The first such merge is `dda592c6`; with it the image verifier passes 9 of 9. A build that takes newer Go code needs the merge again. When it reports a modify/delete conflict under a path that `27632c3d` removed from `conf/full_raspberrypi_bcm27xx_bcm2712/files`, it resolves as the deletion. Any other conflict is a real one: it goes to the CTO and the Go lead, and nothing is built until it is settled.
-- **The Node archives.** The Node patch installs the official binary from nodejs.org, checked against a hash. Keep `node-v22.23.4-linux-x64.tar.gz` (sha256 `b8492284c76a54baf58d61668dd0e41ee0fc98adabf9503d30f05d08f55b4406`) with the other build inputs. The recipe also names the source archive `node-v22.23.4.tar.gz` (sha256 `4dd79de8cdc85d65cb32f48a75aee1067bf00bf94b96ecc8e4c2f82f6f0272c2`), which nothing here compiles: keep it too. Copy both into `openwrt/dl`, so that a rebuild does not depend on that site.
+- **The Node archives.** The feed's own recipe installs the official binary from nodejs.org, checked against a hash. Keep `node-v22.23.4-linux-x64.tar.gz` (sha256 `b8492284c76a54baf58d61668dd0e41ee0fc98adabf9503d30f05d08f55b4406`) with the other build inputs. The recipe also names the source archive `node-v22.23.4.tar.gz` (sha256 `4dd79de8cdc85d65cb32f48a75aee1067bf00bf94b96ecc8e4c2f82f6f0272c2`), which nothing here compiles: keep it too. Copy both into `openwrt/dl`, so that a rebuild does not depend on that site.
 - **Only tested Go code.** The image takes `edge/go` only from a commit whose Edge Go run on GitHub is green. A forward merge has another commit id, so compare the trees: `git rev-parse <build commit>:edge/go` must equal `git rev-parse <green commit>:edge/go`. Record both commits and the run's address with the build.
 - **The `osi-edge` binary.** Cross-compiled in a sealed run from the merged commit, with the Go lane's pinned toolchain: in `edge/go`, `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags='-s -w' ./cmd/osi-edge`. It stays outside the repository. Record its sha256 and its `go version -m` output with the build. Before the image build uses it, run `edge/package/test/staging-recipe.test.sh` with it: six cases, and the last line is `STAGING_RECIPE_OK (6 cases)`. The package recipe checks the binary with `go version -m`, so the build container needs a `go` command on its path.
 - **The GUI.** The `osi-edge` package installs what lies in `feeds/chirpstack-openwrt-feed/apps/node-red/files/gui`. The files committed there are an older build (0.8.3). Build the GUI from `web/react-gui` at the build commit (`npm ci`, `npm run test:unit`, `npm run build`), replace that folder with `web/react-gui/build`, and record the hash of each file. After the build, compare the files in the image with those hashes.
-- **The toolchain, after the 22 Dec 0.9 cut. The 0.9 builder image and its tag stay unchanged, and the sealed 0.9 tooling digest is re-checked afterwards.** The 1.0 build needs an LLVM of major 20 or later. Where the build runs: in the builder guest, as for 0.9, and there inside a container from the image `osi-image-builder`. The guest is Debian 13 (trixie), 13.7, and its own system has no LLVM. The 0.9 image is Debian stable at one package snapshot, `20260715T000000Z`, with LLVM 19 and a Rust 1.85.0 of its own. Debian 13 has no LLVM 20 package: its own are 22 in `trixie` main and 21 in `trixie-backports`.
-
-  For 1.0 the image is built again, from the recipe on this branch, `tools/firmware-image-builder/builder/Dockerfile`, under a new tag. It is the 0.9 recipe at the same package snapshot, with three lines added. `SOURCE.txt` beside it lists them. The new packages are `llvm-21-dev` and `libpolly-21-dev`, from `trixie-backports`, at `1:21.1.8-3~bpo13+2`. `llvm-21-dev` brings `llvm-21`, which installs `/usr/bin/llvm-config-21`, the path the feed patch names. `trixie-backports` is not automatic, so the line names the suite on each package, and nothing else comes from it. The line, inside that Dockerfile:
-
-  ```bash
-  apt-get install --no-install-recommends --no-install-suggests --yes llvm-21-dev/trixie-backports libpolly-21-dev/trixie-backports
-  ```
-
-  Everything else in the recipe is as in 0.9. The image's own Rust stays 1.85.0, as in 0.9. OpenWrt's Rust package builds the 1.94.1 compiler against `llvm-config-21`.
-
-  After the cut, in the guest, build it from a clone of this branch with the command the 0.9 build script uses: in `tools/firmware-image-builder`, `docker buildx build --builder osi-buildkit --platform linux/amd64 --load -f builder/Dockerfile -t osi-image-builder:1.0.0-candidate .` Then pin the digest it prints here. `feed-patches/packages/SOURCE.txt` says why 21.
+- **The builder image.** The build runs in the builder guest, inside a container from the image `osi-image-builder`. The recipe is `tools/firmware-image-builder/builder/Dockerfile`, the same file as for 0.9, so the 0.9 image `osi-image-builder:0.1.52-candidate` serves. It is Debian 13 with GCC 14 and has everything OpenWrt 25.12.6 asks for in `include/prereq-build.mk`. OpenWrt builds CMake, Ninja, Meson and `apk` itself. Two things are missing: a `go` command on the path, which the `osi-edge` recipe needs, and `swig`, which only U-Boot needs and no bcm27xx image builds.
+- **The Rust compiler, and its memory.** Rust 1.96.0 accepts an installed LLVM only from version 21, and the image has 19. The feed's recipe does not look for one: it builds the LLVM 22.1.2 that comes with Rust's source, as ChirpStack's own build does. That compiles about 3,600 more C and C++ files. An estimate, not a measurement, is 4 to 6 CPU hours on top of the compiler. Rust's build starts one job per CPU it can see, whatever `make -j` says, and a job can take about 2 GB. In a container that sees 32 CPUs under a 20 GB limit it would run out of memory. Give the container for this step fewer CPUs, for example `docker run --cpus 8`. Record the time and the peak memory of the first run here.
+- **One package version for each package that leaves the build.** `apk` calls a package newer by its version alone. Raise `PKG_RELEASE` in `openwrt/package/utils/osi-edge/Makefile` by one for every later `osi-edge` of the same `PKG_VERSION`: 1.0.0-r1, then 1.0.0-r2. A new `PKG_VERSION` starts at 1 again.
 
 ### Steps
 
@@ -250,27 +242,43 @@ All paths are from the repository root. Every command below runs inside the 1.0 
    cp feeds.conf.default openwrt/feeds.conf
    cd openwrt
    ./scripts/feeds update -a
-   cd feeds/packages
-   for patch in ../../../feed-patches/packages/*.patch; do git apply "$patch"; done
-   cd ../..
    ./scripts/feeds install -a
    cd ..
    ```
 
    `scripts/feeds` turns the `src-link` line into a link inside `openwrt/feeds`, so its path starts from there: `../../feeds/chirpstack-openwrt-feed`. `feeds.conf` takes precedence over the tracked `openwrt/feeds.conf.default`, git ignores it, and `switch-env` leaves it alone.
 
-   The three patches apply in name order: `node-22.23.4.patch`, `rust-1.94.1.patch`, then `rust-llvm-workaround.patch`, which fails without the second. If one fails, the feed checkout is not what this branch pins: stop, and do not build.
+   `git -C openwrt/feeds/packages rev-parse HEAD` must print `edfb777ba8f968e7b937bc887ec9016441145f1a`. That commit already has Node 22.23.4 and Rust 1.96.0, so 1.0 carries no feed patch. `feeds install` prints `WARNING: Not overriding core package 'parted'`, as it should: OSI's `parted` in `openwrt/package/utils/parted` is the one that gets built, and it has to be, because the feed's copy changes the disk ID when the image grows its partition.
 
-2. **Signing key.** Open step, for the owner to decide: who creates the release pair, where it is kept, and who can use it. Until then only test images exist. Their pair lies in a private folder outside the repository (folder mode 700, key mode 600), the image files carry `TEST-KEY` in their names, and none of them goes to a gateway. No signing key goes into the repository, an evidence folder, an archive or a prompt.
+2. **Signing key.** Packages are signed with an elliptic-curve key pair (prime256v1), `private-key.pem` and `public-key.pem` in `openwrt/`. If the private key is missing, `openwrt/package/Makefile` (lines 62 to 66) makes a new pair without asking, and the image then trusts a key that nobody recorded.
 
-   For the release: one pair for both boards, outside the repository and in no synced folder: `key-build` and `key-build.pub` in a private folder chosen by the owner, mode 600. It is created with `usign -G`. Before each profile's build, link the private key into `openwrt/` and copy the public one. The build puts `key-build.pub` into the image as it finds it, so a linked one arrives as a dead link and opkg trusts no package signed with the pair; `scripts/verify-go-image.sh` refuses such an image.
+   Only the owner makes the release key: one pair for both boards, in a private folder outside the repository and in no synced folder. Until it exists there are only test images. Their pair lies in a private folder too, the image files carry `TEST-KEY` in their names, and none of them goes to a gateway. No private key goes into the repository, an evidence folder, an archive or a prompt. The owner's commands, run once:
 
    ```bash
-   ln -s <private folder>/key-build openwrt/key-build
-   cp <private folder>/key-build.pub openwrt/key-build.pub
+   mkdir -m 700 <private folder>
+   (umask 077; openssl ecparam -name prime256v1 -genkey -noout -out <private folder>/private-key.pem)
+   openssl ec -in <private folder>/private-key.pem -pubout -out <private folder>/public-key.pem
+   sha256sum <private folder>/public-key.pem
    ```
 
-   Without them, `package/base-files/Makefile` (lines 133 to 137) mints a new pair in the tree, which is how 0.9 got two. `switch-env` keeps both, because the tree ignores `key-build*`; `make dirclean` removes them. The build derives `openwrt/key-build.ucert` from the pair each time. The signing rule itself (`include/image-commands.mk`, lines 94 to 98) is unchanged.
+   The last line is the record that every release image is compared with. Before each profile's build, link the private key and copy the public one. The container must see the private folder under the same path.
+
+   ```bash
+   ln -s <private folder>/private-key.pem openwrt/private-key.pem
+   install -m 644 <private folder>/public-key.pem openwrt/public-key.pem
+   ```
+
+   The public key has to be a copy. The build puts it into the image as it finds it, and a link would arrive there as a dead link; `scripts/verify-go-image.sh` refuses such an image. Git ignores both files, so `switch-env` keeps them. `make dirclean` and `make distclean` keep them too: remove both by hand after the build.
+
+   The older pair `key-build` is not needed. With `apk` it signs no package, and the build does not make one. It would only sign the image file for `sysupgrade`, which 1.0 does not support.
+
+   **What proves the key in an image.** `etc/apk/keys/public-key.pem` in the root filesystem has the recorded sha256. The only other key there is `openwrt-25.12.pem`, from OpenWrt's keyring package. The second proof is a signature made with the private key. The build signs the package index, not each `.apk`, so check the index with a folder that holds only the recorded public key:
+
+   ```bash
+   openwrt/staging_dir/host/bin/apk --keys-dir <folder with only public-key.pem> verify openwrt/bin/targets/bcm27xx/bcm2712/packages/packages.adb
+   ```
+
+   An `osi-edge` package that is installed by hand needs its own signature. It is made where the private key is, with the same `apk`: `apk adbsign --allow-untrusted --sign-key <private folder>/private-key.pem osi-edge-1.0.0-r2.apk`. The `verify` command above then checks the file.
 
 3. **Checks.** From the repository root:
 
@@ -297,7 +305,7 @@ All paths are from the repository root. Every command below runs inside the 1.0 
    cd ..
    ```
 
-   `openwrt/.config` is a link to the profile's committed `.config`, and `make defconfig` writes through it. Comparing the two files compares one with itself, so the check asks git. If it shows a difference, stop: the committed profile is not in `defconfig` form. Read the diff, commit it as the profile's `.config`, and start again from a clean tree. Both 1.0 profiles are committed in that form.
+   `openwrt/.config` is a link to the profile's committed `.config`, and `make defconfig` writes through it. Comparing the two files compares one with itself, so the check asks git. If it shows a difference, stop: the committed profile is not in `defconfig` form. Read the diff, commit it as the profile's `.config`, and start again from a clean tree. Neither 1.0 profile has been through `make defconfig` on 25.12.6 yet, so expect a difference the first time.
 
    The host job that starts the guest and runs that flow holds the heavy gate, in the background class, as the 0.9 job does.
 
@@ -363,7 +371,7 @@ Six of the pre-build checks above are among them: `verify-profile-parity.js`, `v
 - `test-chirpstack-log-capture.js`: `chirpstack.init` now reads the API secret from UCI, and the test's stand-in does not know that key.
 - `web/farm-sim`, three steps: it imports `et0`, `crop-kc` and `zone-env` from the removed payload, so it cannot be built here.
 - `tools/raspi5/test_acceptance.py` and `tools/raspi4/test_acceptance.py`: the emulator suites look for `updated_bootstrap_verified()` in `osi-bootstrap`. The 1.0 script has no such function, so the suites cannot accept a 1.0 image yet.
-- `test-image-boot-growth.js`, 40 of 203 cases: they read `etc/init.d/osi-db-integrity`, which was removed.
+- `test-image-boot-growth.js`, 40 of 206 cases: they read `etc/init.d/osi-db-integrity`, which was removed.
 - `test-osi-identityd.sh` reads `openwrt/osi-os.config`, removed with the move to 24.10.7.
 - The inventory workflow's step 10, 1 of 28 tests: it reads `98_osi_node_red_seed`, which was removed.
 - `test-deploy-gateway-setup.js`, 5 of 36: they test the 0.9 caller of the bootstrap, which `27632c3d` replaced.
@@ -387,7 +395,8 @@ Proceed only after confirming:
 grep -n 'ROOTFSPADDING' openwrt/target/linux/bcm27xx/image/gen_rpi_sdcard_img.sh
 ```
 
-and after the remaining target patches are applied.
+and after the remaining target patches are applied. Only the 0.9 profile bcm2709
+still has this patch. OpenWrt 25.12 has the padding itself.
 
 ### Build fails with missing packages
 
@@ -401,7 +410,9 @@ make init
 
 ### Rust compilation OOM
 
-Keep `CARGO_BUILD_JOBS=2` unless the build host has enough RAM for more.
+Keep `CARGO_BUILD_JOBS=2` unless the build host has enough RAM for more. That
+variable limits the packages written in Rust. The compiler itself takes one job
+per CPU it can see; limit it as described under [Before the build](#before-the-build).
 
 ### No space left on device
 

@@ -542,62 +542,89 @@ test('readiness services capture the error cursor before S10 and flush after S95
   assert.match(fs.readFileSync(path.join(repo, 'feeds/chirpstack-openwrt-feed/apps/node-red/files/node-red.init'), 'utf8'), /^START=99$/m);
 });
 
-test('both full images explicitly pin blank-media ext4 formatting without enabling the F2FS module', () => {
-  for (const profile of ['bcm2712', 'bcm2709']) {
+// fstools reads the filesystem for a blank overlay from the kernel command line.
+const upstreamCmdline = fs.readFileSync(path.join(repo, 'openwrt/target/linux/bcm27xx/image/cmdline.txt'), 'utf8');
+function profileCmdline(profile) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'osi-cmdline-'));
+  try {
+    const dir = path.join(repo, `conf/full_raspberrypi_bcm27xx_${profile}/patches`);
+    const series = fs.readFileSync(path.join(dir, 'series'), 'utf8').split('\n').filter(line => line && !line.startsWith('#'));
+    const file = path.join(root, 'target/linux/bcm27xx/image/cmdline.txt');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, upstreamCmdline);
+    for (const name of series) {
+      const applied = spawnSync('git', ['apply', '--include=target/linux/bcm27xx/image/cmdline.txt', path.join(dir, name)],
+        { cwd: root, encoding: 'utf8', env: { ...process.env, GIT_CEILING_DIRECTORIES: path.dirname(root) } });
+      assert.equal(applied.status, 0, name + ': ' + applied.stdout + applied.stderr);
+    }
+    return fs.readFileSync(file, 'utf8');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+}
+function assertExt4Cmdline(cmdline) {
+  assert.match(cmdline, /^[^\n]+\n?$/, 'the firmware reads one line');
+  assert.deepEqual(cmdline.trim().split(/\s+/).filter(word => word.startsWith('fstools_overlay_fstype=')), ['fstools_overlay_fstype=ext4']);
+}
+test('full images pin blank-media ext4 formatting on the kernel command line without enabling the F2FS module', () => {
+  for (const profile of ['bcm2712', 'bcm2711']) assertExt4Cmdline(profileCmdline(profile));
+  for (const profile of ['bcm2712', 'bcm2711', 'bcm2709']) {
     const config = fs.readFileSync(path.join(repo, `conf/full_raspberrypi_bcm27xx_${profile}/.config`), 'utf8');
-    assert.ok(/^CONFIG_FSTOOLS_ROOTDISK_EXT4=y$/m.test(config), profile + ' explicitly selects ext4');
     assert.ok(/^CONFIG_PACKAGE_osi-rootfs-flush=y$/m.test(config), profile + ' ships the checked flush helper');
     assert.ok(/^# CONFIG_PACKAGE_kmod-fs-f2fs is not set$/m.test(config), profile + ' keeps the F2FS module disabled');
   }
-  const makefile = fs.readFileSync(path.join(repo, 'openwrt/package/system/fstools/Makefile'), 'utf8');
-  assert.match(makefile, /PKG_CONFIG_DEPENDS[^\n]*CONFIG_FSTOOLS_ROOTDISK_EXT4/);
-  assert.match(makefile, /TARGET_CFLAGS \+= \$\(if \$\(CONFIG_FSTOOLS_ROOTDISK_EXT4\),-DOSI_ROOTDISK_EXT4\)/);
+  const image = fs.readFileSync(path.join(repo, 'openwrt/target/linux/bcm27xx/image/Makefile'), 'utf8');
+  assert.match(image, /^\tmcopy .*cmdline\.txt ::cmdline\.txt$/m, 'the line reaches the boot partition');
+});
+test('full images without the ext4 setting on the kernel command line are refused', () => {
+  const good = profileCmdline('bcm2712');
+  for (const bad of [upstreamCmdline, good.replace('fstype=ext4', 'fstype=auto'), good.replace('fstype=ext4', 'fstype=f2fs'),
+    good.replace('fstools_overlay_fstype', 'overlay_fstype'), good.trim() + ' fstools_overlay_fstype=f2fs\n',
+    good.replace(' fstools_', '\nfstools_')]) assert.throws(() => assertExt4Cmdline(bad), assert.AssertionError, bad);
 });
 
-test('pinned fstools formats only blank overlays as ext4 and preserves existing F2FS/ext4', t => {
+let policyBinary;
+function fstoolsPolicy() {
+  if (policyBinary) return policyBinary;
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'osi-fstools-policy-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  fs.mkdirSync(path.join(root, 'libfstools'));
-  const upstream = fs.readFileSync(path.join(repo, 'scripts/fixtures/image-boot-growth/common.c'), 'utf8');
-  fs.writeFileSync(path.join(root, 'libfstools/common.c'), upstream);
-  const policyPatch = path.join(repo, 'openwrt/package/system/fstools/patches/100-osi-rootdisk-ext4.patch');
-  // Without the production patch, compile upstream unchanged: the ext4
-  // expectation must fail on its actual F2FS choice, rather than on ENOENT.
-  if (fs.existsSync(policyPatch)) {
-    const patched = spawnSync('git', ['apply', policyPatch], { cwd: root, encoding: 'utf8' });
-    assert.equal(patched.status, 0, patched.stdout + patched.stderr);
-  }
-  const source = fs.readFileSync(path.join(root, 'libfstools/common.c'), 'utf8');
-  // Compile the real policy and formatting functions with fake I/O. No block
-  // device, filesystem formatter or mount is used by this test.
-  const functions = source.slice(source.indexOf('static bool use_f2fs'));
-  const harness = `
-#include <assert.h>
+  process.on('exit', () => fs.rmSync(root, { recursive: true, force: true }));
+  const source = fs.readFileSync(path.join(repo, 'scripts/fixtures/image-boot-growth/common.c'), 'utf8');
+  // Compile the real command-line, policy and formatting functions with fake
+  // I/O. No block device, filesystem formatter or mount is used by this test.
+  const functions = source.slice(source.indexOf('/* adapted from procd/utils.c'), source.indexOf('int block_file_identify('))
+    + source.slice(source.indexOf('static bool use_f2fs('));
+  fs.writeFileSync(path.join(root, 'policy.c'), `
+#define _GNU_SOURCE
 #include <stdint.h>
 #include <stdbool.h>
+#include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
 typedef uint32_t __u32;
-#define F2FS_MINSIZE (100ULL * 1024 * 1024)
+#define BUFLEN 128
+#define F2FS_MINSIZE (100ULL * 1024ULL * 1024ULL)
 #define BLKGETSIZE64 1
 #define cpu_to_be32(x) (x)
 #define cpu_to_le32(x) (x)
 #define ULOG_INFO(...) ((void)0)
-#define ULOG_ERR(...) ((void)0)
+#define ULOG_ERR(...) printf("error: " __VA_ARGS__)
 enum { FS_NONE, FS_DEADCODE, FS_TARGZ, FS_EXT4, FS_F2FS };
 struct volume { const char *blk; };
-static int existing_fs = FS_NONE, formats = 0;
-static char command[256];
+static const char *cmdline;
+static uint64_t bytes;
+static int existing_fs;
 static int volume_identify(struct volume *v) { (void)v; return existing_fs; }
-static int fake_open(const char *p, int f) { (void)p; (void)f; return 3; }
+static int fake_open(const char *p, int f) { (void)f; return strcmp(p, "/proc/cmdline") ? 3 : 4; }
 static int fake_close(int fd) { (void)fd; return 0; }
-static int fake_ioctl(int fd, int req, uint64_t *size) { (void)fd; (void)req; *size = 14ULL * 1024 * 1024 * 1024; return 0; }
+static int fake_ioctl(int fd, int req, uint64_t *size) { (void)fd; (void)req; *size = bytes; return 0; }
 static off_t fake_lseek(int fd, off_t off, int whence) { (void)fd; (void)whence; return off; }
-static ssize_t fake_read(int fd, void *data, size_t n) { (void)fd; memset(data, 0, n); return n; }
-static int fake_system(const char *s) { ++formats; snprintf(command, sizeof(command), "%s", s); return 0; }
+static ssize_t fake_read(int fd, void *data, size_t n) {
+  if (fd != 4) { memset(data, 0, n); return n; }
+  if (n > strlen(cmdline)) n = strlen(cmdline);
+  memcpy(data, cmdline, n); return n;
+}
+static int fake_system(const char *s) { printf("%s\\n", s); return 0; }
 #define open fake_open
 #define close fake_close
 #define ioctl fake_ioctl
@@ -605,31 +632,43 @@ static int fake_system(const char *s) { ++formats; snprintf(command, sizeof(comm
 #define read fake_read
 #define system fake_system
 ${functions}
-int main(void) {
+int main(int argc, char **argv) {
   struct volume v = { "/dev/test-overlay" };
-  for (int fs = FS_NONE; fs <= FS_DEADCODE; ++fs) {
-    existing_fs = fs; formats = 0;
-    assert(block_volume_format(&v, 65536, "/dev/test-partition") == 0);
-    assert(formats == 1);
-#ifdef OSI_ROOTDISK_EXT4
-    assert(strstr(command, "mkfs.ext4 ") == command);
-#else
-    assert(strstr(command, "mkfs.f2fs ") == command);
-#endif
-  }
-  for (int fs = FS_EXT4; fs <= FS_F2FS; ++fs) {
-    existing_fs = fs; formats = 0;
-    assert(block_volume_format(&v, 65536, "/dev/test-partition") == 0);
-    assert(formats == 0);
-  }
-  return 0;
+  if (argc != 4) return 2;
+  cmdline = argv[1]; bytes = strtoull(argv[2], NULL, 10) * 1024 * 1024; existing_fs = atoi(argv[3]);
+  return block_volume_format(&v, 65536, "/dev/test-partition");
 }
-`;
-  fs.writeFileSync(path.join(root, 'policy.c'), harness);
-  for (const flags of [[], ['-DOSI_ROOTDISK_EXT4']]) {
-    const build = spawnSync('cc', [...flags, '-o', path.join(root, 'policy'), path.join(root, 'policy.c')], { encoding: 'utf8' });
-    assert.equal(build.status, 0, build.stdout + build.stderr);
-    const result = spawnSync(path.join(root, 'policy'), [], { encoding: 'utf8' });
-    assert.equal(result.status, 0, result.stdout + result.stderr);
+`);
+  policyBinary = path.join(root, 'policy');
+  const build = spawnSync('cc', ['-Wall', '-Werror', '-o', policyBinary, path.join(root, 'policy.c')], { encoding: 'utf8' });
+  assert.equal(build.status, 0, build.stdout + build.stderr);
+  return policyBinary;
+}
+function formatted(cmdline, filesystem, mebibytes = 12288) {
+  const result = spawnSync(fstoolsPolicy(), [cmdline, String(mebibytes), String(filesystem)], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  return result.stdout;
+}
+const [FS_NONE, FS_DEADCODE, FS_EXT4, FS_F2FS] = [0, 1, 3, 4];
+const ext4 = 'mkfs.ext4 -q -F -L rootfs_data /dev/test-overlay\n';
+const f2fs = 'mkfs.f2fs -q -f -l rootfs_data /dev/test-overlay\n';
+test('fstools formats blank overlays as ext4 with the command line of each full image', () => {
+  for (const profile of ['bcm2712', 'bcm2711']) for (const blank of [FS_NONE, FS_DEADCODE]) for (const size of [90, 12288]) {
+    assert.equal(formatted(profileCmdline(profile), blank, size), ext4, `${profile} ${blank} ${size} MiB`);
+  }
+});
+test('fstools formats a blank card-sized overlay as F2FS without the setting', () => {
+  const good = profileCmdline('bcm2712');
+  assert.equal(formatted(upstreamCmdline, FS_NONE), f2fs);
+  assert.equal(formatted(upstreamCmdline, FS_NONE, 90), ext4, 'the size rule: ext4 up to 100 MiB');
+  assert.equal(formatted(good.replace('fstype=ext4', 'fstype=auto'), FS_NONE), f2fs);
+  assert.equal(formatted(good.replace('fstype=ext4', 'fstype=xfs'), FS_NONE), 'error: unsupported overlay filesystem type: xfs\n' + f2fs);
+  // fstools reads the first 1023 bytes of /proc/cmdline. The Pi's firmware puts its own words first.
+  assert.equal(formatted('x'.repeat(1022 - good.trim().length) + ' ' + good.trim(), FS_NONE), ext4);
+  assert.equal(formatted('x'.repeat(1023) + ' ' + good.trim(), FS_NONE), f2fs);
+});
+test('fstools leaves an existing ext4 or F2FS overlay alone, with and without the setting', () => {
+  for (const cmdline of [profileCmdline('bcm2712'), profileCmdline('bcm2711'), upstreamCmdline]) {
+    for (const existing of [FS_EXT4, FS_F2FS]) assert.equal(formatted(cmdline, existing), '');
   }
 });

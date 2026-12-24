@@ -2,6 +2,8 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=osi-edge
 PKG_VERSION:=1.0.0
+# Raise this by one for every later package of the same version that leaves the
+# build: apk orders 1.0.0-r1 < 1.0.0-r2. A new PKG_VERSION starts at 1 again.
 PKG_RELEASE:=1
 PKG_LICENSE:=MIT
 
@@ -44,6 +46,18 @@ define Package/osi-edge/description
  with its nginx locations, and the 0.9 migration manifest that the farm boot
  reads. The Go backend is the only backend; there is no selector. Staging
  does not qualify an image for activation.
+endef
+
+# After an upgrade the package system calls start, and procd leaves a running
+# service alone when its command and environment are the same: the old program
+# would run on. So an upgrade stops the service first, as the feed's privoxy
+# does. apk goes on when this script fails, so it proves nothing: whoever
+# updates a gateway checks the stop and the new program.
+define Package/osi-edge/preinst
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] && exit 0
+[ "$${PKG_UPGRADE}" = "1" ] && /etc/init.d/osi-edge stop >/dev/null 2>&1
+exit 0
 endef
 
 define Build/Prepare

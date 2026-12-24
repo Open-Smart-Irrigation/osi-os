@@ -52,7 +52,13 @@ NGINX_SOURCE=$source/feeds/chirpstack-openwrt-feed/apps/node-red/files/node-red.
 MANIFEST_SOURCE=$source/database/migrations/ordered/CHECKSUMS.json
 PINS=$source/edge/go/cmd/osi-edge/farm_boot_production.go
 SQLITE_LINE='Build/Compile/Cargo,chirpstack,--no-default-features --features sqlite)'
-RUST_PATCH=$source/feed-patches/packages/rust-1.94.1.patch
+# The packages feed. Its lang/rust/rust-package.mk was read at this commit: it
+# passes --locked to cargo unless a package says otherwise. Read it again
+# before moving the pin.
+PACKAGES_FEED='src-git packages https://git.openwrt.org/feed/packages.git^edfb777ba8f968e7b937bc887ec9016441145f1a'
+RUST_RECIPE=$source/openwrt/feeds/packages/lang/rust/rust-package.mk
+# How the base64 body of every uncompressed public key on prime256v1 begins.
+EC_KEY_START=MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE
 # node_lines FILE...: prints "FILE:LINE:TEXT" for every line that starts node
 # as a command, and for a node shebang on the first line. Comment lines are
 # skipped, and leading NAME=value assignments are not part of the command.
@@ -116,6 +122,17 @@ node_lines() {
 	done
 }
 
+# public_key FILE: a regular file that holds one public prime256v1 key in PEM
+# form and nothing else. OpenSSL writes such a key as 91 bytes, 124 in base64.
+public_key() {
+	local body
+	[ -f "$1" ] && [ ! -L "$1" ] || return 1
+	case $1 in *.pem) ;; *) return 1 ;; esac
+	[ "$(sed -n 1p "$1")" = '-----BEGIN PUBLIC KEY-----' ] && [ "$(sed -n '$p' "$1")" = '-----END PUBLIC KEY-----' ] || return 1
+	body=$(sed '1d;$d' "$1" | tr -d '\n')
+	case $body in *[!A-Za-z0-9+/=]*) return 1 ;; "$EC_KEY_START"*==) [ "${#body}" = 124 ] ;; *) return 1 ;; esac
+}
+
 # pin NAME: the digest the Go source pins under NAME.
 pin() {
 	sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\"\([0-9a-f]\{64\}\)\".*/\1/p" "$PINS" | head -1
@@ -136,18 +153,21 @@ check_source() {
 		fail 'source: chirpstack package' "$CHIRP is missing"
 	fi
 	# The Rust recipe passes --locked to cargo unless a package says otherwise,
-	# and cargo refuses the option twice.
-	if grep -qxF '+RUST_PKG_LOCKED ?= 1' "$RUST_PATCH" 2>/dev/null && grep -qxF '+  CARGO_PKG_ARGS+= --locked' "$RUST_PATCH"; then
-		ok 'source: the Rust recipe builds with --locked by default'
+	# and cargo refuses the option twice. The feed's own file is judged too
+	# where it is checked out.
+	n=$(grep -E '^src-[a-z-]+ (--[a-z=]+ )*packages ' "$source/feeds.conf.default" 2>/dev/null)
+	if [ "$n" != "$PACKAGES_FEED" ]; then
+		fail 'source: Rust recipe' "the packages feed is not the commit whose recipe was read: $(printf '%s' "${n:-no line}" | tr '\n' ';')"
+	elif [ -e "$source/openwrt/feeds/packages" ] &&
+		! { grep -qxF 'RUST_PKG_LOCKED ?= 1' "$RUST_RECIPE" && grep -qxF '  CARGO_PKG_ARGS+= --locked' "$RUST_RECIPE"; } 2>/dev/null; then
+		fail 'source: Rust recipe' "$RUST_RECIPE does not make --locked the default"
 	else
-		fail 'source: Rust recipe' "$RUST_PATCH does not make --locked the default"
+		ok 'source: the pinned Rust recipe builds with --locked by default'
 	fi
-	# A patch nobody recorded could change any recipe, this one included.
-	n=$(for path in "$source"/feed-patches/packages/*.patch; do
-		grep -qF "sha256 is \`$(sha256sum <"$path" | cut -c1-64)\`" "$source/feed-patches/packages/SOURCE.txt" || echo "${path##*/}"
-	done)
-	[ -z "$n" ] && ok 'source: SOURCE.txt has the sha256 of every feed patch' ||
-		fail 'source: feed patches' "not as recorded in SOURCE.txt: $(printf '%s' "$n" | tr '\n' ' ')"
+	# The build applies no patch to a feed. One left here would be believed in.
+	n=$(find "$source/feed-patches" ! -type d 2>/dev/null)
+	[ -z "$n" ] && ok 'source: no feed patch is left that no build step applies' ||
+		fail 'source: feed patches' "$(printf '%s' "$n" | head -3 | tr '\n' ';')"
 	n=$(grep -nE 'RUST_PKG_LOCKED|CARGO_PKG_ARGS|--locked' "$source"/feeds/chirpstack-openwrt-feed/chirpstack/*/Makefile 2>&1)
 	[ -z "$n" ] && ok 'source: no ChirpStack package changes the recipe'\''s --locked' ||
 		fail 'source: ChirpStack --locked' "$(printf '%s' "$n" | head -3 | tr '\n' ';')"
@@ -168,8 +188,19 @@ check_source() {
 			[ "$(grep '^CONFIG_VERSION_REPO=' "$config")" = "CONFIG_VERSION_REPO=\"https://downloads.openwrt.org/releases/${release:-unknown}\"" ] &&
 				ok "source: $name takes later packages from OpenWrt $release" ||
 				fail "source: $name package address" "$(grep '^CONFIG_VERSION_REPO=' "$config" | tr '\n' ' '), but the tree is OpenWrt ${release:-unknown}"
+			n=$(grep -cE '^CONFIG_PACKAGE_opkg=(y|m)$' "$config")
+			grep -qx 'CONFIG_USE_APK=y' "$config" && [ "$n" = 0 ] &&
+				ok "source: $name installs with apk, and opkg is not selected" ||
+				fail "source: $name package manager" "$(grep -E '^(# )?CONFIG_(USE_APK|PACKAGE_opkg)[ =]' "$config" | tr '\n' ' ')"
 			grep -qx 'CONFIG_PACKAGE_osi-edge=y' "$config" && ok "source: $name selects osi-edge" ||
 				fail "source: $name osi-edge" "not selected"
+			# Without this word fstools makes a blank card's overlay F2FS, which the
+			# first-boot growth leaves alone. scripts/test-image-boot-growth.js runs
+			# the fstools code on the finished line.
+			grep -qx 'kernel-command-line.patch' "$source/conf/$profile/patches/series" 2>/dev/null &&
+				grep -qE '^\+console=.* fstools_overlay_fstype=ext4$' "$source/conf/$profile/patches/kernel-command-line.patch" 2>/dev/null &&
+				ok "source: $name formats a blank overlay as ext4" ||
+				fail "source: $name overlay" 'no fstools_overlay_fstype=ext4 at the end of the kernel command line'
 		else
 			fail "source: $name configuration" "$config is missing"
 		fi
@@ -235,12 +266,27 @@ check_rootfs() {
 		return ;;
 	esac
 	# Packages and executables
-	n=0
-	for database in usr/lib/opkg/status lib/apk/db/installed; do
-		# opkg writes "Package: name", apk "P:name".
-	[ -f "$rootfs/$database" ] && n=$((n + $(grep -cE '^(Package: |P:)node[a-z-]*$' "$rootfs/$database")))
+	# apk's list of installed packages: "P:name", then "V:version". A list that
+	# is missing, empty or without this image's own package proves nothing.
+	local database=$rootfs/lib/apk/db/installed
+	if [ ! -f "$database" ] || [ -L "$database" ]; then
+		fail 'rootfs: package list' 'lib/apk/db/installed is missing or no regular file'
+	elif ! awk '/^P:/ { name = substr($0, 3) } /^V:./ && name != "" { seen[name] = 1; name = "" }
+		END { exit !(("osi-edge" in seen) && ("busybox" in seen)) }' "$database"; then
+		fail 'rootfs: package list' "lib/apk/db/installed does not list osi-edge and busybox with a version ($(grep -c '^P:' "$database") names)"
+	else
+		ok "rootfs: apk lists $(grep -c '^P:' "$database") installed packages, osi-edge among them"
+		n=$(grep -E '^P:node[a-z0-9._-]*$' "$database")
+		[ -z "$n" ] && ok 'rootfs: no node package installed' || fail 'rootfs: node packages' "$(printf '%s' "$n" | tr '\n' ' ')"
+	fi
+	# One package manager. With opkg beside it, two lists would disagree about
+	# what is installed. base-files creates none of opkg's folders with apk.
+	[ -f "$rootfs/usr/bin/apk" ] && [ -x "$rootfs/usr/bin/apk" ] && ok 'rootfs: apk is installed' ||
+		fail 'rootfs: package manager' 'usr/bin/apk is missing'
+	for path in bin/opkg usr/bin/opkg etc/opkg.conf etc/opkg usr/lib/opkg; do
+		[ ! -e "$rootfs/$path" ] && [ ! -L "$rootfs/$path" ] || fail 'rootfs: package manager' "$path of opkg is present"
 	done
-	[ "$n" = 0 ] && ok 'rootfs: no node package installed' || fail 'rootfs: node packages' "$n"
+	pass
 	for path in usr/bin/node usr/bin/npm usr/bin/corepack usr/lib/node usr/lib/node_modules; do
 		[ ! -e "$rootfs/$path" ] || fail 'rootfs: node executable' "$path is present"
 	done
@@ -279,18 +325,27 @@ check_rootfs() {
 	done' sh {} +; } 2>&1)
 	[ -z "$n" ] && ok 'rootfs: every absolute link begins with a top folder of the image' ||
 		fail 'rootfs: foreign link' "$(printf '%s\n' "$n" | head -5 | tr '\n' ';')"
-	# opkg reads the keys it trusts here. The build copies its own public key as
-	# it finds it, a link included.
-	n=$(for d in etc/opkg etc/opkg/keys; do
+	# apk trusts every key file it finds here. The build copies its own public
+	# key as it finds it, a link included.
+	n=$(for d in etc/apk etc/apk/keys; do
 		[ -d "$rootfs/$d" ] && [ ! -L "$rootfs/$d" ] || echo "$d is missing or a link"
 	done)
-	[ -z "$n" ] && ok 'rootfs: etc/opkg and its keys folder are real folders' ||
+	[ -z "$n" ] && ok 'rootfs: etc/apk and its keys folder are real folders' ||
 		fail 'rootfs: package keys' "$(printf '%s\n' "$n" | tr '\n' ';')"
-	n=$(for path in "$rootfs"/etc/opkg/keys/*; do
-		[ -f "$path" ] && [ ! -L "$path" ] && grep -q '^untrusted comment: ' "$path" || echo "${path##*/}"
+	n=$(ls -A "$rootfs/etc/apk/keys" 2>&1 | while IFS= read -r path; do
+		public_key "$rootfs/etc/apk/keys/$path" || echo "$path"
 	done)
-	[ -z "$n" ] && ok 'rootfs: the package keys are regular key files' ||
-		fail 'rootfs: package keys' "no regular key file: $(printf '%s' "$n" | tr '\n' ' ')"
+	[ -z "$n" ] && ok 'rootfs: the package keys are public prime256v1 keys in regular files' ||
+		fail 'rootfs: package keys' "no regular file with a public prime256v1 key: $(printf '%s' "$n" | tr '\n' ' ')"
+	[ -f "$rootfs/etc/apk/keys/public-key.pem" ] && ok 'rootfs: the key of this build is among them' ||
+		fail 'rootfs: package keys' 'etc/apk/keys/public-key.pem is missing'
+	# apk reads trusted keys from a second folder, and options such as
+	# allow-untrusted from two files. The build writes none of them.
+	n=$(for path in lib/apk/keys etc/apk/config lib/apk/config; do
+		[ ! -e "$rootfs/$path" ] && [ ! -L "$rootfs/$path" ] || echo "$path"
+	done)
+	[ -z "$n" ] && ok 'rootfs: nothing else tells apk what to trust' ||
+		fail 'rootfs: package trust' "present: $(printf '%s' "$n" | tr '\n' ' ')"
 	# The GUI and its nginx file
 	if [ -d "$rootfs/usr/lib/node-red/gui" ]; then
 		n=$(diff -r "$GUI_SOURCE" "$rootfs/usr/lib/node-red/gui" 2>&1 | wc -l)

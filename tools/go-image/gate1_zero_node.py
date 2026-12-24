@@ -28,6 +28,11 @@ KEPT_NODE_RED = {'usr/lib/node-red': 'gui', 'usr/share/node-red': 'codecs', 'srv
 RUNTIME_MARKS = (b'NODE_OPTIONS', b'NODE_MODULE_VERSION')
 ADDON_MARKS = (b'napi_register_module_v1', b'node_module_register', b'napi_module_register')
 
+APK_LIST, OPKG_LIST = 'lib/apk/db/installed', 'usr/lib/opkg/status'
+# opkg's own places. The image installs with apk; a second list of packages
+# beside apk's would leave open which one is right.
+OPKG_PLACES = ('bin/opkg', 'usr/bin/opkg', 'etc/opkg.conf', 'etc/opkg', 'usr/lib/opkg')
+
 VERIFIER_SECONDS = 60
 
 
@@ -67,7 +72,7 @@ def unpack(image, offset, rootfs, log):
 
 def packages(rootfs):
     names = {}
-    for database, prefix in (('usr/lib/opkg/status', 'Package: '), ('lib/apk/db/installed', 'P:')):
+    for database, prefix in ((OPKG_LIST, 'Package: '), (APK_LIST, 'P:')):
         path = rootfs/database
         if path.is_file():
             names[database] = [line[len(prefix):].strip() for line in path.read_text(errors='replace').splitlines()
@@ -142,8 +147,10 @@ def body(gate, source, go, manifest):
             names['manifest'] = manifest_packages(manifest)
         (gate.out/'packages.txt').write_text(''.join(f'{db}\t{n}\n' for db, ns in names.items() for n in ns))
         gate.keep(gate.out/'packages.txt')
-        if not any(names.values()):
-            gate.cannot_judge('package list', 'neither opkg nor apk lists a package in the image')
+        opkg = [place for place in OPKG_PLACES if os.path.lexists(rootfs/place)]
+        gate.check('apk is the only package manager', not opkg, ', '.join(opkg))
+        if not names.get(APK_LIST):
+            gate.cannot_judge('package list', f'{APK_LIST} lists no package')
         else:
             bad = sorted({f'{db}: {n}' for db, ns in names.items() for n in ns if BANNED_PACKAGE.search(n)})
             gate.check('no Node.js package is installed', not bad,
