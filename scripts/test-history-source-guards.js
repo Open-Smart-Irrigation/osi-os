@@ -457,3 +457,95 @@ for (const profile of PROFILES) {
     }
   });
 }
+
+// #438: with scoped access off, the zone CSV exports select the caller's own
+// devices in the zone, as the history cards do (K1, "scoped mode off retains
+// explicit legacy owner selection"). With scoped access on, cards and both
+// exports are account-wide (W1). Zone 21 is Alice's and holds her sensor and
+// Bob's sensor (a mixed-owner zone, reachable through a cloud assignment).
+const OWNER_SELECTION_ALICE = 'A840410000000031';
+const OWNER_SELECTION_BOB = 'A840410000000032';
+
+function seedMixedOwnerZone() {
+  const { DatabaseSync } = require('node:sqlite');
+  const raw = new DatabaseSync(':memory:');
+  raw.exec(fs.readFileSync(path.join(ROOT, 'database/seed-blank.sql'), 'utf8'));
+  raw.exec(`
+    INSERT INTO users(id, username, password_hash, created_at, updated_at, user_uuid, role, sync_version) VALUES
+      (1, 'alice', 'h', '2026-05-31', '2026-05-31', 'u-alice', 'researcher', 1),
+      (2, 'bob',   'h', '2026-05-31', '2026-05-31', 'u-bob',   'researcher', 1);
+    INSERT INTO irrigation_zones(id, name, user_id, zone_uuid, timezone, created_at, updated_at) VALUES
+      (21, 'Alice zone', 1, 'z-alice', 'UTC', '2026-05-31', '2026-05-31');
+    INSERT INTO devices(deveui, name, type_id, user_id, irrigation_zone_id, created_at, updated_at) VALUES
+      ('${OWNER_SELECTION_ALICE}', 'Alice sensor', 'DRAGINO_LSN50', 1, 21, 'x', 'x'),
+      ('${OWNER_SELECTION_BOB}',   'Bob sensor',   'DRAGINO_LSN50', 2, 21, 'x', 'x');
+    INSERT INTO device_data(deveui, recorded_at, swt_1, swt_2, swt_3) VALUES
+      ('${OWNER_SELECTION_ALICE}', '2026-07-01T06:00:00.000Z', 11, 12, 13),
+      ('${OWNER_SELECTION_BOB}',   '2026-07-01T06:00:00.000Z', 71, 72, 73);
+  `);
+  return raw;
+}
+
+function ownerSelectionCsvKeys(text) {
+  const lines = String(text).replace(/^\uFEFF/, '').trimEnd().split('\n');
+  const at = lines.shift().split(',').indexOf('source_key');
+  assert.ok(at >= 0, 'CSV has a source_key column');
+  return [...new Set(lines.map((line) => line.split(',')[at]))].sort();
+}
+
+function ownerSelectionCardKeys(payload) {
+  const keys = new Set();
+  (function walk(value) {
+    if (Array.isArray(value)) return value.forEach(walk);
+    if (!value || typeof value !== 'object') return;
+    for (const entry of Object.values(value)) {
+      if (typeof entry === 'string' && /^soil-src-[0-9a-f]{12}$/.test(entry)) keys.add(entry);
+      else walk(entry);
+    }
+  })(payload);
+  return [...keys].sort();
+}
+
+for (const profile of PROFILES) {
+  const { helper, router, node } = historyProfile(profile);
+  const scope = require(path.join(ROOT, 'conf', profile, 'files/usr/share/node-red/osi-scope-helper'));
+  const viaNode = async (raw, flag, requestPath, params, query) => {
+    scope._resetForTests();
+    const out = await executeFunction(node, {
+      msg: historyRequest(1, 'alice', 'GET', requestPath, params, query),
+      env: { AUTH_TOKEN_SECRET: AUTH_SECRET, OSI_SCOPED_ACCESS: flag },
+      db: raw,
+      libOverrides: { osiHistory: helper, HR: router },
+    });
+    assert.equal(out.result && out.result.statusCode, 200, JSON.stringify(out.result && out.result.payload));
+    return out.result.payload;
+  };
+  for (const [flag, expected] of [
+    ['0', [sourceKey('soil', OWNER_SELECTION_ALICE)]],
+    ['1', [sourceKey('soil', OWNER_SELECTION_ALICE), sourceKey('soil', OWNER_SELECTION_BOB)].sort()],
+  ]) {
+    test(`${profile}: #438 flag ${flag}: cards, zone CSV and all-zones CSV list the same sources`, async () => {
+      const raw = seedMixedOwnerZone();
+      try {
+        const cards = await viaNode(raw, flag, '/api/history/zones/21/cards', { zoneId: '21' }, {});
+        assert.deepEqual(ownerSelectionCardKeys(cards), expected, 'cards');
+        const zoneCsv = await viaNode(raw, flag, '/api/history/zones/21/export.csv', { zoneId: '21' },
+          { from: '2026-07-01', to: '2026-07-01', granularity: 'raw' });
+        assert.deepEqual(ownerSelectionCsvKeys(zoneCsv), expected, 'per-zone CSV');
+        scope._resetForTests();
+        const all = await router.handlePortableHistoryRequest({
+          db: facadeDb(raw), history: helper, scope: flag === '1' ? scope : null, scopedMode: flag === '1',
+          authSecret: AUTH_SECRET, fs: null, warn: () => {}, site: '0016C001F1000001',
+          nowMs: Date.parse('2026-07-03T12:00:00.000Z'), method: 'GET', path: '/api/history/export.csv',
+          authorization: makeAuthHeader({ userId: 1, username: 'alice', secret: AUTH_SECRET }),
+          query: { scope: 'allZones', from: '2026-07-01', to: '2026-07-01', granularity: 'raw' },
+        });
+        assert.equal(all.statusCode, 200, JSON.stringify(all.payload));
+        assert.deepEqual(ownerSelectionCsvKeys(all.payload), expected, 'all-zones CSV');
+      } finally {
+        scope._resetForTests();
+        raw.close();
+      }
+    });
+  }
+}

@@ -198,13 +198,16 @@ function verifyHistoryRouterImplementation(flows, failures, extractedModuleSourc
   assertContains(failures, adapterSource, 'osiHistory.buildCalendar', 'helper-owned calendar classification');
   assertContains(failures, adapterSource, 'osiHistory.buildLocalInterpretations', 'helper-owned local interpretations');
   assertContains(failures, adapterSource, 'osiHistory.buildAdvancedDiagnostics', 'helper-owned advanced diagnostic availability');
-  assertContains(failures, adapterSource, 'osiHistory.buildZoneExportCsv', 'helper-owned zone CSV export');
+  assertContains(failures, adapterSource, 'HR.buildZoneExport(db, osiHistory, zoneId, msg.req.query', 'zone CSV export delegates to the history router');
+  assertContains(failures, moduleSource, 'history.buildZoneExportCsv(db, {', 'helper-owned zone CSV export');
+  assertContains(failures, adapterSource, 'userId: scopedReadZoneAccess ? undefined : auth.userId', 'zone CSV export keeps legacy owner selection with scoped access off (#438)');
   assertContains(failures, adapterSource,
     "assertAuthenticatedRole(db, principal, 'admin', { scopedMode: true })",
     'gateway history uses fresh token-bound admin role (P2)');
-  assertContains(failures, adapterSource, 'channels', 'zone CSV export forwards channels query param');
+  assertContains(failures, moduleSource, "channels: String(q.channels || '').trim()", 'zone CSV export forwards channels query param');
   assertContains(failures, adapterSource, 'site:', 'zone CSV export forwards gateway site id');
-  assertContains(failures, adapterSource, 'respondCsv(200, filename, osiHistory.toCsv(result.columns, result.rows))', 'CSV download response');
+  assertContains(failures, adapterSource, 'respondCsv(200, exported.filename, exported.csv)', 'CSV download response');
+  assertContains(failures, moduleSource, 'csv: history.toCsv(result.columns, result.rows)', 'CSV body built by the helper');
   assertContains(failures, adapterSource, 'payload.suggestion = error.suggestion', 'structured CSV export suggestions');
   assertContains(failures, adapterSource, '.find(HR.rowHasSoilProfileValue)', 'soil profile latest row skips rows without SWT values');
   assertContains(failures, adapterSource, 'buildSoilProfiles(latestRows, sourceDevices, series)', 'soil profile builder receives series fallback data');
