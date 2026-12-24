@@ -196,7 +196,7 @@ cd /home/phil/Repos/osi-os
 Generated factory image:
 
 ```text
-openwrt/bin/targets/bcm27xx/bcm2712/chirpstack-gateway-os-4.9.0-full-bcm27xx-bcm2712-rpi-5-squashfs-factory.img.gz
+openwrt/bin/targets/bcm27xx/bcm2712/osi-os-1.0.0-bcm27xx-bcm2712-rpi-5-squashfs-factory.img.gz
 ```
 
 ## Build Pi 4 / 400 / 3 / 2

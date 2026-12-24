@@ -139,7 +139,7 @@ pin() {
 }
 
 check_source() {
-	local n profile release
+	local n profile release version
 	if [ -f "$CHIRP" ]; then
 		n=$(grep -cF "$SQLITE_LINE" "$CHIRP")
 		if [ "$n" = 1 ]; then
@@ -171,6 +171,12 @@ check_source() {
 	n=$(grep -nE 'RUST_PKG_LOCKED|CARGO_PKG_ARGS|--locked' "$source"/feeds/chirpstack-openwrt-feed/chirpstack/*/Makefile 2>&1)
 	[ -z "$n" ] && ok 'source: no ChirpStack package changes the recipe'\''s --locked' ||
 		fail 'source: ChirpStack --locked' "$(printf '%s' "$n" | head -3 | tr '\n' ';')"
+	# One number: the init that reports it, the image's name, the login banner and the GUI's login page.
+	version=$(sed -n 's/^set osi-server\.cloud\.firmware_version=//p' "$OVERLAY/etc/uci-defaults/96_osi_server_config" 2>/dev/null)
+	grep -qxF " OSI OS ${version:-unknown}" "$OVERLAY/etc/banner" 2>/dev/null &&
+		[ "$(sed -n 's/^ *OSI OS v//p' "$source/web/react-gui/src/pages/Login.tsx" 2>/dev/null)" = "${version:-unknown}" ] &&
+		ok "source: the banner and the login page say OSI OS $version" ||
+		fail 'source: shown version' "the banner or the login page does not say OSI OS ${version:-unknown}, the version the gateway reports"
 	release=$(sed -n 's/^VERSION_NUMBER:=$(if $(VERSION_NUMBER),$(VERSION_NUMBER),\([0-9.]*\))$/\1/p' "$source/openwrt/include/version.mk" 2>/dev/null)
 	for profile in $PROFILES; do
 		local config=$source/conf/$profile/.config name
@@ -188,6 +194,9 @@ check_source() {
 			[ "$(grep '^CONFIG_VERSION_REPO=' "$config")" = "CONFIG_VERSION_REPO=\"https://downloads.openwrt.org/releases/${release:-unknown}\"" ] &&
 				ok "source: $name takes later packages from OpenWrt $release" ||
 				fail "source: $name package address" "$(grep '^CONFIG_VERSION_REPO=' "$config" | tr '\n' ' '), but the tree is OpenWrt ${release:-unknown}"
+			[ "$(sed -n 's/^CONFIG_VERSION_DIST=//p;s/^CONFIG_VERSION_NUMBER=//p' "$config" | tr '\n' ' ')" = "\"OSI OS\" \"${version:-unknown}\" " ] &&
+				ok "source: $name is called OSI OS $version" ||
+				fail "source: $name image name" "$(grep -E '^CONFIG_VERSION_(DIST|NUMBER)=' "$config" | tr '\n' ' '), expected OSI OS ${version:-unknown}"
 			n=$(grep -cE '^CONFIG_PACKAGE_opkg=(y|m)$' "$config")
 			grep -qx 'CONFIG_USE_APK=y' "$config" && [ "$n" = 0 ] &&
 				ok "source: $name installs with apk, and opkg is not selected" ||
@@ -424,6 +433,8 @@ check_rootfs() {
 	# The version, and ChirpStack itself
 	grep -qx 'set osi-server.cloud.firmware_version=1.0.0' "$rootfs/etc/uci-defaults/96_osi_server_config" 2>/dev/null &&
 		ok 'rootfs: firmware_version is 1.0.0' || fail 'rootfs: firmware_version' 'not 1.0.0 in 96_osi_server_config'
+	grep -qx 'PRETTY_NAME="OSI OS 1.0.0"' "$rootfs/usr/lib/os-release" 2>/dev/null && grep -qx ' OSI OS 1.0.0' "$rootfs/etc/banner" 2>/dev/null &&
+		ok 'rootfs: the image is called OSI OS 1.0.0' || fail 'rootfs: image name' 'usr/lib/os-release or etc/banner does not say OSI OS 1.0.0'
 	[ -x "$rootfs/usr/bin/chirpstack" ] && ok 'rootfs: chirpstack is installed' || fail 'rootfs: chirpstack' 'usr/bin/chirpstack is missing'
 }
 

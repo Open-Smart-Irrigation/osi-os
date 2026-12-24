@@ -57,7 +57,10 @@ make_source() {
 		"$1/feeds/chirpstack-openwrt-feed/apps/node-red/files" \
 		"$1/database/migrations/ordered" "$1/edge/package" \
 		"$1/edge/go/cmd/osi-edge" "$1/$OVERLAY/usr/share/node-red/codecs" \
-		"$1/$OVERLAY/etc/init.d" "$1/$OVERLAY/etc/uci-defaults"
+		"$1/$OVERLAY/etc/init.d" "$1/$OVERLAY/etc/uci-defaults" "$1/web/react-gui/src/pages"
+	cp "$REPO/$OVERLAY/etc/banner" "$1/$OVERLAY/etc/"
+	cp "$REPO/$OVERLAY/etc/uci-defaults/96_osi_server_config" "$1/$OVERLAY/etc/uci-defaults/"
+	cp "$REPO/web/react-gui/src/pages/Login.tsx" "$1/web/react-gui/src/pages/"
 	printf 'define Build/Compile\n%s\nendef\n' "$SQLITE" >"$1/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack/Makefile"
 	mkdir -p "$1/openwrt/include"
 	cp "$REPO/openwrt/include/version.mk" "$1/openwrt/include/"
@@ -67,6 +70,7 @@ make_source() {
 		cp -R "$REPO/conf/full_raspberrypi_bcm27xx_$profile/patches" "$1/conf/full_raspberrypi_bcm27xx_$profile/"
 		printf '%s\n' 'CONFIG_TARGET_PROFILE="x"' 'CONFIG_PACKAGE_osi-edge=y' 'CONFIG_PACKAGE_busybox=y' \
 			'CONFIG_USE_APK=y' '# CONFIG_PACKAGE_opkg is not set' \
+			'CONFIG_VERSION_DIST="OSI OS"' 'CONFIG_VERSION_NUMBER="1.0.0"' \
 			"CONFIG_VERSION_REPO=\"https://downloads.openwrt.org/releases/$RELEASE\"" \
 			>"$1/conf/full_raspberrypi_bcm27xx_$profile/.config"
 	done
@@ -105,6 +109,9 @@ make_rootfs() {
 		'C:Q1c=' 'P:chirpstack' 'V:4.20.2-r1' 'A:x' '' >"$r/lib/apk/db/installed"
 	printf '%s\n' '#!/bin/sh' 'uci -q batch <<EOF' 'set osi-server.cloud.firmware_version=1.0.0' 'commit osi-server' 'EOF' \
 		>"$r/etc/uci-defaults/96_osi_server_config"
+	mkdir -p "$r/usr/lib"
+	printf '%s\n' 'NAME="OSI OS"' 'PRETTY_NAME="OSI OS 1.0.0"' >"$r/usr/lib/os-release"
+	cp "$s/$OVERLAY/etc/banner" "$r/etc/"
 	printf 'stand-in seed database\n' >"$r/usr/share/db/farming.db"
 	cp "$s/database/migrations/ordered/CHECKSUMS.json" "$r/usr/share/osi-edge/CHECKSUMS.json"
 	cp "$s/$OVERLAY/usr/share/node-red/codecs/"* "$r/usr/share/node-red/codecs/"
@@ -307,6 +314,14 @@ case_defect source-old-package-address 1 'source: bcm2712 package address' 'sed 
 only 'source: bcm2712 package address'
 case_defect source-no-package-address 1 'source: bcm2711 package address' 'sed -i "/CONFIG_VERSION_REPO/d" "$repo/conf/full_raspberrypi_bcm27xx_bcm2711/.config"'
 case_defect source-second-package-address 1 'source: bcm2712 package address' 'echo "CONFIG_VERSION_REPO=\"https://downloads.openwrt.org/releases/24.10.7\"" >>"$repo/conf/full_raspberrypi_bcm27xx_bcm2712/.config"'
+case_defect source-old-name 1 'source: bcm2711 image name' 'sed -i "s/OSI OS/ChirpStack Gateway OS/" "$repo/conf/full_raspberrypi_bcm27xx_bcm2711/.config"'
+only 'source: bcm2711 image name'
+case_defect source-old-number 1 'source: bcm2712 image name' 'sed -i "s/^\(CONFIG_VERSION_NUMBER=\).*/\1\"4.9.0\"/" "$repo/conf/full_raspberrypi_bcm27xx_bcm2712/.config"'
+case_defect source-banner-behind 1 'source: shown version' 'sed -i "s/OSI OS 1.0.0/OSI OS 0.9.0/" "$repo/$OVERLAY/etc/banner"'
+only 'source: shown version'
+case_defect source-login-page-behind 1 'source: shown version' 'sed -i "s/OSI OS v1.0.0/OSI OS v0.9.0/" "$repo/web/react-gui/src/pages/Login.tsx"'
+case_defect rootfs-old-name 1 'rootfs: image name' 'sed -i "s/OSI OS 1.0.0/ChirpStack Gateway OS 4.9.0/" "$rootfs/usr/lib/os-release"'
+case_defect rootfs-old-banner 1 'rootfs: image name' 'rm "$rootfs/etc/banner"'
 case_defect source-openwrt-moved 1 'source: bcm2711 package address' 'sed -i "s/$RELEASE/$MOVED/" "$repo/openwrt/include/version.mk"'
 case_defect source-openwrt-release-unknown 1 'source: bcm2712 package address' 'rm "$repo/openwrt/include/version.mk"'
 case_defect source-overlay-without-ext4 1 'source: bcm2712 overlay' 'sed -i "s/ fstools_overlay_fstype=ext4$//" "$repo/conf/full_raspberrypi_bcm27xx_bcm2712/patches/kernel-command-line.patch"'

@@ -110,7 +110,7 @@ openwrt/bin/targets/bcm27xx/bcm2712/
 Factory image pattern:
 
 ```text
-chirpstack-gateway-os-4.9.0-full-bcm27xx-bcm2712-rpi-5-squashfs-factory.img.gz
+osi-os-1.0.0-bcm27xx-bcm2712-rpi-5-squashfs-factory.img.gz
 ```
 
 ### Raspberry Pi 4 / 400 / 3 / 2
@@ -215,6 +215,7 @@ The images of `foundation/1.0` carry the Go runtime and no Node payload. Their t
 - `openwrt/` and `feeds/chirpstack-openwrt-feed` are tracked trees, not submodules. `make init` and `make update` cannot run: their submodule steps name the upstream repositories for both paths.
 - The Pi 5 overlay carries no Node payload. Six of the seven checks under Pre-Build Checks read it, or the parity of the two Node-RED profiles, and fail on this branch. See [Known red on foundation/1.0](#known-red-on-foundation10-and-why). Do not run `deploy.sh` or `scripts/deploy-bundle.sh` from this branch: 1.0 reaches a gateway on a fresh card (owner ruling, 6 December 2026), and 213 of the 231 Pi 5 files that `deploy.sh` names were removed.
 - `openwrt/` is OpenWrt 25.12.6, the base of ChirpStack Gateway OS 4.13.0. Packages are `.apk` files, and the image carries `apk` where 24.10 had `opkg`. The packages feed is used as pinned, without a patch.
+- The image is called OSI OS 1.0.0. `VERSION_NUMBER` in both profiles, `etc/banner` and the login page of the GUI carry the number that `96_osi_server_config` reports to the server; `scripts/verify-go-image.sh` fails when one of them differs. The base stays named beside it, in the login banner and in `/etc/openwrt_release`, which LuCI shows as the firmware version: based on ChirpStack Gateway OS 4.13.0, OpenWrt 25.12.6. The file is `osi-os-1.0.0-bcm27xx-bcm2712-rpi-5-squashfs-factory.img.gz`, for the Pi 4 the same with `bcm2711-rpi-4`.
 - Node is only a build tool here, for ChirpStack's web interface, and no profile can select it for an image. The 0.9 images need Node in the image, so they are built from `main`.
 
 A Pi 5 image was built from this section on 23 December 2026, on the earlier base, OpenWrt 24.10.7. Nothing has been built on 25.12.6 yet: what is new below is read from the source, and the first build corrects it.

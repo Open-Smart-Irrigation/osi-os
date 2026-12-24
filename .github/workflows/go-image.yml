@@ -76,7 +76,7 @@ jobs:
           at_least 91 'chirpstack-api-key: \([0-9]*\) passed, 0 failed'
           at_least 28 'TAILSCALE_OFF_WITHOUT_LOGIN_OK (\([0-9]*\) cases)'
           at_least 93 'osi-bootstrap-fresh: \([0-9]*\) passed, 0 failed'
-          at_least 110 'verify-go-image test: .* checks in the whole stand-in, \([0-9]*\) cases passed, 0 failed'
+          at_least 116 'verify-go-image test: .* checks in the whole stand-in, \([0-9]*\) cases passed, 0 failed'
       - name: Tailscale scripts, in the shell family of the image
         run: |
           set -o pipefail
@@ -107,4 +107,4 @@ jobs:
         run: |
           set -o pipefail
           sh scripts/verify-go-image.sh --source . 2>&1 | tee "$OSI_TEST_SCRATCH/source.log"
-          [ "$(sed -n 's/^verify-go-image: \([0-9]*\) checks, 0 failed$/\1/p' "$OSI_TEST_SCRATCH/source.log")" -ge 19 ]
+          [ "$(sed -n 's/^verify-go-image: \([0-9]*\) checks, 0 failed$/\1/p' "$OSI_TEST_SCRATCH/source.log")" -ge 22 ]
