@@ -43,6 +43,21 @@ const PENDING_HUMAN_LUGANDA=['deleteConfirmBody','scheduleDialog.saveSucceeded',
 test('cancel help is the verbatim D04 text',()=>{
   assert.equal(english.cancelHelp,'Cancel deletes the pending command. It does not close a valve that is already open.');
 });
+// #880: removing a valve warns that the request to stop its schedules may not arrive, and to keep
+// the water shut off until somebody has looked. Losing either sentence in one language is a fault.
+const REMOVAL_WARNING:Record<string,[string,string]>={
+  en:['may not reach the valve','Keep the water supply shut off until you confirm on site'],
+  'de-CH':['erreicht das Ventil möglicherweise nicht','Lassen Sie die Wasserzufuhr abgesperrt, bis Sie vor Ort bestätigt haben'],
+  fr:['peut ne pas parvenir à la vanne',"Gardez l'arrivée d'eau fermée jusqu'à ce que vous ayez confirmé sur place"],
+  it:['potrebbe non raggiungere la valvola',"Tieni chiusa l'alimentazione idrica finché non confermi sul posto"],
+  es:['puede no llegar a la válvula','Mantén cerrado el suministro de agua hasta que confirmes en el lugar'],
+  pt:['pode não chegar à válvula','Mantenha o abastecimento de água fechado até confirmar no local'],
+  lg:['may not reach the valve','Keep the water supply shut off until you confirm on site'],
+};
+test('the removal warning is there in every language',()=>{
+  for(const [locale,parts] of Object.entries(REMOVAL_WARNING))
+    for(const part of parts)assert.ok(read(locale).deleteConfirmBody.includes(part),`${locale}: ${part}`);
+});
 test('valve panel schedule help: approved English, every locale carries it, retired keys are gone',()=>{
   const raw=(locale:string)=>JSON.parse(readFileSync(`public/locales/${locale}/valves.json`,'utf8')) as Record<string,unknown>;
   assert.deepEqual({scheduleHelp:english.scheduleHelp,scheduleHelpLabel:english.scheduleHelpLabel},SCHEDULE_HELP);
