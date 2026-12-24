@@ -19,6 +19,8 @@ const { runScenario } = require('./lib/run');
 const { compare } = require('./lib/compare');
 const { stagedFixture, discardStaged, commitRecording, checkReplayFixture } = require('./lib/fixture');
 const { refuseRebootStep, RebootAccepted } = require('./lib/reboot-guard');
+const { checkDailyScheduleRecording } = require('./lib/daily-guard');
+const { isUnlinkedCloudConnect } = require('./lib/cloud-unlinked');
 const ROOT = path.resolve(__dirname, '../..');
 const sha = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
 
@@ -56,6 +58,12 @@ async function main() {
       return;
     }
     if (integrity.warning) console.warn('WARNING', integrity.warning);
+    const dailyCheck = checkDailyScheduleRecording(expected);
+    if (!dailyCheck.ok) {
+      console.error('REFUSED replay:', dailyCheck.reason);
+      process.exitCode = 2;
+      return;
+    }
   } else scenarios = o.scenarios.map((f) => ({ file: path.relative(ROOT, f), ...JSON.parse(fs.readFileSync(f, 'utf8')) }));
   const started = Date.now();
   // Anchor for scenario date tokens and date normalisation: the run's start
@@ -68,6 +76,7 @@ async function main() {
   const anchorDay = new Date(Math.floor(anchorMs / 86400000) * 86400000).toISOString().slice(0, 10);
   const cloud = scenarios.some((s) => s.cloud === true);
   const cloudConnect = scenarios.find((s) => s.cloudConnect)?.cloudConnect;
+  const cloudUnlinked = isUnlinkedCloudConnect(cloudConnect);
   if (cloudConnect && (!cloud || scenarios.length !== 1)) throw new Error('cloudConnect requires one cloud scenario');
   const backend = o.cmd ? await startCommand({ run, command: o.cmd, fixtureDb, scoped: o.scoped, cloud, cloudConnect, useInitEnv: o.initEnv })
     : await startNodeRed({ run, scoped: o.scoped, cloud, cloudConnect });
@@ -77,7 +86,7 @@ async function main() {
   const staged = backend.name === 'node-red' ? stagedFixture(o.out).staged : null;
   let refused = null;
   try {
-    if (cloud) await backend.control.cloud('connected');
+    if (cloud) await backend.control.cloud(cloudUnlinked ? 'unlinked' : 'connected');
     if (staged) {
       await backend.control.settle();
       discardStaged(o.out);
@@ -95,6 +104,7 @@ async function main() {
       cloudSeen = r.cloudSeen;
       out.steps.push(...r.steps); out.finalSchema = r.finalSchema;
     }
+    if (cloud && cloudUnlinked) await backend.control.cloud('no-dial');
     if (backend.control.logs) out.errors = (await backend.control.logs()).filter((l) => l.level === 'error');
   } catch (error) {
     if (!(error instanceof RebootAccepted)) throw error;
@@ -124,6 +134,15 @@ async function main() {
     discardStaged(o.out);
     process.exitCode = 2;
     return;
+  }
+  if (!expected) {
+    const dailyCheck = checkDailyScheduleRecording(out);
+    if (!dailyCheck.ok) {
+      console.error('REFUSED', dailyCheck.reason);
+      discardStaged(o.out);
+      process.exitCode = 2;
+      return;
+    }
   }
   commitRecording(o.out, JSON.stringify(out, null, 1) + '\n');
   console.log('RECORDED', out.steps.length, 'steps in', out.meta.seconds.toFixed(1), 's ->', o.out);

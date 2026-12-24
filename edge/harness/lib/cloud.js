@@ -8,6 +8,7 @@ const { promisify } = require('node:util');
 const { execFile } = require('node:child_process');
 const { createRequire } = require('node:module');
 const { Transform } = require('node:stream');
+const { assertNoCloudDial } = require('./cloud-unlinked');
 const load = createRequire(path.resolve(__dirname, '../../../scripts/fixtures/release-smoke/package.json'));
 const podman = (...args) => promisify(execFile)('podman', args, {
   timeout: 60000,
@@ -80,7 +81,7 @@ async function startCloud(run, options = {}) {
     '-v', config + ':/mosquitto/config/mosquitto.conf:ro,Z', IMAGE);
   const container = stdout.trim();
   const packets = [], connections = new Set(), errors = [];
-  let server, online = false, hold = false, held = 0, successfulConnections = 0;
+  let server, online = false, hold = false, held = 0, successfulConnections = 0, dialAttempts = 0;
 
   function observe(p, direction) {
     const rec = observation(p, direction, options.connectDetails);
@@ -101,6 +102,7 @@ async function startCloud(run, options = {}) {
     const port = Number(/^127\.0\.0\.1:(\d+)$/.exec(portLine)?.[1]);
     if (!port) throw new Error('unexpected Mosquitto port mapping: ' + portLine);
     server = net.createServer((inbound) => {
+      dialAttempts++;
       if (!online) { inbound.destroy(); return; }
       const upstream = net.connect(port, '127.0.0.1');
       const brokerParser = mqttPacket.parser({ protocolVersion: 5 });
@@ -154,6 +156,13 @@ async function startCloud(run, options = {}) {
       async control(action) {
         switch (action) {
           case 'connected': await waitFor(() => successfulConnections > 0, 'initial CONNACK'); break;
+          case 'unlinked':
+            await pause(Number(process.env.OSI_HARNESS_UNLINKED_WAIT_MS || 1500));
+            assertNoCloudDial({ dialAttempts, packets });
+            break;
+          case 'no-dial':
+            assertNoCloudDial({ dialAttempts, packets });
+            break;
           case 'hold-puback': hold = true; beforeHold = held; break;
           case 'puback-held': await waitFor(() => held > beforeHold, 'held PUBACK', 5000); break;
           case 'stop':

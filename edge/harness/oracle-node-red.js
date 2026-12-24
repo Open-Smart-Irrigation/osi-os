@@ -13,6 +13,8 @@ const RUN = process.env.OSI_SMOKE_RUN;
 const READY = process.env.OSI_ORACLE_READY_FILE;
 if (!READY) throw new Error('OSI_ORACLE_READY_FILE is required');
 const { startCloud } = require('./lib/cloud');
+const { applyCloudBrokerConnectRule, assertNoCloudDial } = require('./lib/cloud-unlinked');
+const { injectNodeRedTimer } = require('./lib/daily-guard');
 const runtime = require('../../scripts/fixtures/release-smoke/runtime');
 const fixtureLoad = Module.createRequire(path.resolve(__dirname, '../../scripts/fixtures/release-smoke/package.json'));
 
@@ -24,26 +26,21 @@ let cloud;
   if (!externalCloud && process.env.OSI_HARNESS_CLOUD === '1') cloud = await startCloud(RUN, { connectDetails: !!connect });
   if (cloud || externalCloud) {
     // Loading runtime sets the smoke defaults. Override them before RED.start().
-    process.env.OSI_CLOUD_BROKER_URL = externalCloud || cloud.url;
-    process.env.DEVICE_MQTT_PASSWORD = 'synthetic';
-    // Mirror node-red.init provisioning on the disposable runtime copy.
-    // Node-RED expands the URL, but needs a literal client ID and a credential store.
+    // Mirror node-red.init provisioning on the disposable runtime copy,
+    // including the #766 unlinked rule when DEVICE_MQTT_PASSWORD is blank.
     const flowsFile = path.join(RUN, 'flows.json');
     const flows = JSON.parse(fs.readFileSync(flowsFile, 'utf8'));
     const broker = flows.find((n) => n.type === 'mqtt-broker' && n.name === 'OSI Cloud Broker');
     if (!broker) throw new Error('OSI Cloud Broker is missing');
     const credentials = {};
-    if (connect) {
-      process.env.DEVICE_EUI = connect.eui;
-      process.env.DEVICE_MQTT_PASSWORD = connect.password;
-      if (connect.previous) {
-        broker.clientid = 'device_' + connect.previous.eui;
-        credentials[broker.id] = { user: connect.previous.eui, password: connect.previous.password };
-      }
-    }
-    const { DEVICE_EUI: eui, DEVICE_MQTT_PASSWORD: password } = process.env;
-    if (!connect || eui) broker.clientid = 'device_' + eui;
-    if (!connect || (eui && password)) credentials[broker.id] = { user: eui, password };
+    applyCloudBrokerConnectRule({
+      env: process.env,
+      broker,
+      brokerId: broker.id,
+      credentials,
+      connect,
+      cloudUrl: externalCloud || cloud.url,
+    });
     fs.writeFileSync(flowsFile, JSON.stringify(flows));
     if (Object.keys(credentials).length) {
       fs.writeFileSync(path.join(RUN, 'flows_cred.json'), JSON.stringify(credentials), { mode: 0o600 });
@@ -101,7 +98,7 @@ let cloud;
       const url = new URL(req.url, 'http://x');
       if (url.pathname === '/settle') { await h.settle(); return json(res, 200, { ok: true }); }
       if (url.pathname === '/inject') {
-        h.inject(input.id, input.msg || { payload: Date.now() });
+        injectNodeRedTimer(h, input.id, input.msg);
         await h.settle();
         return json(res, 200, { ok: true });
       }
@@ -109,6 +106,9 @@ let cloud;
       if (url.pathname === '/mqtt') return json(res, 200, h.state.mqtt);
       if (cloud && url.pathname === '/cloud') {
         if (input.action) await cloud.control(input.action);
+        if (input.action === 'unlinked' || input.action === 'no-dial') {
+          assertNoCloudDial({ logs: h.state.logs });
+        }
         return json(res, 200, cloud.packets());
       }
       if (url.pathname === '/logs') return json(res, 200, h.state.logs);
