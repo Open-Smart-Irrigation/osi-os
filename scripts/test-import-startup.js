@@ -15,6 +15,7 @@
 // the same tests with BusyBox.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -289,8 +290,13 @@ test('guard: each class starts in its states only; the stage A word adds two cla
   });
 });
 
+// Upstream packages without an OSI guard. They are in the feed so that it stays
+// upstream plus OSI, and no OSI image may select them. A profile that wants one
+// needs the guard in its init script first.
+const UNGUARDED = ['chirpstack-concentratord-target-dragino-lps8n', 'chirpstack-rest-api'];
+
 const feedInits = () => fs.readdirSync(FEED, { recursive: true })
-  .filter((name) => name.endsWith('.init')).sort()
+  .filter((name) => name.endsWith('.init') && !UNGUARDED.includes(name.split(path.sep)[0])).sort()
   .map((name) => {
     const base = path.basename(name);
     let kind = 'chirpstack';
@@ -323,6 +329,19 @@ test('guard: it is the first statement of every ChirpStack, radio and forwarder 
   };
   for (const { file, kind } of inits) check(file, kind, kind === 'profiles' ? 'start' : 'start_service');
   for (const files of [OVERLAY, PI4]) check(path.join(files, 'etc/init.d/osi-identityd'), 'identityd', 'start_service');
+});
+
+test('guard: a feed package without it is in neither image', () => {
+  const selected = (text, name) => new RegExp(`^CONFIG_PACKAGE_${name}=[ym]$`, 'm').test(text);
+  assert.equal(selected('CONFIG_PACKAGE_chirpstack-rest-api=y\n', 'chirpstack-rest-api'), true);
+  for (const files of [OVERLAY, PI4]) {
+    const config = fs.readFileSync(path.join(files, '../.config'), 'utf8');
+    assert.equal(selected(config, 'chirpstack-concentratord-target-rpi'), true, files);
+    for (const name of UNGUARDED) {
+      assert.ok(fs.existsSync(path.join(FEED, name, 'Makefile')), name);
+      assert.equal(selected(config, name), false, `${name} in ${files}`);
+    }
+  }
 });
 
 for (const { name, kind, file } of [...feedInits(), { name: 'osi-identityd', kind: 'identityd', file: path.join(OVERLAY, 'etc/init.d/osi-identityd') }]) {
@@ -419,6 +438,66 @@ configure chirpstack-concentratord`, env);
     assert.equal(generate({}), beacon);
     assert.equal(generate({ OSI_IMPORT_STAGE_A: '1' }), '');
     assert.equal(generate({}), beacon);
+  });
+});
+
+// The generator as upstream has it at 17670764c, made from OSI's file by taking
+// the two stage A places out. The hash proves that nothing else differs.
+const GENERATOR = path.join(FEED, 'chirpstack-concentratord/files/chirpstack-concentratord.sh');
+const UPSTREAM_GENERATOR_SHA256 = 'acf508888f6bd8daea4ef65c69616bdeeacb23f1292d89ce0308665120cf0118';
+const upstreamGenerator = () => {
+  let text = fs.readFileSync(GENERATOR, 'utf8');
+  for (const [ours, theirs] of [
+    [/\t# Stage A of an import reads the EUI[^]*?\n(\tif \[ "\$gateway_id" != "" \]) && \[ "\$\{OSI_IMPORT_STAGE_A:-\}" != "1" \]; then\n/, '$1; then\n'],
+    [/\t# Stage A reads the EUI only\.[^]*?\telse\n\t(\tcp [^\n]*\n)\tfi\n/, '$1'],
+  ]) {
+    assert.match(text, ours);
+    text = text.replace(ours, theirs);
+  }
+  return text;
+};
+
+test('concentratord: a normal start writes what upstream writes, and stage A differs in two places only', () => {
+  const upstream = upstreamGenerator();
+  assert.equal(crypto.createHash('sha256').update(upstream).digest('hex'), UPSTREAM_GENERATOR_SHA256);
+  const options = {
+    model: 'rak_5146', region: 'EU868', channel_plan: 'eu868', gnss: '1', usb: '0', gateway_id: EUI, antenna_gain: '2', stats_interval: '45s',
+    event_bind: 'ipc:///tmp/concentratord_event', command_bind: 'ipc:///tmp/concentratord_command',
+    sx1301_reset_pin: '5', sx1301_reset_chip: '/dev/gpiochip1', sx1302_reset_pin: '17', sx1302_reset_chip: '/dev/gpiochip2',
+    sx1302_power_en_pin: '18', sx1302_power_en_chip: '/dev/gpiochip3', sx1261_reset_pin: '5', sx1261_reset_chip: '/dev/gpiochip4',
+    com_dev_path: '/dev/spidev0.0', i2c_dev_path: '/dev/i2c-1', gnss_dev_path: '/dev/ttyS0',
+  };
+  const generate = (text, chipset, values, env = {}) => withCard('none', {}, (card) => {
+    const dir = `etc/chirpstack-concentratord/${chipset}/examples`;
+    fs.mkdirSync(card.file(dir), { recursive: true });
+    card.write(`${dir}/region_eu868.toml`, '[gateway.beacon]\nfrequencies=[869525000]\n');
+    card.write(`${dir}/channels_eu868.toml`, '# channels\n');
+    card.write('functions', rewrite(text, card.root).replace(/^\. .*functions\.sh$/m, ''));
+    const run = card.sh(`config_load() { :; }
+config_foreach() { "$1" cfg "$3"; }
+config_get() {
+	case "$3" in
+	chipset) eval "$1=${chipset}" ;;
+${Object.entries(values).map(([key, value]) => `	${key}) eval "$1='${value}'" ;;`).join('\n')}
+	*) eval "$1=\\"\${4:-}\\"" ;;
+	esac
+}
+. ./functions
+configure chirpstack-concentratord`, env);
+    assert.equal(run.status, 0, run.stderr);
+    const out = card.file('var/etc/chirpstack-concentratord');
+    return Object.fromEntries(fs.readdirSync(out).sort().map((name) => [name, fs.readFileSync(path.join(out, name), 'utf8')]));
+  });
+  const ours = fs.readFileSync(GENERATOR, 'utf8');
+  const bare = { model: 'rak_2287', region: 'EU868', channel_plan: 'eu868' };
+  for (const chipset of ['sx1301', 'sx1302', '2g4']) for (const values of [options, bare]) for (const env of [{}, { OSI_IMPORT_STAGE_A: '0' }]) {
+    assert.deepEqual(generate(ours, chipset, values, env), generate(upstream, chipset, values), chipset);
+  }
+  const normal = generate(upstream, 'sx1302', options);
+  assert.match(normal['concentratord.toml'], /sx1302_reset_chip="\/dev\/gpiochip2"/);
+  assert.deepEqual(Object.keys(normal), ['channels.toml', 'concentratord.toml', 'region.toml']);
+  assert.deepEqual(generate(ours, 'sx1302', options, { OSI_IMPORT_STAGE_A: '1' }), {
+    ...normal, 'concentratord.toml': normal['concentratord.toml'].replace(`gateway_id="${EUI}"\n`, ''), 'region.toml': '',
   });
 });
 

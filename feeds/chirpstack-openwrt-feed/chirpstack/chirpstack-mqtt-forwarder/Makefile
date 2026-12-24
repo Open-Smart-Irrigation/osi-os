@@ -1,12 +1,12 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=chirpstack-mqtt-forwarder
-PKG_VERSION:=4.3.2
+PKG_VERSION:=4.6.1
 PKG_RELEASE:=1
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/chirpstack/chirpstack-mqtt-forwarder/tar.gz/v$(PKG_VERSION)?
-PKG_HASH:=69326bc0742c063711e3a18e5966fb2badc17c92b67b3361a6c27b9c6e5faf66
+PKG_HASH:=0a65183e0ee472346228d0e702ec6709488e966a0dddcc3c7919820518aef9cb
 
 PKG_MAINTAINER:=Orne Brocaar <info@brocaar.com>
 PKG_LICENSE:=MIT
@@ -50,7 +50,7 @@ define Build/Prepare
 endef
 
 define Build/Compile
-	$(call Build/Compile/Cargo,.)
+	$(call Build/Compile/Cargo)
 endef
 
 $(eval $(call RustBinPackage,chirpstack-mqtt-forwarder))
