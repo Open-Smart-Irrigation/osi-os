@@ -128,7 +128,7 @@ func TestSyncBootstrapCursorAndDelivery(t *testing.T) {
 	jwrWant(t, state, `"keep"`, "lastMirroredEventAt")
 	jwrWant(t, state, "1", "pendingOutboxCount")
 	h.check("SELECT last_full_backfill_at FROM sync_cursor WHERE peer_node='other'", "y")
-	h.check("SELECT updated_at FROM sync_link_state WHERE peer_node='cloud'", "a")
+	h.check("SELECT updated_at||peer_capabilities_json FROM sync_link_state WHERE peer_node='cloud'", "2026-01-02T12:00:00.000Z[]")
 	h.check("SELECT updated_at FROM installation_identity", "a")
 	h.check("SELECT server_sync_token_expires_at FROM users WHERE id=1", "1900000000000")
 	h.run(cfTransport(func(r *http.Request) (*http.Response, error) {
@@ -235,7 +235,9 @@ func TestSyncBootstrapPeerChange(t *testing.T) {
 
 // Bootstrap takes no delivery lease: in 0.9 only sync-outbox-build and
 // sync-outbox-mark read outboxFlushInFlightAt. A delivery during its request
-// marks at once, and bootstrap hands back no follow-up. A second bootstrap
+// marks at once, and bootstrap hands back no follow-up. As in 0.9 the
+// delivery captured a newer peer request, so the bootstrap answer is stale
+// and the next bootstrap marks. A second bootstrap
 // is excluded by the timer's own TryLock (TestCloudTimerOverlap).
 func TestSyncBootstrapNoLease(t *testing.T) {
 	h := refreshRig(t)
@@ -250,9 +252,12 @@ func TestSyncBootstrapNoLease(t *testing.T) {
 		h.b.writes.Unlock()
 		return cycleReply(200, bootstrapOK), nil
 	}))
-	if result.followUp || !result.patch.Get("lastBootstrapSuccessAt").Truthy() {
-		t.Fatal("bootstrap during a delivery", result.followUp)
+	if result.followUp {
+		t.Fatal("bootstrap handed back a follow-up")
 	}
+	jwrWant(t, result.patch, `"Bootstrap response context is stale"`, "lastError", "message")
+	h.check("SELECT count(*) FROM sync_cursor WHERE peer_node='cloud'", "0")
+	jwrWant(t, h.bootstrap(cycleAnswer(200, bootstrapOK)).patch, bootstrapAt, "lastBootstrapSuccessAt")
 	h.check("SELECT count(*) FROM sync_outbox WHERE event_uuid='a' AND delivered_at IS NOT NULL", "1")
 }
 

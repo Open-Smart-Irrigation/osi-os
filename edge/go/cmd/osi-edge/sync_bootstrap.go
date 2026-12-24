@@ -121,21 +121,21 @@ func readBootstrapTarget(ctx context.Context, db farmReadQueries) (refreshTarget
 // read returns, read again before the request and inside the mark
 // transaction.
 func (b *backend) bootstrapCycle(ctx context.Context, tr http.RoundTripper, clock func() time.Time, prior jsvalue.Value, fence jobFence, read func(context.Context, farmReadQueries) (refreshTarget, error)) (result outboxResult, err error) {
-	d := &b.outboxDelivery
 	now := clock()
 	var target refreshTarget
+	var request peerRequest
 	var data []byte
-	var guarded bool
-	err = b.db.withReadSnapshot(ctx, func(db farmReadQueries) error {
-		var e error
-		target, e = read(ctx, db)
-		if e != nil || target.peer.server == "" {
+	err = b.beginBootstrapRequest(ctx, fence, now, read, &target, &request)
+	if err == nil && target.peer.server != "" {
+		err = b.db.withReadSnapshot(ctx, func(db farmReadQueries) error {
+			current, e := read(ctx, db)
+			if e != nil || current != target {
+				return e
+			}
+			data, e = bootstrapSnapshot(ctx, db, target.peer, request.guarded, now)
 			return e
-		}
-		guarded = d.conditional(target.peer)
-		data, e = bootstrapSnapshot(ctx, db, target.peer, guarded, now)
-		return e
-	})
+		})
+	}
 	if err != nil {
 		result.patch = bootstrapFailure(clock(), -1, "Bootstrap build failed")
 		return result, errors.New("bootstrap snapshot failed")
@@ -153,12 +153,13 @@ func (b *backend) bootstrapCycle(ctx context.Context, tr http.RoundTripper, cloc
 		return result, nil
 	}
 	endpoint := strings.TrimSuffix(jsvalue.Trim(target.url), "/") + "/api/v1/sync/edge/bootstrap"
-	if guarded {
+	if request.guarded {
 		endpoint += "/conditional-irrigation-v1"
 	}
 	code, payload := postSyncJSON(ctx, tr, endpoint, target.peer.token, data, false)
 	b.writes.RLock()
 	defer b.writes.RUnlock()
+	d := &b.outboxDelivery
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	stamp := clock()
@@ -169,8 +170,17 @@ func (b *backend) bootstrapCycle(ctx context.Context, tr http.RoundTripper, cloc
 	}
 	success := payload.Get("success")
 	accepted := code >= 200 && code < 300 && payload.Kind == jsvalue.Object && success.Kind == jsvalue.Boolean && success.Bool
-	// Cursor and optional rotation form one unit. No installation, link or
-	// outbox row is rewritten by bootstrap.
+	// The capability answer commits first, on its own. Cursor and optional
+	// rotation form one unit. No installation or outbox row is rewritten.
+	if accepted {
+		ok, e := b.acceptPeerRequest(ctx, request, payload, stamp)
+		if e != nil || !ok {
+			result.patch = stale()
+			return result, e
+		}
+	} else {
+		b.invalidatePeerRequest(ctx, request, code, stamp)
+	}
 	err = b.db.withImmediateTx(ctx, func(tx *farmConn) error {
 		current, e := read(ctx, tx)
 		if e != nil {
@@ -214,12 +224,8 @@ func (b *backend) bootstrapCycle(ctx context.Context, tr http.RoundTripper, cloc
 		return result, errors.New("bootstrap mark failed")
 	}
 	if result.patch.Kind != jsvalue.Undefined {
-		if guarded && (code == 404 || code == 503) && result.patch.Get("lastError").Get("statusCode").Num == float64(code) {
-			d.observed, d.supported = target.peer.contextKey(), false
-		}
 		return result, nil
 	}
-	d.observeCapabilities(target.peer, payload)
 	iso := jsvalue.Str(jsdate.ISOString(stamp))
 	result.patch = jsvalue.Obj(jsvalue.Property("lastBootstrapSuccessAt", iso), jsvalue.Property("updatedAt", iso), jsvalue.Property("gatewayMigrationInProgress", jsvalue.Bool(false)))
 	bootstrapMigrationDone(&result.patch, prior, payload.Get("gatewayMigration"), iso)
@@ -227,6 +233,26 @@ func (b *backend) bootstrapCycle(ctx context.Context, tr http.RoundTripper, cloc
 		result.patch.Set(jsvalue.Property("lastError", jsvalue.Nil()))
 	}
 	return result, nil
+}
+
+// beginBootstrapRequest reads the target and captures the request before the
+// snapshot. An empty target, or a newer run or account change, captures
+// nothing.
+func (b *backend) beginBootstrapRequest(ctx context.Context, fence jobFence, at time.Time, read func(context.Context, farmReadQueries) (refreshTarget, error), target *refreshTarget, request *peerRequest) error {
+	b.writes.RLock()
+	defer b.writes.RUnlock()
+	return b.db.withImmediateTx(ctx, func(tx *farmConn) (err error) {
+		defer jsvalue.CatchConversion(&err)
+		found, err := read(ctx, tx)
+		if err != nil || found.peer.server == "" || !fence.current() {
+			return err
+		}
+		*request, err = capturePeerRequest(ctx, tx, jsdate.ISOString(at))
+		if err == nil {
+			*target = found
+		}
+		return err
+	})
 }
 
 // bootstrapMigrationDone is Mark Bootstrap Synced's migration patch: a

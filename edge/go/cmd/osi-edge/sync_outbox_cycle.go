@@ -19,13 +19,10 @@ import (
 // Only explicit callers can run a cycle. No trigger, background retry or
 // transport is installed. The caller owns any follow-up and the state patch.
 type outboxDelivery struct {
-	mu         sync.Mutex
-	generation uint64
-	until      time.Time
-	follow     bool
-	// Keep capability observations local to this backend. No link writes.
-	observed    outboxPeer
-	supported   bool
+	mu          sync.Mutex
+	generation  uint64
+	until       time.Time
+	follow      bool
 	history     historyProgress
 	commands    commandDiagnostics
 	commandPeer dispatchPeer
@@ -61,42 +58,6 @@ func (d *outboxDelivery) release(generation uint64, refresh *outboxResult) {
 		}
 		d.until = time.Time{}
 	}
-}
-
-func (p outboxPeer) contextKey() outboxPeer {
-	p.token = ""
-	return p
-}
-
-// Called under the delivery lock after rechecking the request peer.
-func (d *outboxDelivery) observeCapabilities(peer outboxPeer, payload jsvalue.Value) {
-	if !peer.legacyLink {
-		d.observed, d.supported = peer.contextKey(), responseConditional(payload)
-	}
-}
-
-func (d *outboxDelivery) conditional(peer outboxPeer) bool {
-	if peer.legacyLink {
-		return false
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.observed == peer.contextKey() {
-		return d.supported
-	}
-	return peer.supportsConditional()
-}
-
-func responseConditional(payload jsvalue.Value) bool {
-	if payload.Kind == jsvalue.Array {
-		return outboxConditional(payload)
-	}
-	for _, key := range []string{"supportedSyncCapabilities", "supported_sync_capabilities", "capabilities"} {
-		if v := payload.Get(key); v.Truthy() {
-			return outboxConditional(v)
-		}
-	}
-	return false
 }
 
 func postOutbox(ctx context.Context, transport http.RoundTripper, peer outboxPeer, conditional bool, body []byte) (int, jsvalue.Value) {
@@ -203,8 +164,13 @@ func (b *backend) runOutboxCycle(ctx context.Context, transport http.RoundTrippe
 	if err != nil || peer.server == "" {
 		return result, err
 	}
-	conditional := d.conditional(peer)
-	body, ids, err := buildOutboxBatch(ctx, b.db, peer, conditional, at)
+	// The request is captured on every cycle, also when no event is due, so
+	// that a peer which gains or loses support converges.
+	request, ok, err := b.beginOutboxRequest(ctx, peer, fence, at)
+	if err != nil || !ok {
+		return result, err
+	}
+	body, ids, err := buildOutboxBatch(ctx, b.db, peer, request.guarded, at)
 	if err != nil || len(body) == 0 {
 		return result, err
 	}
@@ -220,7 +186,7 @@ func (b *backend) runOutboxCycle(ctx context.Context, transport http.RoundTrippe
 	if !active {
 		return result, nil
 	}
-	code, response := postOutbox(ctx, transport, peer, conditional, body)
+	code, response := postOutbox(ctx, transport, peer, request.guarded, body)
 	plan, err := syncoutbox.Classify(jsvalue.Num(float64(code)), ids, response, true)
 	if err != nil || plan.Phase == syncoutbox.NoEffect {
 		return result, err
@@ -230,18 +196,17 @@ func (b *backend) runOutboxCycle(ctx context.Context, transport http.RoundTrippe
 	defer b.writes.RUnlock()
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if plan.Phase == syncoutbox.HTTPFailure {
+		// Bound to its request ID and context only, as in 0.9.
+		b.invalidatePeerRequest(ctx, request, code, clock())
+	}
 	// A lease replacement or an account change fences the old response even
 	// for the same peer.
 	if generation != d.generation || !fence.accountCurrent() {
 		result.patch = plan.Complete(syncoutbox.PeerStale, prior, clock(), nil)
 		return result, nil
 	}
-	conn, err := b.db.Conn(ctx)
-	if err != nil {
-		return result, err
-	}
-	defer conn.Close()
-	current, err = readOutboxPeer(ctx, conn)
+	current, err = readOutboxPeer(ctx, b.db)
 	if err != nil {
 		return result, err
 	}
@@ -250,13 +215,19 @@ func (b *backend) runOutboxCycle(ctx context.Context, transport http.RoundTrippe
 		return result, nil
 	}
 	if plan.Phase == syncoutbox.HTTPFailure {
-		if conditional && (code == 404 || code == 503) {
-			d.observed, d.supported = peer.contextKey(), false
-		}
 		result.patch = plan.Complete(syncoutbox.AwaitingMarks, prior, clock(), nil)
 		return result, nil
 	}
-	d.observeCapabilities(peer, response)
+	accepted, err := b.acceptPeerRequest(ctx, request, response, clock())
+	if err != nil || !accepted {
+		result.patch = plan.Complete(syncoutbox.PeerStale, prior, clock(), nil)
+		return result, err
+	}
+	conn, err := b.db.Conn(ctx)
+	if err != nil {
+		return result, err
+	}
+	defer conn.Close()
 	stamp := clock()
 	if err := markOutbox(ctx, conn, plan, stamp); err != nil {
 		result.patch = plan.Complete(syncoutbox.MarkFailed, prior, clock(), err)
@@ -266,6 +237,24 @@ func (b *backend) runOutboxCycle(ctx context.Context, transport http.RoundTrippe
 	d.until = time.Time{}
 	result.followUp, d.follow = d.follow, false
 	return result, nil
+}
+
+// beginOutboxRequest captures one flush request for peer. ok is false when the
+// peer or the account changed since it was read.
+func (b *backend) beginOutboxRequest(ctx context.Context, peer outboxPeer, fence jobFence, at time.Time) (r peerRequest, ok bool, err error) {
+	b.writes.RLock()
+	defer b.writes.RUnlock()
+	err = b.db.withImmediateTx(ctx, func(tx *farmConn) (e error) {
+		defer jsvalue.CatchConversion(&e)
+		current, e := readOutboxPeer(ctx, tx)
+		if e != nil || current != peer || !fence.accountCurrent() {
+			return e
+		}
+		r, e = capturePeerRequest(ctx, tx, jsdate.ISOString(at))
+		ok = e == nil
+		return e
+	})
+	return r, ok, err
 }
 
 // The reference commits each group independently. A later failure leaves

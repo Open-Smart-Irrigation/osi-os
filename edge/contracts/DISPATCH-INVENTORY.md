@@ -913,7 +913,7 @@ timer `sync-bootstrap`, Go `GO/sync_jobs.go:198`. Effects: outbox. sync_cursor.l
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
-| 1 | — | A bootstrap reply with a token stores it and its expiry on the linked account *Probe (part 2): Go unit tests; no T1 scenario step reaches this entry point. Node updates by users.id alone; Go goes through storeSyncRotation, which also matches auth_mode, server_url and the stored token and fails unless exactly one row changes. Go is narrower: it writes in fewer cases than Node, never in more. The probes show the Go store and its exactly-one-row refusal.* | `flows.json:6416` | `GO/sync_bootstrap.go:207` | `go:GO#TestSyncBootstrapCursorAndDelivery`<br>`go:GO#TestSyncBootstrapStrictMark`<br>`go:GO#TestTimerBootstrapRollover` | ok |
+| 1 | — | A bootstrap reply with a token stores it and its expiry on the linked account *Probe (part 2): Go unit tests; no T1 scenario step reaches this entry point. Node updates by users.id alone; Go goes through storeSyncRotation, which also matches auth_mode, server_url and the stored token and fails unless exactly one row changes. Go is narrower: it writes in fewer cases than Node, never in more. The probes show the Go store and its exactly-one-row refusal.* | `flows.json:6416` | `GO/sync_bootstrap.go:217` | `go:GO#TestSyncBootstrapCursorAndDelivery`<br>`go:GO#TestSyncBootstrapStrictMark`<br>`go:GO#TestTimerBootstrapRollover` | ok |
 
 ### sync-token-refresh
 

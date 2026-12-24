@@ -122,7 +122,7 @@ func TestSyncOutboxCycleLocalWrites(t *testing.T) {
 	jwrWant(t, r.patch, fmt.Sprint(before), "lastOutboxBatchCount")
 	jwrWant(t, h.state(), "0", "pendingOutboxCount")
 	h.run(cfTransport(cycleUnexpected))
-	h.check("SELECT updated_at FROM sync_link_state WHERE peer_node='cloud'", "a")
+	h.check("SELECT updated_at||peer_capabilities_json FROM sync_link_state WHERE peer_node='cloud'", "2026-01-02T12:00:00.000Z[]")
 }
 
 func TestSyncOutboxCycleMixed(t *testing.T) {
@@ -311,11 +311,12 @@ func TestSyncOutboxCycleConditional(t *testing.T) {
 		return cycleReply(503, ""), nil
 	})
 	jwrWant(t, h.run(conditional).patch, "503", "lastError", "statusCode")
+	h.check(peerNulls, "3")
 	h.run(cfTransport(cycleUnexpected))
-	h.b.historyExec(t, `UPDATE sync_link_state SET peer_capabilities_request_id='next',
+	h.b.historyExec(t, `UPDATE sync_link_state SET peer_capabilities_request_id='next',peer_capabilities_json='["conditional_irrigation_v1"]',
  peer_capabilities_context_json=json_object('server_url',server_url,'cloud_user_id',cloud_user_id,'gateway_device_eui',gateway_device_eui,'installation_uuid',installation_uuid)`)
 	jwrWant(t, h.run(conditional).patch, "503", "lastError", "statusCode")
-	h.check("SELECT peer_capabilities_request_id FROM sync_link_state", "next")
+	h.check(peerNulls, "3")
 }
 
 func TestSyncOutboxCycleFailures(t *testing.T) {

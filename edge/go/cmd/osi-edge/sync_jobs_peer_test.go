@@ -781,7 +781,8 @@ func TestCloudLegacyLink(t *testing.T) {
 			historyRun(t, h.b, "UPDATE sync_link_state SET "+tc.change+" WHERE peer_node='cloud'",
 				`UPDATE sync_link_state SET peer_capabilities_json='["conditional_irrigation_v1"]',peer_capabilities_context_json=json_object('server_url',server_url,'cloud_user_id',cloud_user_id,'gateway_device_eui','`+jwrTestGateway+`','installation_uuid',installation_uuid) WHERE peer_node='cloud'`,
 				`CREATE TEMP TRIGGER forbid_link_repair BEFORE UPDATE ON sync_link_state BEGIN SELECT RAISE(ABORT,'link write'); END`)
-			const stored = "SELECT quote(gateway_device_eui)||quote(installation_uuid) FROM sync_link_state WHERE peer_node='cloud'"
+			// forbid_link_repair also shows that no request is captured.
+			const stored = "SELECT quote(gateway_device_eui)||quote(installation_uuid)||quote(peer_capabilities_request_id) FROM sync_link_state WHERE peer_node='cloud'"
 			before := jwrDB(t, h.b, stored)
 			ctx := t.Context()
 			p, err := readOutboxPeer(ctx, h.b.db)
@@ -796,9 +797,6 @@ func TestCloudLegacyLink(t *testing.T) {
 			for _, job := range []string{"sync-bootstrap", "sync-outbox-flush"} {
 				if err := h.tick(job); err != nil {
 					t.Fatal(err)
-				}
-				if h.b.outboxDelivery.observed != (outboxPeer{}) || h.b.outboxDelivery.conditional(p) {
-					t.Fatal("capabilities captured on legacy link", job)
 				}
 			}
 			if !slices.Equal(paths, []string{bootstrapPath, cyclePath}) {
