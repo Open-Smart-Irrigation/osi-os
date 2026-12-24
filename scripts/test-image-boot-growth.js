@@ -476,7 +476,15 @@ procd_close_service() { echo "procd close $1" >> "$FIXTURE/calls"; }
     realChecker: { REAL_NODE: process.execPath, REAL_CHECKER: path.join(files, 'usr/share/node-red/osi-db-integrity/index.js') },
   };
 }
-for (const [shell, args] of shells) for (const profile of ['bcm2712', 'bcm2709']) for (const action of ['boot', 'start']) {
+// OSI 1.0 (bcm2712, also used by the Pi 4) has no Node.js and no osi-db-integrity: osi-edge's own init refuses
+// to start on these holds (edge/package/test/osi-edge-init.test.sh). Only the 0.9 payload still has the checker.
+test('the 1.0 profile ships neither osi-db-integrity nor its checker, and osi-edge names every recovery hold', () => {
+  const files = path.join(repo, 'conf/full_raspberrypi_bcm27xx_bcm2712/files');
+  for (const gone of ['etc/init.d/osi-db-integrity', 'usr/share/node-red/osi-db-integrity']) assert.ok(!fs.existsSync(path.join(files, gone)), gone);
+  const init = fs.readFileSync(path.join(repo, 'edge/package/files/etc/init.d/osi-edge'), 'utf8');
+  for (const suffix of ['.osi-recovery', '.legacy-device-fk-repair.lock', '.legacy-device-fk-writer-hold']) assert.ok(init.includes(suffix), suffix);
+});
+for (const [shell, args] of shells) for (const profile of ['bcm2709']) for (const action of ['boot', 'start']) {
   const label = `${path.basename(shell)} ${profile} osi-db-integrity ${action}`;
   for (const status of [0, 47]) {
     test(`${label}: current USE_PROCD=0 skips a checker that would exit ${status}`, t => {
