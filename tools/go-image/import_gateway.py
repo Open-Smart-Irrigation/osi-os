@@ -74,7 +74,8 @@ may_start() { # program, states in which it starts
     else say osi-import "$class not started: imported card, state $s"; fi
     return 1
 }
-running() { for q in $(pgrep -f "/usr/bin/$1( |\$)"); do echo "$q"; done; }
+# Only a process that is the program, by itself or through a shell: a search for the same words is none.
+running() { for q in $(pgrep -f "^([^ ]*(qemu|sh)[^ ]* )*(/rom)?/usr/bin/$1( |\$)"); do echo "$q"; done; }
 halt() { for q in $(running "$1"); do kill -9 "$q" 2>/dev/null; done; }
 '''
 
