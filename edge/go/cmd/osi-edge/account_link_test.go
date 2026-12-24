@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -220,4 +221,97 @@ func TestAccountLinkRoutePreflight(t *testing.T) {
 	})
 	jwrWant(t, h.postAccount(linkInput, 503), `"identity_restart_pending"`, "reason")
 	h.check("SELECT cloud_user_id"+linkCloud, "42")
+}
+
+func TestAccountLinkBrokerURLPolicy(t *testing.T) {
+	replyWithBroker := func(t *testing.T, broker string) string {
+		t.Helper()
+		quoted, err := json.Marshal(broker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Replace(linkAccepted, `"wss://Broker.invalid:443/mqtt"`, string(quoted), 1)
+	}
+
+	accepted := []struct {
+		name   string
+		broker string
+		stored string
+	}{
+		{"wss", "wss://broker.invalid/mqtt", "wss://broker.invalid/mqtt"},
+		{"mqtts", "mqtts://broker.invalid:8883", "mqtts://broker.invalid:8883"},
+		{"uppercase_wss", "WSS://broker.invalid/mqtt", "WSS://broker.invalid/mqtt"},
+		{"uppercase_mqtts", "MQTTS://broker.invalid:8883", "MQTTS://broker.invalid:8883"},
+		{"surrounding_whitespace_trimmed", "  wss://broker.invalid/mqtt  ", "wss://broker.invalid/mqtt"},
+		{"ws_ipv4_loopback", "ws://127.0.0.1:8081/mqtt", "ws://127.0.0.1:8081/mqtt"},
+		{"mqtt_ipv4_loopback_range", "mqtt://127.8.8.8:1883", "mqtt://127.8.8.8:1883"},
+		{"mqtt_ipv6_loopback", "mqtt://[::1]:1883", "mqtt://[::1]:1883"},
+		{"mqtt_localhost_upper", "mqtt://LOCALHOST:1883", "mqtt://LOCALHOST:1883"},
+		{"mixed_case_ws_loopback", "Ws://127.0.0.1:8081/mqtt", "Ws://127.0.0.1:8081/mqtt"},
+	}
+	for _, tc := range accepted {
+		t.Run("accept/"+tc.name, func(t *testing.T) {
+			h, f := linkFixture(t)
+			h.b.accountChanges.link.transport = cycleAnswer(200, replyWithBroker(t, tc.broker))
+			jwrWant(t, h.postAccount(linkInput, 200), linkOK)
+			if f.config.broker.String != tc.stored {
+				t.Fatalf("stored broker %q, want %q", f.config.broker.String, tc.stored)
+			}
+		})
+	}
+
+	refused := []struct {
+		name    string
+		broker  string
+		reason  string
+		message string
+	}{
+		{"ws_foreign", "ws://broker.invalid:8081/mqtt", "cloud_endpoint_scheme", "The MQTT broker address returned by the cloud must use wss:// or mqtts:// outside loopback"},
+		{"mqtt_foreign", "mqtt://broker.invalid:1883", "cloud_endpoint_scheme", "The MQTT broker address returned by the cloud must use wss:// or mqtts:// outside loopback"},
+		{"uppercase_mqtt_foreign", "MQTT://broker.invalid:1883", "cloud_endpoint_scheme", "The MQTT broker address returned by the cloud must use wss:// or mqtts:// outside loopback"},
+		{"tcp_foreign", "TCP://broker.invalid:1883", "cloud_endpoint_scheme", "The MQTT broker address returned by the cloud must use wss:// or mqtts:// outside loopback"},
+		{"ws_userinfo_foreign", "ws://gwuser:s3cret@broker.invalid/mqtt", "cloud_endpoint_scheme", "The MQTT broker address returned by the cloud must use wss:// or mqtts:// outside loopback"},
+		{"ws_backslash_loopback_spoof", `ws://other.example.test\@127.0.0.1/`, "cloud_endpoint_scheme", "The MQTT broker address returned by the cloud must use wss:// or mqtts:// outside loopback"},
+		{"mqtt_backslash_loopback_spoof", `mqtt://other.example.test\@127.0.0.1:1883/`, "cloud_endpoint_scheme", "The MQTT broker address returned by the cloud must use wss:// or mqtts:// outside loopback"},
+		{"mqtt_backslash_double_loopback", `mqtt://127.0.0.1\@127.0.0.1:1883/`, "cloud_endpoint_scheme", "The MQTT broker address returned by the cloud must use wss:// or mqtts:// outside loopback"},
+		{"ws_backslash_in_path", `ws://127.0.0.1:8081/mqtt\sub`, "cloud_endpoint_scheme", "The MQTT broker address returned by the cloud must use wss:// or mqtts:// outside loopback"},
+		{"interior_tab", "wss://broker.invalid\t/mqtt", "invalid_mqtt_broker_url", "Server authentication returned an invalid MQTT broker URL"},
+		{"interior_c0_control", "wss://broker.invalid/\x01mqtt", "invalid_mqtt_broker_url", "Server authentication returned an invalid MQTT broker URL"},
+		{"interior_del_control", "mqtt://127.0.0.1:1883\x7f", "invalid_mqtt_broker_url", "Server authentication returned an invalid MQTT broker URL"},
+		{"wss_userinfo_password", "wss://gwuser:s3cret@broker.invalid/mqtt", "invalid_mqtt_broker_url", "Server authentication returned an invalid MQTT broker URL"},
+		{"mqtts_userinfo_password", "mqtts://gwuser:s3cret@broker.invalid:8883", "invalid_mqtt_broker_url", "Server authentication returned an invalid MQTT broker URL"},
+		{"wss_userinfo_user_only", "wss://gwuser@broker.invalid/mqtt", "invalid_mqtt_broker_url", "Server authentication returned an invalid MQTT broker URL"},
+		{"ws_loopback_userinfo", "ws://gwuser:s3cret@127.0.0.1:8081/mqtt", "invalid_mqtt_broker_url", "Server authentication returned an invalid MQTT broker URL"},
+	}
+	for _, tc := range refused {
+		t.Run("refuse/"+tc.name, func(t *testing.T) {
+			h, f := linkFixture(t)
+			h.b.accountChanges.link.transport = cycleAnswer(200, replyWithBroker(t, tc.broker))
+			reply := h.postAccount(linkInput, 502)
+			jwrWant(t, reply, `"`+tc.reason+`"`, "reason")
+			jwrWant(t, reply, `"`+tc.message+`"`, "message")
+			if f.config.broker.Valid || f.queued || f.journal != nil {
+				t.Fatalf("refused broker %q mutated persisted config/restart state", tc.broker)
+			}
+			h.check("SELECT cloud_user_id"+linkCloud, "42")
+		})
+	}
+	for _, tc := range []struct {
+		name   string
+		broker string
+	}{
+		{"wss_backslash_authority", `wss://other.example.test\@broker.invalid/mqtt`},
+		{"missing_host_backslash", `ws:///a\b`},
+	} {
+		t.Run("refuse_malformed/"+tc.name, func(t *testing.T) {
+			h, f := linkFixture(t)
+			h.b.accountChanges.link.transport = cycleAnswer(200, replyWithBroker(t, tc.broker))
+			reply := h.postAccount(linkInput, 502)
+			jwrWant(t, reply, `"Server authentication returned an invalid MQTT broker URL"`, "message")
+			if f.config.broker.Valid || f.queued || f.journal != nil {
+				t.Fatalf("refused broker %q mutated persisted config/restart state", tc.broker)
+			}
+			h.check("SELECT cloud_user_id"+linkCloud, "42")
+		})
+	}
 }
