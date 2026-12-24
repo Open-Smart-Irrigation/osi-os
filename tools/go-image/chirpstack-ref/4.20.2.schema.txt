@@ -1,0 +1,382 @@
+index|idx_api_key_tenant_id|api_key|CREATE INDEX idx_api_key_tenant_id on api_key (tenant_id)
+index|idx_application_name_trgm|application|CREATE INDEX idx_application_name_trgm on application (name)
+index|idx_application_tags|application|CREATE INDEX idx_application_tags on application (tags)
+index|idx_application_tenant_id|application|CREATE INDEX idx_application_tenant_id on application (tenant_id)
+index|idx_device_application_id|device|CREATE INDEX idx_device_application_id on device (application_id)
+index|idx_device_dev_addr|device|CREATE INDEX idx_device_dev_addr on device (dev_addr)
+index|idx_device_dev_addr_trgm|device|CREATE INDEX idx_device_dev_addr_trgm on device (hex(dev_addr))
+index|idx_device_dev_eui_trgm|device|CREATE INDEX idx_device_dev_eui_trgm on device (hex(dev_eui))
+index|idx_device_device_profile_id|device|CREATE INDEX idx_device_device_profile_id on device (device_profile_id)
+index|idx_device_name_trgm|device|CREATE INDEX idx_device_name_trgm on device (name)
+index|idx_device_profile_device_id|device_profile|CREATE INDEX idx_device_profile_device_id on device_profile (device_id)
+index|idx_device_profile_device_name_trgm|device_profile_device|CREATE INDEX idx_device_profile_device_name_trgm on device_profile_device (name)
+index|idx_device_profile_device_vendor_id|device_profile_device|CREATE INDEX idx_device_profile_device_vendor_id on device_profile_device (vendor_id)
+index|idx_device_profile_vendor_name_trgm|device_profile_vendor|CREATE INDEX idx_device_profile_vendor_name_trgm on device_profile_vendor (name)
+index|idx_device_profile_vendor_ouis|device_profile_vendor|CREATE INDEX idx_device_profile_vendor_ouis on device_profile_vendor (ouis)
+index|idx_device_profile_vendor_vendor_id|device_profile_vendor|CREATE INDEX idx_device_profile_vendor_vendor_id on device_profile_vendor (vendor_id)
+index|idx_device_queue_item_created_at|device_queue_item|CREATE INDEX idx_device_queue_item_created_at on device_queue_item (created_at)
+index|idx_device_queue_item_dev_eui|device_queue_item|CREATE INDEX idx_device_queue_item_dev_eui on device_queue_item (dev_eui)
+index|idx_device_queue_item_timeout_after|device_queue_item|CREATE INDEX idx_device_queue_item_timeout_after on device_queue_item (timeout_after)
+index|idx_device_secondary_dev_addr|device|CREATE INDEX idx_device_secondary_dev_addr on device (secondary_dev_addr)
+index|idx_device_tags|device|CREATE INDEX idx_device_tags on device (tags)
+index|idx_fuota_deployment_job_completed_at|fuota_deployment_job|CREATE INDEX idx_fuota_deployment_job_completed_at on fuota_deployment_job(completed_at)
+index|idx_fuota_deployment_job_scheduler_run_after|fuota_deployment_job|CREATE INDEX idx_fuota_deployment_job_scheduler_run_after on fuota_deployment_job(scheduler_run_after)
+index|idx_gateway_id_trgm|gateway|CREATE INDEX idx_gateway_id_trgm on gateway (hex(gateway_id))
+index|idx_gateway_name_trgm|gateway|CREATE INDEX idx_gateway_name_trgm on gateway (name)
+index|idx_gateway_tags|gateway|CREATE INDEX idx_gateway_tags on gateway (tags)
+index|idx_gateway_tenant_id|gateway|CREATE INDEX idx_gateway_tenant_id on gateway (tenant_id)
+index|idx_multicast_group_application_id|multicast_group|CREATE INDEX idx_multicast_group_application_id on multicast_group (application_id)
+index|idx_multicast_group_name_trgm|multicast_group|CREATE INDEX idx_multicast_group_name_trgm on multicast_group (name)
+index|idx_multicast_group_queue_item_multicast_group_id|multicast_group_queue_item|CREATE INDEX idx_multicast_group_queue_item_multicast_group_id on multicast_group_queue_item (multicast_group_id)
+index|idx_multicast_group_queue_item_scheduler_run_after|multicast_group_queue_item|CREATE INDEX idx_multicast_group_queue_item_scheduler_run_after on multicast_group_queue_item (scheduler_run_after)
+index|idx_tenant_name_trgm|tenant|CREATE INDEX idx_tenant_name_trgm on "tenant"(name)
+index|idx_tenant_tags|tenant|CREATE INDEX idx_tenant_tags on tenant (tags)
+index|idx_tenant_user_user_id|tenant_user|CREATE INDEX idx_tenant_user_user_id on tenant_user (user_id)
+index|idx_user_email|user|CREATE UNIQUE INDEX idx_user_email on "user"(email)
+index|idx_user_external_id|user|CREATE UNIQUE INDEX idx_user_external_id on "user"(external_id)
+table|__diesel_schema_migrations|__diesel_schema_migrations|CREATE TABLE __diesel_schema_migrations (
+       version VARCHAR(50) PRIMARY KEY NOT NULL,
+       run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+)
+table|api_key|api_key|CREATE TABLE api_key (
+    id text not null primary key,
+    created_at datetime not null,
+    name varchar(100) not null,
+    is_admin boolean not null,
+    tenant_id text null references tenant on delete cascade
+, is_read_only boolean not null default false)
+table|application|application|CREATE TABLE application (
+    id text not null primary key,
+    tenant_id text not null references tenant on delete cascade,
+    created_at datetime not null,
+    updated_at datetime not null,
+    name varchar(100) not null,
+    description text not null,
+    mqtt_tls_cert blob,
+    tags text not null default '{}'
+)
+table|application_integration|application_integration|CREATE TABLE application_integration (
+    application_id text not null references application on delete cascade,
+    kind varchar(20) not null,
+    created_at datetime not null,
+    updated_at datetime not null,
+    configuration text not null,
+
+    primary key (application_id, kind)
+)
+table|device|device|CREATE TABLE device (
+    dev_eui blob not null primary key,
+    application_id text not null references application on delete cascade,
+    device_profile_id text not null references device_profile on delete cascade,
+    created_at datetime not null,
+    updated_at datetime not null,
+    last_seen_at datetime,
+    scheduler_run_after datetime,
+    name varchar(100) not null,
+    description text not null,
+    external_power_source boolean not null,
+    battery_level numeric(5, 2),
+    margin int,
+    dr smallint,
+    latitude double precision,
+    longitude double precision,
+    altitude real,
+    dev_addr blob,
+    enabled_class char(1) not null, 
+    skip_fcnt_check boolean not null,
+    is_disabled boolean not null,
+    tags text not null,
+    variables text not null,
+    join_eui blob not null default x'00000000',
+    secondary_dev_addr blob,
+    device_session blob
+, app_layer_params text not null default '{}', f_cnt_up bigint not null default 0)
+table|device_keys|device_keys|CREATE TABLE device_keys (
+    dev_eui blob not null primary key references device on delete cascade,
+    created_at datetime not null,
+    updated_at datetime not null,
+    nwk_key blob not null,
+    app_key blob not null,
+    dev_nonces text not null,
+    join_nonce int not null
+, gen_app_key blob not null default x'00000000000000000000000000000000')
+table|device_profile|device_profile|CREATE TABLE "device_profile" (
+  id text not null primary key,
+  tenant_id text null references tenant on delete cascade,
+  created_at datetime not null,
+  updated_at datetime not null,
+  name varchar(100) not null,
+  region varchar(10) not null,
+  mac_version varchar(10) not null,
+  reg_params_revision varchar(20) not null,
+  adr_algorithm_id varchar(100) not null,
+  payload_codec_runtime varchar(20) not null,
+  uplink_interval integer not null,
+  device_status_req_interval integer not null,
+  supports_otaa boolean not null,
+  supports_class_b boolean not null,
+  supports_class_c boolean not null,
+  tags text not null,
+  payload_codec_script text not null,
+  flush_queue_on_activate boolean not null,
+  description text not null,
+  measurements text not null,
+  auto_detect_measurements boolean not null,
+  region_config_id varchar(100) null,
+  allow_roaming boolean not null,
+  rx1_delay smallint not null,
+  abp_params text null,
+  class_b_params text null,
+  class_c_params text null,
+  relay_params text null,
+  app_layer_params text not null
+, device_id text null references device_profile_device on delete cascade, firmware_version varchar(20) not null default '', vendor_profile_id integer not null default 0, supported_uplink_data_rates text not null default '[]')
+table|device_profile_device|device_profile_device|CREATE TABLE device_profile_device (
+  id text not null primary key,
+  vendor_id text not null references device_profile_vendor on delete cascade,
+  created_at datetime not null,
+  updated_at datetime not null,
+  name varchar(100) not null,
+  description text not null,
+  metadata text not null
+)
+table|device_profile_template|device_profile_template|CREATE TABLE device_profile_template (
+    id text not null primary key,
+    created_at datetime not null,
+    updated_at datetime not null,
+    name varchar(100) not null,
+    description text not null,
+    vendor varchar(100) not null,
+    firmware varchar(100) not null,
+    region varchar(10) not null,
+    mac_version varchar(10) not null,
+    reg_params_revision varchar(20) not null,
+    adr_algorithm_id varchar(100) not null,
+    payload_codec_runtime varchar(20) not null,
+    payload_codec_script text not null,
+    uplink_interval integer not null,
+    device_status_req_interval integer not null,
+    flush_queue_on_activate boolean not null,
+    supports_otaa boolean not null,
+    supports_class_b boolean not null,
+    supports_class_c boolean not null,
+    class_b_timeout integer not null,
+    class_b_ping_slot_periodicity integer not null,
+    class_b_ping_slot_dr smallint not null,
+    class_b_ping_slot_freq bigint not null,
+    class_c_timeout integer not null,
+    abp_rx1_delay smallint not null,
+    abp_rx1_dr_offset smallint not null,
+    abp_rx2_dr smallint not null,
+    abp_rx2_freq bigint not null,
+    tags text not null,
+    measurements text not null default '{}',
+    auto_detect_measurements boolean not null default TRUE
+)
+table|device_profile_vendor|device_profile_vendor|CREATE TABLE device_profile_vendor (
+  id text not null primary key,
+  created_at datetime not null,
+  updated_at datetime not null,
+  name text not null,
+  vendor_id integer not null,
+  ouis text not null,
+  metadata text not null
+)
+table|device_queue_item|device_queue_item|CREATE TABLE device_queue_item (
+    id text not null primary key,
+    dev_eui blob references device on delete cascade not null,
+    created_at datetime not null,
+    f_port smallint not null,
+    confirmed boolean not null,
+    data blob not null,
+    is_pending boolean not null,
+    f_cnt_down bigint null,
+    timeout_after datetime,
+    is_encrypted boolean default FALSE not null
+, expires_at datetime null)
+table|fuota_deployment|fuota_deployment|CREATE TABLE fuota_deployment (
+    id text not null primary key,
+    created_at datetime not null,
+    updated_at datetime not null,
+    started_at datetime null,
+    completed_at datetime null,
+    name varchar(100) not null,
+    application_id text not null references application on delete cascade,
+    device_profile_id text not null references device_profile on delete cascade,
+    multicast_addr blob not null,
+    multicast_key blob not null,
+    multicast_group_type char(1) not null,
+    multicast_class_c_scheduling_type varchar(20) not null,
+    multicast_dr smallint not null,
+    multicast_class_b_ping_slot_periodicity smallint not null,
+    multicast_frequency bigint not null,
+    multicast_timeout smallint not null,
+    multicast_session_start datetime null,
+    multicast_session_end datetime null,
+    unicast_max_retry_count smallint not null,
+    fragmentation_fragment_size smallint not null,
+    fragmentation_redundancy_percentage smallint not null,
+    fragmentation_session_index smallint not null,
+    fragmentation_matrix smallint not null,
+    fragmentation_block_ack_delay smallint not null,
+    fragmentation_descriptor blob not null,
+    request_fragmentation_session_status varchar(20) not null,
+    payload blob not null,
+    on_complete_set_device_tags text not null
+)
+table|fuota_deployment_device|fuota_deployment_device|CREATE TABLE fuota_deployment_device (
+    fuota_deployment_id text not null references fuota_deployment on delete cascade,
+    dev_eui blob not null references device on delete cascade,
+    created_at datetime not null,
+    completed_at datetime null,
+    mc_group_setup_completed_at datetime null,
+    mc_session_completed_at datetime null,
+    frag_session_setup_completed_at datetime null,
+    frag_status_completed_at datetime null,
+    error_msg text not null,
+
+    primary key (fuota_deployment_id, dev_eui)
+)
+table|fuota_deployment_gateway|fuota_deployment_gateway|CREATE TABLE fuota_deployment_gateway (
+    fuota_deployment_id text not null references fuota_deployment on delete cascade,
+    gateway_id blob not null references gateway on delete cascade,
+    created_at datetime not null,
+
+    primary key (fuota_deployment_id, gateway_id)
+)
+table|fuota_deployment_job|fuota_deployment_job|CREATE TABLE fuota_deployment_job (
+    fuota_deployment_id text not null references fuota_deployment on delete cascade,
+    job varchar(20) not null,
+    created_at datetime not null,
+    completed_at datetime null,
+    max_retry_count smallint not null,
+    attempt_count smallint not null,
+    scheduler_run_after datetime not null,
+    warning_msg text not null,
+    error_msg text not null,
+
+    primary key (fuota_deployment_id, job)
+)
+table|gateway|gateway|CREATE TABLE gateway (
+    gateway_id blob not null primary key,
+    tenant_id text not null references tenant on delete cascade,
+    created_at datetime not null,
+    updated_at datetime not null,
+    last_seen_at datetime,
+    name varchar(100) not null,
+    description text not null,
+    latitude double precision not null,
+    longitude double precision not null,
+    altitude real not null,
+    stats_interval_secs integer not null,
+    tls_certificate blob,
+    tags text not null,
+    properties text not null
+, downlink_priority smallint not null default 10)
+table|multicast_group|multicast_group|CREATE TABLE multicast_group (
+    id text not null primary key,
+    application_id text not null references application on delete cascade,
+    created_at datetime not null,
+    updated_at datetime not null,
+    name varchar(100) not null,
+    region varchar(10) not null,
+    mc_addr blob not null,
+    mc_nwk_s_key blob not null,
+    mc_app_s_key blob not null,
+    f_cnt bigint not null,
+    group_type char(1) not null,
+    dr smallint not null,
+    frequency bigint not null,
+    class_b_ping_slot_periodicity smallint not null,
+    class_c_scheduling_type varchar(20) not null default 'delay'
+)
+table|multicast_group_device|multicast_group_device|CREATE TABLE multicast_group_device (
+    multicast_group_id text not null references multicast_group on delete cascade,
+    dev_eui blob not null references device on delete cascade,
+    created_at datetime not null,
+    primary key (multicast_group_id, dev_eui)
+)
+table|multicast_group_gateway|multicast_group_gateway|CREATE TABLE multicast_group_gateway (
+    multicast_group_id text not null references multicast_group on delete cascade,
+    gateway_id blob not null references gateway on delete cascade,
+    created_at datetime not null,
+    primary key (multicast_group_id, gateway_id)
+)
+table|multicast_group_queue_item|multicast_group_queue_item|CREATE TABLE multicast_group_queue_item (
+    id text not null primary key,
+    created_at datetime not null,
+    scheduler_run_after datetime not null,
+    multicast_group_id text not null references multicast_group on delete cascade,
+    gateway_id blob not null references gateway on delete cascade,
+    f_cnt bigint not null,
+    f_port smallint not null,
+    data blob not null,
+    emit_at_time_since_gps_epoch bigint
+, expires_at datetime null)
+table|relay_device|relay_device|CREATE TABLE relay_device (
+    relay_dev_eui blob not null references device on delete cascade,
+    dev_eui blob not null references device on delete cascade,
+    created_at datetime not null,
+    primary key (relay_dev_eui, dev_eui)
+)
+table|relay_gateway|relay_gateway|CREATE TABLE relay_gateway (
+  tenant_id text not null references tenant on delete cascade,
+  relay_id blob not null,
+  created_at datetime not null,
+  updated_at datetime not null,
+  last_seen_at datetime,
+  name varchar(100) not null,
+  description text not null,
+  stats_interval_secs integer not null,
+  region_config_id varchar(100) not null,
+
+  primary key (tenant_id, relay_id)
+)
+table|tenant|tenant|CREATE TABLE tenant (
+    id text not null primary key,
+    created_at datetime not null,
+    updated_at datetime not null,
+    name varchar(100) not null,
+    description text not null,
+    can_have_gateways boolean not null,
+    max_device_count integer not null,
+    max_gateway_count integer not null,
+    private_gateways_up boolean not null,
+    private_gateways_down boolean not null default FALSE,
+    tags text not null default '{}'
+, dev_addr_prefixes text not null default '[]')
+table|tenant_user|tenant_user|CREATE TABLE tenant_user (
+    tenant_id text not null references tenant on delete cascade,
+    user_id text not null references "user" on delete cascade,
+    created_at datetime not null,
+    updated_at datetime not null,
+    is_admin boolean not null,
+    is_device_admin boolean not null,
+    is_gateway_admin boolean not null,
+    primary key (tenant_id, user_id)
+)
+table|tenant_user_application|tenant_user_application|CREATE TABLE tenant_user_application (
+  user_id text not null references "user" on delete cascade,
+  application_id text not null references application on delete cascade,
+  created_at datetime not null,
+  is_read_only boolean not null,
+  primary key (user_id, application_id)
+)
+table|tenant_user_device_profile|tenant_user_device_profile|CREATE TABLE tenant_user_device_profile (
+  user_id text not null references "user" on delete cascade,
+  device_profile_id text not null references device_profile on delete cascade,
+  created_at datetime not null,
+  primary key (user_id, device_profile_id)
+)
+table|user|user|CREATE TABLE "user" (
+    id text not null primary key,
+    external_id text null,
+    created_at datetime not null,
+    updated_at datetime not null,
+    is_admin boolean not null,
+    is_active boolean not null,
+    email text not null,
+    email_verified boolean not null,
+    password_hash varchar(200) not null,
+    note text not null
+)
