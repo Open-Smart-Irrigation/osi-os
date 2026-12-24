@@ -35,6 +35,7 @@ SCOPE = 'a clean unlinked gateway without a weather location and without a pendi
 TAILSCALE_STATE = "tailscale status --json 2>/dev/null | jsonfilter -e '@.BackendState' 2>/dev/null"
 TAILSCALED = '/usr/sbin/tailscaled'
 TAILSCALED_STATE = '/etc/tailscale/tailscaled.state'     # the default of the image's etc/init.d/tailscale
+NETWORK_SECONDS = 600     # the growth of the storage comes first, 355 s for the whole second boot at the slowest so far
 
 
 def capturing(base):
@@ -66,15 +67,19 @@ def capturing(base):
 def give_network(gate, vm):
     """The closed emulator network hands out an address but no gateway and no
     resolver, unlike a farm's router. Without them a program gives up before
-    it sends a frame and the capture would be empty for the wrong reason."""
+    it sends a frame and the capture would be empty for the wrong reason.
+
+    The console answers while S08osi-rootfs-resize still grows the storage, minutes before S20network. The settings
+    are written at once, so that the services at 99 find them; the reload counts as soon as the network runs."""
     must(vm, 'network', f"""set -e
 uci set network.osi_gate=route
 uci set network.osi_gate.interface=lan
 uci set network.osi_gate.target=0.0.0.0/0
 uci set network.osi_gate.gateway=192.0.2.2
 uci add_list network.lan.dns={capture.RESOLVER}
-uci commit network
-/etc/init.d/network reload""", 60)
+uci commit network""", 60)
+    if not gatelib.wait_until(vm, 'network reload', 'ubus call network reload', NETWORK_SECONDS):
+        raise NotJudged(f'the network of the guest does not run after {NETWORK_SECONDS} s')
     gate.allow('test bench', 'the harness set a default route and a resolver in the guest; the emulator offers none')
 
 

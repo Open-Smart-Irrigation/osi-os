@@ -724,6 +724,22 @@ class Gate3(Case):
         self.gate(lambda g: gate3.outbound(g, vm, 1))
         return self.result['exit']
 
+    def test_the_network_starts_after_the_growth(self):
+        """The settings go in at once; the reload is asked for again until the network of the guest runs."""
+        vm = HostShell(self.dir)
+        calls = self.dir/'calls'
+        vm.tool('uci', f'echo "uci $*" >>{calls}\n')
+        vm.tool('ubus', f'echo "ubus $*" >>{calls}\n[ "$(grep -c ^ubus {calls})" -ge 3 ]\n')
+        vm.tool('sleep', 'exit 0\n')
+        gate = self.gate(lambda g: gate3.give_network(g, vm))
+        done = calls.read_text().splitlines()
+        self.assertEqual((done[-4:], self.open), (['uci commit network'] + ['ubus call network reload'] * 3, []))
+        self.assertEqual(len(gate.allowed), 1)
+        vm.tool('ubus', 'exit 1\n')
+        with mock.patch.object(gate3, 'NETWORK_SECONDS', 1):
+            self.gate(lambda g: gate3.give_network(g, vm))
+        self.assertEqual((self.result['exit'], self.open), (2, ['gate stopped: the network of the guest does not run after 1 s']))
+
     def test_quiet_gateway_passes(self):
         self.assertEqual(self.outbound(), 0)
         self.assertEqual(self.result['facts']['scope of the outbound check'], gate3.SCOPE)
