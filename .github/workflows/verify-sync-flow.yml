@@ -8,7 +8,12 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
 jobs:
-  verify-sync-flow:
+  # The parts below run side by side. The last job, verify-sync-flow, is the
+  # required check: it succeeds only when every part did. A new part needs a
+  # line in its `needs` and its test; scripts/test-required-check-jobs.js
+  # fails without them.
+  # The main local gate, the scoped-access ratchet and the sensor suites.
+  verify-sync-flow-core:
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -27,16 +32,16 @@ jobs:
       # use the same pinned AJV dependencies as the paired server export gate.
       - name: Install scripts check dependencies
         run: npm ci --ignore-scripts --prefix scripts
-      - name: Function sandbox identifier check and regression tests
-        run: |
-          node --test scripts/verify-flows-sandbox.test.js
-          node scripts/verify-flows-sandbox.js
       - name: Install sqlite3 CLI
         run: |
           if ! command -v sqlite3 >/dev/null; then
             sudo apt-get update
             sudo apt-get install -y sqlite3
           fi
+      - name: Function sandbox identifier check and regression tests
+        run: |
+          node --test scripts/verify-flows-sandbox.test.js
+          node scripts/verify-flows-sandbox.js
       - name: HTTP auth error replies and SQLite startup configuration
         run: node --test scripts/test-auth-http-error-wiring.js
       - name: Reference-tree ownership and valve-router client lifetime
@@ -97,6 +102,30 @@ jobs:
       # scoped-device-config-guard -> watermark-cal-fn), flag off and scoped,
       # plus the soil-depth PUT (-> put-soil-depth-fn) the depth form uses.
       - run: node scripts/test-watermark-calibration-routes.js
+  # Every standalone script but the two long X3 proofs.
+  verify-sync-flow-scripts:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # full history in every part, for the reason given at verify-sync-flow-core
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      # The conditional command contract and the local pending-boundary harness
+      # use the same pinned AJV dependencies as the paired server export gate.
+      - name: Install scripts check dependencies
+        run: npm ci --ignore-scripts --prefix scripts
+      - name: Install sqlite3 CLI
+        run: |
+          if ! command -v sqlite3 >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y sqlite3
+          fi
       # Standalone inventory: each command passed locally within the 60 s cap
       # and is not invoked by another workflow step or npm script.
       - name: Standalone script inventory pass set
@@ -149,8 +178,6 @@ jobs:
           node scripts/test-x3-zone-env-round2.js
           node --test scripts/test-x3-zone-env-packaging.js
           node scripts/verify-x3-zone-env-handoff.js
-          node scripts/test-x3-zone-env-squash.js
-          node scripts/test-x3-zone-env-integration.js --full
           node scripts/test-zone-env-forecast-instants.js
           node scripts/test-zone-env-unknown-rain.js
           node scripts/test-zone-env-rain-policy.js
@@ -161,6 +188,182 @@ jobs:
           node scripts/verify-lsn50-chameleon-persistence.js
           node scripts/verify-module-file-deploy-coverage.js
           node scripts/verify-s2120-gust-fix.js
+  verify-sync-flow-x3:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # full history in every part, for the reason given at verify-sync-flow-core
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      # The conditional command contract and the local pending-boundary harness
+      # use the same pinned AJV dependencies as the paired server export gate.
+      - name: Install scripts check dependencies
+        run: npm ci --ignore-scripts --prefix scripts
+      - name: Install sqlite3 CLI
+        run: |
+          if ! command -v sqlite3 >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y sqlite3
+          fi
+      # Applies the X3 handoff in a clone and runs its gates there, the complete
+      # verify-sync-flow.js included. The longest single script of this workflow.
+      - name: X3 zone environment integration
+        run: node scripts/test-x3-zone-env-integration.js --full
+  # What a deploy leaves behind when it is cut, retried or rolled back.
+  verify-sync-flow-deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # full history in every part, for the reason given at verify-sync-flow-core
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      # The conditional command contract and the local pending-boundary harness
+      # use the same pinned AJV dependencies as the paired server export gate.
+      - name: Install scripts check dependencies
+        run: npm ci --ignore-scripts --prefix scripts
+      - name: Install sqlite3 CLI
+        run: |
+          if ! command -v sqlite3 >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y sqlite3
+          fi
+      # The staged, digest-pinned command-ledger install in deploy.sh (activation
+      # after the schema migration, stale stage cleanup), the fetch list and the
+      # payload lifecycle. The pin check fails when a ledger, binding or installer
+      # change does not update its COMMAND_LEDGER_*_SHA256 in deploy.sh.
+      - name: Staged command-ledger deploy
+        run: |
+          node --test scripts/deploy-command-ledger-dependency.test.js \
+            scripts/deploy-fetch-list.test.js \
+            scripts/deploy-payload-lifecycle.test.js
+      # The kill matrix below and the cuts during the migration run as part
+      # files, side by side. This checks that every part exists exactly once
+      # and runs its share.
+      - name: Parts of the split test files
+        run: node --test scripts/helpers/split-tests.test.js
+      # A deploy killed after any filesystem change of the payload activation
+      # leaves the old or the new payload complete, and its retry and rollback
+      # both activate a complete set (v0.8.2 review, S-1).
+      - name: Payload activation kill matrix
+        run: |
+          node --test --test-concurrency=4 \
+            scripts/deploy-payload-kill-matrix.part1of4.test.js \
+            scripts/deploy-payload-kill-matrix.part2of4.test.js \
+            scripts/deploy-payload-kill-matrix.part3of4.test.js \
+            scripts/deploy-payload-kill-matrix.part4of4.test.js
+      # The same cuts after a ledger renumber (#759): the old line's 81 moved
+      # to 84, then 81 to 83 applied; each cut state, the boot, the deploy's
+      # exit path and the deploy run again.
+      - name: Cut after a ledger renumber
+        env:
+          OSI_BASELINE_RUNNER: node-sqlite
+        run: node --test --test-concurrency=1 scripts/deploy-renumbered-ledger-cuts.test.js
+      # The swap helpers of the v0.8.1 and v0.8.2 tags, read from git, on a
+      # gateway in the payloads/active layout: a downgrade ends complete.
+      - name: Payload layout downgrade
+        run: node --test scripts/deploy-payload-downgrade.test.js
+      # Gateway records deploy.sh keeps outside the payload: the reported
+      # firmware version, which follows the active payload through activation
+      # and every rollback, and the
+      # osi-bootstrap service enabled on a stock gateway OS install.
+      - name: Deploy gateway setup
+        run: node --test scripts/test-deploy-gateway-setup.js
+      # NEW-23: a gateway on a stock base gets its osi-server configuration
+      # from the image's own defaults before anything is replaced.
+      - name: Deploy osi-server configuration
+        run: node --test scripts/test-deploy-osi-server-config.js scripts/test-deploy-root-password-warning.js
+      # Only the commands both gateway bases carry (NEW-27: no stat on
+      # either): deploy.sh's command check, no absent command or tr
+      # character class on the gateway side, and the second-deploy and
+      # retry paths run with a PATH holding only the bases' commands.
+      - name: Gateway base commands
+        run: node --test --test-concurrency=1 scripts/test-deploy-gateway-commands.js
+      # NEW-29: the image's first-boot Tailscale script keeps every letter of
+      # the join key (no tr character class on the gateway bases).
+      - name: Tailscale first-boot join key
+        run: node --test scripts/test-tailscale-init-authkey.js
+      # The first-boot access point file waits a bounded time for the radio,
+      # exits 1 (so OpenWrt keeps it for the next boot) when the radio is not
+      # there, leaves a configured SSID alone, and configures once.
+      - name: First-boot access point defaults
+        run: node --test scripts/test-ap-uci-defaults.js
+      # The OSI copy of the tailscale init time-limits the cleanup at boot and
+      # starts the service last. deploy.sh replaces the package file only
+      # while it still is the 1.80.3-r1 file, and never restarts the service.
+      - name: Tailscale boot init
+        run: node --test --test-concurrency=1 scripts/test-tailscale-init.js scripts/test-deploy-tailscale-init.js
+  verify-sync-flow-cuts:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # full history in every part, for the reason given at verify-sync-flow-core
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      # The conditional command contract and the local pending-boundary harness
+      # use the same pinned AJV dependencies as the paired server export gate.
+      - name: Install scripts check dependencies
+        run: npm ci --ignore-scripts --prefix scripts
+      - name: Install sqlite3 CLI
+        run: |
+          if ! command -v sqlite3 >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y sqlite3
+          fi
+      # A deploy cut between its migration and its switch (#636, item 3): a
+      # cut after each of the ten commits, then the boot (held, or forward
+      # after the last), then the deploy run again, on a real database with
+      # the real migration runner.
+      - name: Cut during the migration
+        env:
+          OSI_BASELINE_RUNNER: node-sqlite
+        run: |
+          node --test --test-concurrency=4 \
+            scripts/deploy-cut-during-migration.part1of4.test.js \
+            scripts/deploy-cut-during-migration.part2of4.test.js \
+            scripts/deploy-cut-during-migration.part3of4.test.js \
+            scripts/deploy-cut-during-migration.part4of4.test.js
+  # The remaining regression suites and the X3 squash proof.
+  verify-sync-flow-regressions:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # full history in every part, for the reason given at verify-sync-flow-core
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      # The conditional command contract and the local pending-boundary harness
+      # use the same pinned AJV dependencies as the paired server export gate.
+      - name: Install scripts check dependencies
+        run: npm ci --ignore-scripts --prefix scripts
+      - name: Install sqlite3 CLI
+        run: |
+          if ! command -v sqlite3 >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y sqlite3
+          fi
       # Conditional irrigation regression harnesses. Keep the executable
       # boundary validator beside the local positive/negative fixture test;
       # osi-server CI separately validates the production PostgreSQL export.
@@ -211,7 +414,8 @@ jobs:
       # SET_CHAMELEON_CONFIG, UPSERT_DEVICE_SOIL_DEPTHS): the receiver and the command
       # ledger on the seed schema, including a rejected or conflicting command that
       # must not block a successor at the same base, and the dispatch timeouts.
-      # bcm2712 only: verify-profile-parity.js above proves the mirror byte-identical.
+      # bcm2712 only: verify-profile-parity.js, run in verify-sync-flow-core, proves
+      # the mirror byte-identical.
       - name: WATERMARK protected command receiver and ledger
         run: |
           node --test conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-watermark-helper/commands.test.js \
@@ -256,69 +460,6 @@ jobs:
       # queue is bounded and new tail rows go out between repair batches.
       - name: History manifest paging
         run: node --test scripts/test-sync-history-manifest-paging.js
-      # The staged, digest-pinned command-ledger install in deploy.sh (activation
-      # after the schema migration, stale stage cleanup), the fetch list and the
-      # payload lifecycle. The pin check fails when a ledger, binding or installer
-      # change does not update its COMMAND_LEDGER_*_SHA256 in deploy.sh.
-      - name: Staged command-ledger deploy
-        run: |
-          node --test scripts/deploy-command-ledger-dependency.test.js \
-            scripts/deploy-fetch-list.test.js \
-            scripts/deploy-payload-lifecycle.test.js
-      # A deploy killed after any filesystem change of the payload activation
-      # leaves the old or the new payload complete, and its retry and rollback
-      # both activate a complete set (v0.8.2 review, S-1).
-      - name: Payload activation kill matrix
-        run: node --test scripts/deploy-payload-kill-matrix.test.js
-      # A deploy cut between its migration and its switch (#636, item 3): a
-      # cut after each of the ten commits, then the boot (held, or forward
-      # after the last), then the deploy run again, on a real database with
-      # the real migration runner.
-      - name: Cut during the migration
-        env:
-          OSI_BASELINE_RUNNER: node-sqlite
-        run: node --test --test-concurrency=1 scripts/deploy-cut-during-migration.test.js
-      # The same cuts after a ledger renumber (#759): the old line's 81 moved
-      # to 84, then 81 to 83 applied; each cut state, the boot, the deploy's
-      # exit path and the deploy run again.
-      - name: Cut after a ledger renumber
-        env:
-          OSI_BASELINE_RUNNER: node-sqlite
-        run: node --test --test-concurrency=1 scripts/deploy-renumbered-ledger-cuts.test.js
-      # The swap helpers of the v0.8.1 and v0.8.2 tags, read from git, on a
-      # gateway in the payloads/active layout: a downgrade ends complete.
-      - name: Payload layout downgrade
-        run: node --test scripts/deploy-payload-downgrade.test.js
-      # Gateway records deploy.sh keeps outside the payload: the reported
-      # firmware version, which follows the active payload through activation
-      # and every rollback, and the
-      # osi-bootstrap service enabled on a stock gateway OS install.
-      - name: Deploy gateway setup
-        run: node --test scripts/test-deploy-gateway-setup.js
-      # NEW-23: a gateway on a stock base gets its osi-server configuration
-      # from the image's own defaults before anything is replaced.
-      - name: Deploy osi-server configuration
-        run: node --test scripts/test-deploy-osi-server-config.js scripts/test-deploy-root-password-warning.js
-      # Only the commands both gateway bases carry (NEW-27: no stat on
-      # either): deploy.sh's command check, no absent command or tr
-      # character class on the gateway side, and the second-deploy and
-      # retry paths run with a PATH holding only the bases' commands.
-      - name: Gateway base commands
-        run: node --test --test-concurrency=1 scripts/test-deploy-gateway-commands.js
-      # NEW-29: the image's first-boot Tailscale script keeps every letter of
-      # the join key (no tr character class on the gateway bases).
-      - name: Tailscale first-boot join key
-        run: node --test scripts/test-tailscale-init-authkey.js
-      # The first-boot access point file waits a bounded time for the radio,
-      # exits 1 (so OpenWrt keeps it for the next boot) when the radio is not
-      # there, leaves a configured SSID alone, and configures once.
-      - name: First-boot access point defaults
-        run: node --test scripts/test-ap-uci-defaults.js
-      # The OSI copy of the tailscale init time-limits the cleanup at boot and
-      # starts the service last. deploy.sh replaces the package file only
-      # while it still is the 1.80.3-r1 file, and never restarts the service.
-      - name: Tailscale boot init
-        run: node --test --test-concurrency=1 scripts/test-tailscale-init.js scripts/test-deploy-tailscale-init.js
       # TEKTELIC Kiwi and Clover: chirpstack-bootstrap.js puts the Tektelic codec
       # on the Kiwi profile and gives the Clover its own profile with it instead
       # of aliasing the codec-less field-tester profile; --repair-soil-profiles
@@ -384,7 +525,7 @@ jobs:
       # both directions of position-unknown degradation. This is a node:test file
       # under osi-radio-helper/, not a scripts/ wrapper, so it needs its own step.
       # bcm2712 only: verify-profile-parity.js, chained by verify-sync-flow.js
-      # above, already proves the bcm2709 copy is byte-identical.
+      # in verify-sync-flow-core, already proves the bcm2709 copy is byte-identical.
       - name: Field tester reply encoder
         run: node --test conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-radio-helper/fieldtester.test.js
       # Parse-checks every function node's func/initialize/finalize in all
@@ -512,3 +653,37 @@ jobs:
           set -o pipefail
           node scripts/test-sync-history-schema.js 2>&1 | tee /tmp/schema.out
           grep -qx 'OK sync history schema base seed + history migration' /tmp/schema.out
+      # The X3 squash proof runs its gates in a fresh clone of its own.
+      - name: X3 zone environment squash proof
+        run: node scripts/test-x3-zone-env-squash.js
+  verify-sync-flow:
+    # always(): without it a failed part would skip this job, and GitHub
+    # counts a skipped required check as passed.
+    if: ${{ always() }}
+    needs:
+      - verify-sync-flow-core
+      - verify-sync-flow-scripts
+      - verify-sync-flow-x3
+      - verify-sync-flow-deploy
+      - verify-sync-flow-cuts
+      - verify-sync-flow-regressions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: none
+    steps:
+      - name: Every part succeeded
+        env:
+          CORE: ${{ needs.verify-sync-flow-core.result }}
+          SCRIPTS: ${{ needs.verify-sync-flow-scripts.result }}
+          X3: ${{ needs.verify-sync-flow-x3.result }}
+          DEPLOY: ${{ needs.verify-sync-flow-deploy.result }}
+          CUTS: ${{ needs.verify-sync-flow-cuts.result }}
+          REGRESSIONS: ${{ needs.verify-sync-flow-regressions.result }}
+        run: |
+          test "$CORE" = success
+          test "$SCRIPTS" = success
+          test "$X3" = success
+          test "$DEPLOY" = success
+          test "$CUTS" = success
+          test "$REGRESSIONS" = success

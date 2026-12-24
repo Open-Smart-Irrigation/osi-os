@@ -20,7 +20,8 @@
 // - a rollback before the switch began (deploy.sh's exit handler after a
 //   failure between the Node-RED stop and the switch);
 // - the resume step, from every state the forward switch left in a window.
-const test = require('node:test');
+const { splitTests } = require('./helpers/split-tests');
+const test = splitTests(require('node:test'));
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
