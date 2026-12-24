@@ -41,7 +41,7 @@ jobs:
           # tests run exits 0 too, so each step also asks for the number of tests it had when this was written.
           if grep -E '\.\.\. skipped|^Ran 0 tests' "$OSI_TEST_SCRATCH/gates.log"; then exit 1; fi
           grep -x OK "$OSI_TEST_SCRATCH/gates.log"
-          [ "$(sed -n 's/^Ran \([0-9]*\) tests in .*/\1/p' "$OSI_TEST_SCRATCH/gates.log")" -ge 267 ]
+          [ "$(sed -n 's/^Ran \([0-9]*\) tests in .*/\1/p' "$OSI_TEST_SCRATCH/gates.log")" -ge 271 ]
       - name: Gate 4, card import
         working-directory: tools/go-image
         run: |

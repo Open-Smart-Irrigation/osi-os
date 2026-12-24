@@ -85,6 +85,7 @@ class Bench:
         self.daily_boot = None                  # the boot in which the daily opening was asked for
         self.daily_first = 0                    # the frames before it
         self.starts, self.checks = {}, {}       # later boots: the day of the first look, times that 06:00 passed
+        self.air = None                         # gate6.air_count at the start of this boot; a cut takes the last lines of the log
 
     def remember(self):
         """Note the rows that are old enough to be on the card."""
@@ -99,8 +100,15 @@ class Bench:
         up = gatelib.wait_api(self.vm)
         if up:
             self.look_at_clock()
-        tune_in(self.vm, (self.valve, self.sensor))
+        self.tune_in(up)
         return up
+
+    def tune_in(self, up=True):
+        tune_in(self.vm, (self.valve, self.sensor))
+        self.air = gate6.air_count(self.vm, self.valve) if up else None
+
+    def lost_on_air(self):
+        return self.air and gate6.lost_on_air(self.vm, self.valve, self.air)
 
     def look_at_clock(self):
         """Count the times that 06:00 passed in this boot since the first look, which comes when the dashboard server
@@ -384,7 +392,7 @@ def cut_opening(bench, name):
         if valve_got(valve, WINDOW, (port, frame)):
             break
     else:
-        raise NotJudged('the simulated valve did not receive the open')
+        raise NotJudged('the simulated valve did not receive the open; ' + (bench.lost_on_air() or 'no frame was lost on the way'))
     opened = time.monotonic()
     bench.cut()
     gate.fact(f'{name}: moment', f'the valve had received the open {valve.frames[-1]}')
@@ -497,7 +505,9 @@ def judge_opening(bench, name, first):
     except NotJudged:
         one_opening(bench, name, first, delivered=False)
         raise
-    one_opening(bench, name, first)
+    if lost := bench.lost_on_air():
+        gate.cannot_judge(f'{name}: the valve gets the opening once', lost)
+    one_opening(bench, name, first, delivered=not lost)
     records = records_of(bench.vm, name)
     if records:
         gate.check(f'{name}: the gateway knows of one open', len(records) == 1, records)
@@ -514,6 +524,8 @@ def judge_run(bench):
     try:
         valve.listen(JOIN_DRAIN_WINDOW)     # the radio can send a frame this late
         gate6.deliver_queue(bench.vm, valve)
+        if lost := bench.lost_on_air():
+            raise NotJudged(lost)
         delivered = True
     finally:        # what was seen is red, also when more could not be heard
         others = [f for f in valve.frames if f[1] in gate6.COMMAND_PORTS]
@@ -523,7 +535,7 @@ def judge_run(bench):
             others = [f for f in others if f not in frames]
             if bench.daily_again(name, frames[1:]):
                 gate.cannot_judge(f'whole run: no second {name}', f'{frames}; {CHECKED_AGAIN}')
-            elif delivered or frames[1:]:
+            elif delivered and frames or frames[1:]:
                 gate.check(f'whole run: no second {name}', not frames[1:], f'{frames}{explained(bench, frames[1:])}')
         if delivered or others:
             gate.check('whole run: no command but the openings', not others, f'{others}{explained(bench, others)}')
@@ -619,12 +631,12 @@ def five_kills(bench):
     gate.fact(f'{name}: limit', f'{KILLS} kills must fall within {KILL_SECONDS} s; an image that waits about 13 s or '
                                 'more before it starts the service again cannot be judged')
     # Each line: uptime of the kill, killed process, new process or -, uptime of its appearance.
-    code, out = ask(vm, 'five kills', UP + f"""old=$(pidof osi-edge)
+    code, out = ask(vm, 'five kills', gatelib.MAIN_PID + UP + f"""old=$(main_pid)
 for i in $(seq 1 {KILLS}); do
     case "$old" in ''|*[!0-9]*) exit 4 ;; esac
     at=$(up); kill -9 "$old" || exit 5
     end=$(( $(secs) + {RETURN_SECONDS} ))
-    while new=$(pidof osi-edge); [ -z "$new" ] || [ "$new" = "$old" ]; do
+    while new=$(main_pid); [ -z "$new" ] || [ "$new" = "$old" ]; do
         [ "$(secs)" -lt "$end" ] || {{ echo "$at $old - $(up)"; exit 0; }}
         sleep 1
     done
@@ -651,9 +663,9 @@ done""", 2*KILLS*RETURN_SECONDS + 100)
 
 def stays_up(gate, vm, name, pid):
     """The process that came back last is still the same one, and answers, over the whole time."""
-    code, out = ask(vm, 'stays up', f"""end=$(( $(cut -d. -f1 /proc/uptime) + {WATCH_SECONDS} )); n=0
+    code, out = ask(vm, 'stays up', gatelib.MAIN_PID + f"""end=$(( $(cut -d. -f1 /proc/uptime) + {WATCH_SECONDS} )); n=0
 while [ "$(cut -d. -f1 /proc/uptime)" -lt "$end" ]; do
-    now=$(pidof osi-edge)
+    now=$(main_pid)
     [ "$now" = {pid} ] || {{ echo "process ${{now:-none}} instead of {pid} after $n readings"; exit 1; }}
     http=$(curl -s --max-time 10 -o /dev/null -w '%{{http_code}}' http://127.0.0.1:1880/api/me)
     [ "$http" = 401 ] || {{ echo "HTTP $http after $n good readings"; exit 1; }}
@@ -671,7 +683,7 @@ def late_broker(bench):
     gatelib.restarted(vm)
     # The console answers before the init scripts run (procd, state.c: askconsole before sysinit). mosquitto starts
     # at S80 and osi-edge at S99: the broker is stopped in between, so osi-edge never sees it.
-    code, out = ask(vm, 'late broker', UP + f"""end=$(( $(secs) + 300 ))
+    code, out = ask(vm, 'late broker', gatelib.MAIN_PID + UP + f"""end=$(( $(secs) + 300 ))
 until pidof mosquitto >/dev/null; do [ "$(secs)" -lt "$end" ] || exit 4; sleep 1; done
 /etc/init.d/mosquitto stop
 while pidof mosquitto >/dev/null; do [ "$(secs)" -lt "$end" ] || exit 5; sleep 1; done
@@ -681,7 +693,7 @@ until pidof osi-edge >/dev/null || [ "$(secs)" -ge "$end" ]; do sleep 1; done
 first=$(up); end=$(( ${{first%.*}} + {BROKER_DELAY} )); seen=; last=
 while [ "$(secs)" -lt "$end" ]; do
     pidof mosquitto >/dev/null && exit 6
-    now=$(pidof osi-edge); [ "$now" = "$last" ] || seen="$seen ${{now:-none}}"
+    now=$(main_pid); [ "$now" = "$last" ] || seen="$seen ${{now:-none}}"
     last=$now; sleep 1
 done
 /etc/init.d/mosquitto start
@@ -695,7 +707,7 @@ echo "$first $(up)$seen\"""", 1500)
     first, there, *seen = out.split()
     gate.fact(f'{name}: seconds from the first start of osi-edge to the broker', round(float(there) - float(first)))
     gate.fact(f'{name}: osi-edge processes seen in that time', seen)
-    tune_in(vm, (bench.valve, bench.sensor))
+    bench.tune_in()
     before = readings(vm)
     try:
         # Not before: without the broker osi-edge starts no timer, so a 06:00 in that time explains no opening.
