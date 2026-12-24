@@ -9080,7 +9080,7 @@
       "entry": {
         "kind": "timer",
         "name": "fan-thermal-safety",
-        "go": "edge/go/cmd/osi-edge/gateway_health.go:55",
+        "go": "edge/go/cmd/osi-edge/gateway_health.go:60",
         "goExcerpt": "func (b *backend) gatewayHealthSampleTick(ctx context.Context) error {"
       },
       "effects": [

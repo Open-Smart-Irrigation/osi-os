@@ -30,10 +30,15 @@ import (
 
 const (
 	// healthRollupCron is the inject node's id.
-	healthRollupCron    = "gateway-health-rollup-tick"
-	healthThrottledPath = "/sys/devices/platform/soc/soc:firmware/get_throttled"
-	healthWriteTimeout  = 10 * time.Second
+	healthRollupCron   = "gateway-health-rollup-tick"
+	healthWriteTimeout = 10 * time.Second
 )
+
+// Pi 4 uses soc:firmware; Pi 5 on kernel 6.12 uses soc@107c000000:firmware.
+var healthThrottledPaths = []string{
+	"/sys/devices/platform/soc/soc:firmware/get_throttled",
+	"/sys/devices/platform/soc@107c000000/soc@107c000000:firmware/get_throttled",
+}
 
 const healthInsertSQL = "INSERT INTO gateway_health_samples (gateway_device_eui, sampled_at, cpu_temp_c, mem_percent, load_1, load_5, load_15, fan_value, throttled) VALUES (?,?,?,?,?,?,?,?,?)"
 
@@ -88,10 +93,8 @@ func (b *backend) persistGatewayHealth(ctx context.Context) {
 	if available, reading := b.fan.stats(); available && reading.value.Kind == jsvalue.Number {
 		fan = reading.value.Num
 	}
-	if text, ok := healthSysfs("throttle", healthThrottledPath); ok {
-		if bits, ok := healthThrottled(text); ok {
-			throttled = bits
-		}
+	if bits, ok := healthReadThrottled(); ok {
+		throttled = bits
 	}
 	sampledAt := jsdate.ISOString(eventTraceNow())
 
@@ -118,6 +121,17 @@ func healthSysfs(what, path string) (string, bool) {
 		return "", false
 	}
 	return jsvalue.Trim(string(data)), true
+}
+
+// healthReadThrottled tries the Pi 4 firmware path first, then the Pi 5
+// kernel 6.12 path. Absence of both is silent and stores NULL.
+func healthReadThrottled() (int64, bool) {
+	for _, path := range healthThrottledPaths {
+		if text, ok := healthSysfs("throttle", path); ok {
+			return healthThrottled(text)
+		}
+	}
+	return 0, false
 }
 
 // healthThrottled is the firmware's hexadecimal throttle bitfield.
