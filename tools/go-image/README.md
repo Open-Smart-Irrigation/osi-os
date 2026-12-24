@@ -42,6 +42,8 @@ Gates 2, 5, 6 and 7 copy `/data/log/osi-system.log` and its rotated `.old` file 
 
 These gates link the gateway to the test server over plain HTTP on its own loopback, which nginx in the guest passes on. For that they add one nginx file and set `osi-server.cloud.allow_private_target` from 0 to 1. Both changes are in `allowed_changes` as `test link`, and the gate ends with exit 4 at best, "pass with test link". Such a run does not prove the real cloud connection; only gate 3 does. The changed card is deleted after the run and is no input for another gate. Rewritten device profiles are not part of this: they stay in `deviations`, so gates 6 and 7 cannot pass with them.
 
+Gate 5 stages a second row for the seven short timers that matter for water and data, once their first trace is there: a timer that fires once and stops is red. The other timers are judged by one firing. The host tests compare the interval of every timer with the flows of 0.9.
+
 Gates 6 and 7 also need `--open-rule`. It says which rule holds for an opening whose record or answer an interruption removed: `before` when the image does not have the Go change that stores an opening safely before it is sent, or the full commit of that change when it has it. Without the option the gates end with exit 2.
 
 A second opening after a cut is red under every value. With `before` the result adds the reason: it is expected on the first image, because the durable opening comes with Go batch 2. Only openings from the cloud and from schedules get that reason, because `osi-edge` can send them again by itself. No code repeats an opening by hand or by the local timed action. If such a repeat or any foreign frame is among the frames too many, the result says that batch 2 does not explain it.

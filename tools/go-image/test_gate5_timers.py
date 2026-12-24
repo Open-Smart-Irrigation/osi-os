@@ -1,6 +1,7 @@
 """Host tests of gate 5. No emulator: guest scripts run in sh on a copy of the 0.9 seed database."""
 import contextlib
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -16,6 +17,7 @@ from gatelib import NotJudged
 import gate5_timers as gate5
 
 SEED = Path(__file__).resolve().parents[2]/('conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/db/farming.db')
+REPO = Path(__file__).resolve().parents[2]
 SOURCES = Path(__file__).resolve().parents[2]/'edge/go/cmd/osi-edge'
 
 
@@ -100,7 +102,7 @@ EFFECTS = {
     'fan-thermal-safety': "INSERT INTO gateway_health_samples(gateway_device_eui,sampled_at) VALUES('x','1'),('x','2');",
     'strega-reconciliation-tick': "UPDATE devices SET target_state='CLOSED' WHERE deveui='A840410000000004';",
     'sdi12-recipe-poll-inject': "UPDATE sdi12_recipe_deployments SET last_error_code='queueing_interrupted';",
-    'valve-once-tick': "UPDATE valve_schedules SET once_state='SKIPPED' WHERE schedule_uuid='gate5-once';",
+    'valve-once-tick': "UPDATE valve_schedules SET once_state='SKIPPED' WHERE schedule_uuid LIKE 'gate5-%once';",
     'weather-provider-tick': "INSERT INTO weather_locations(location_key,provider,latitude,longitude,last_fetch_at) "
                              "VALUES('a','open_meteo',1,1,'x');",
     'conditional-due-tick': "INSERT INTO irrigation_runtime_state(singleton_id,last_trusted_tick_at) VALUES(1,'x');",
@@ -156,6 +158,28 @@ class Registry(unittest.TestCase):
                 # A first firing of 0 means after one period.
                 self.assertEqual(timer.first, self.seconds(first) or timer.period, timer.name)
 
+    def test_every_interval_is_that_of_0_9(self):
+        """Name by name against the timers in the flows of 0.9; so the source has them too (test above)."""
+        names = json.loads((REPO/'edge/harness/timers.json').read_text())
+        flows = json.loads((REPO/'conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/flows.json').read_text())
+        nodes = {n['id']: n for n in flows if n['type'] == 'inject'}
+        for timer in gate5.TIMERS:
+            node = nodes[names.get(timer.name, {'node-red': timer.name})['node-red']]
+            self.assertFalse(node.get('d'), timer.name)
+            if timer.name == 'daily-schedule-0600':     # armed in the flow, in the farm's time zone, not by the inject node
+                self.assertEqual((node['repeat'], node['crontab'], names[timer.name]['cadence']), ('', '', 'cron 00 06 * * *'))
+            elif timer.daily:
+                minute, hour, *rest = node['crontab'].split()
+                self.assertEqual((f'{int(hour):02}:{int(minute):02}', rest), (timer.daily, ['*'] * 3), timer.name)
+            else:
+                first = float(node['onceDelay']) if node['once'] else float(node['repeat'])
+                self.assertEqual((float(node['repeat']), first), (timer.period, timer.first), timer.name)
+
+    def test_the_short_timers_for_water_and_data_must_repeat(self):
+        self.assertEqual({t.name for t in gate5.TIMERS if t.again}, {
+            'valve-once-tick', 'conditional-due-tick', 'valve-observe-tick', 'valve-clock-tick',
+            'sync-outbox-flush', 'command-ack-flush', 'sync-history-batch'})
+
     def test_every_daily_time_falls_in_a_phase(self):
         for timer in gate5.TIMERS:
             self.assertEqual(sum(timer.daily in times for _, times, _ in gate5.PHASES), 1, timer.name)
@@ -172,8 +196,9 @@ class Interval(GateCase):
             'service environment': (0, 'OSI_EDGE_DB\nDEVICE_EUI'), 'test route': (0, '{"message":"no"}'),
             'keep log': (0, ''), 'api up': (0, '')})
 
-    def run_gate(self, broken=(), late=()):
+    def run_gate(self, broken=(), late=(), once=()):
         begun = []
+        periods = {t.name: t.period for t in gate5.TIMERS if t.again}
 
         def start(_):
             begun.append(self.clock.now)
@@ -182,15 +207,17 @@ class Interval(GateCase):
         def rows(shell):
             for name, effect in EFFECTS.items():
                 due = {t.name: t.first for t in gate5.TIMERS}[name] + (400 if name in late else 0)
-                if begun and name not in broken and name not in done and self.clock.now - begun[0] >= due:
+                due += done[name] * periods.get(name, 0)
+                if begun and name not in broken and self.clock.now - begun[0] >= due and \
+                        done[name] <= (name in periods and name not in once):
                     self.vm.sql(effect)
-                    done.add(name)
+                    done[name] += 1
             del self.vm.answers['timer rows']
             try:
                 return self.vm.command(shell)
             finally:
                 self.vm.answers['timer rows'] = rows
-        done = set()
+        done = dict.fromkeys(EFFECTS, 0)
         self.vm.answers.update({'start service': start, 'timer rows': rows})
         gate5.judge_guest(self.gate, self.vm, None, self.PHASE)
         names = {t.name for t in gate5.TIMERS if t.daily == '' and not t.linked}
@@ -216,10 +243,17 @@ class Interval(GateCase):
     def test_the_result_says_per_timer_what_is_proven(self):
         self.run_gate()
         details = {c['name'].split()[1]: c['detail'] for c in self.gate.checks if c['name'].startswith('timer ')}
-        repeats = {name for name, detail in details.items() if 'two firings' in detail}
-        self.assertEqual(repeats, {'fan-thermal-safety'})
+        repeats = {name for name, detail in details.items() if 'so it repeats' in detail}
+        self.assertEqual(repeats, {'fan-thermal-safety', 'valve-once-tick', 'conditional-due-tick', 'valve-observe-tick',
+                                   'valve-clock-tick'})
         self.assertTrue(all('one firing, the interval is not proven' in detail
                             for name, detail in details.items() if name in EFFECTS and name not in repeats))
+
+    def test_control_a_timer_that_fires_once_and_stops_is_red(self):
+        names = ['conditional-due-tick', 'valve-clock-tick', 'valve-observe-tick', 'valve-once-tick']
+        self.assertCountEqual(self.run_gate(once=names), names)
+        self.assertEqual({c['detail'].rpartition('; ')[2] for c in self.gate.checks if c['name'].split()[1] in names},
+                         {'it did not fire again for a second row'})
 
     def test_a_dashboard_that_does_not_answer_after_the_start_is_not_judged(self):
         self.vm.answers['api up'] = (1, '')
@@ -301,7 +335,7 @@ class DailyAndLinked(GateCase):
                  ('GET', f'/api/v1/sync/gateways/{eui}/pending-commands'), ('POST', '/api/v1/sync/edge/history/batches'),
                  ('POST', f'/api/v1/sync/gateways/{eui}/command-acks'), ('POST', '/api/v1/sync/edge/history/manifests'),
                  ('POST', '/auth/refresh-sync'), ('GET', f'/api/v1/sync/gateways/{eui}/pending-commands')]
-        cloud = types.SimpleNamespace(received=[{'method': m, 'path': p} for m, p in paths])
+        cloud = types.SimpleNamespace(received=[{'method': m, 'path': p, 'at': 0} for m, p in paths])
         beat = f'devices/{eui}/heartbeat\n'
         self.vm.answers['timer messages'] = (0, beat + f'devices/{eui}/telemetry\n' + beat)
         self.assertEqual(gate5.observe(self.vm, linked, self.DAY, cloud=cloud, mqtt='/x'), {t.name for t in linked})
@@ -316,6 +350,28 @@ class DailyAndLinked(GateCase):
 
     def test_the_linked_stage_fits_the_seed(self):
         self.vm.sql(gate5.stage_sql(True))
+        for timer in gate5.TIMERS:
+            if timer.again:
+                self.vm.sql(gate5.second(timer).stage)
+        self.assertEqual(self.vm.sql("SELECT count(*) FROM command_ack_outbox WHERE command_id IN ('990001','990002')"), '2')
+
+    def test_a_second_request_counts_a_quarter_period_after_the_second_row(self):
+        """A burst of requests in one firing is no second firing."""
+        self.use_clock(gate5)
+        timers = [t for t in gate5.TIMERS if t.linked and t.again]
+        for gap, repeats in ((1, False), (30, True)):
+            cloud = types.SimpleNamespace(received=[])
+
+            def start(_):
+                for timer in timers:
+                    path = timer.traces[0][2].replace('[^/]+', 'x')
+                    cloud.received += [{'method': 'POST', 'path': path, 'at': self.clock.now + at} for at in (1, 1 + gap)]
+                return 0, ''
+            self.vm.answers.update({'start service': start, 'stage rows': (0, '')})
+            class Visible:
+                received = property(lambda _: [r for r in cloud.received if r['at'] <= self.clock.now])
+            seen, again = gate5.watch(self.vm, timers, self.DAY, 120, cloud=Visible())
+            self.assertEqual((set(seen), set(again)), ({t.name for t in timers}, {t.name for t in timers if repeats}))
 
 
 if __name__ == '__main__':

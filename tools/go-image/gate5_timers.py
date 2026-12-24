@@ -7,10 +7,12 @@ service and waits. The five daily timers need the guest clock: it is set to
 shortly before the time and the service is started then, because the calendar
 loop turns the wall clock into a monotonic delay when it arms
 (edge/go/cmd/osi-edge/calendar_loop.go). The heartbeat, the command poll and the
-health sample must come twice, which shows that they repeat. Every other timer
-is judged by one firing, and the result says so for each.
+health sample must come twice, which shows that they repeat. So must the short
+timers that matter for water and data: once their trace is there, a second row is
+staged beside the running service. The long and the daily timers are judged by one
+firing, and the result says so for each; the host tests compare their intervals with 0.9.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 import json
 import re
@@ -40,7 +42,8 @@ class Timer:
     ('log', regular expression) or ('request', method, path pattern) or
     ('mqtt', topic suffix); any one of the traces shows a firing. {day} is the
     staged date as 2027-01-10, {logday} as 2027/01/10. firings is how many of
-    them the trace needs.
+    them the trace needs. again is (old, new): the stage is run once more after the
+    first trace, with this change in it and in the traces, and has to be found again.
     """
     name: str
     source: str
@@ -51,6 +54,7 @@ class Timer:
     daily: str = ''
     linked: bool = False
     firings: int = 1
+    again: tuple = ()
 
 
 SYNC = '/api/v1/sync/'
@@ -74,19 +78,21 @@ TIMERS = (
         ('sql', "EXISTS(SELECT 1 FROM valve_schedules WHERE schedule_uuid='gate5-once' AND once_state='SKIPPED')"),),
         # Three hours late: the tick must skip it, so no frame is sent.
         "INSERT INTO valve_schedules(schedule_uuid,device_eui,kind,fire_at,duration_minutes,timezone,once_state) "
-        f"VALUES('gate5-once','{VALVE}','ONCE',strftime('%Y-%m-%dT%H:%M:%fZ','now','-3 hours'),1,'UTC','PENDING');"),
+        f"VALUES('gate5-once','{VALVE}','ONCE',strftime('%Y-%m-%dT%H:%M:%fZ','now','-3 hours'),1,'UTC','PENDING');",
+          again=('gate5-once', 'gate5-2nd-once')),
     Timer('weather-provider-tick', 'weather_provider_tick.go', 1800, 20, (
         ('sql', 'EXISTS(SELECT 1 FROM weather_locations WHERE last_fetch_at IS NOT NULL)'),),
         'DELETE FROM weather_locations;'),
     Timer('conditional-due-tick', 'conditional_due_tick.go', 60, 25, (
         ('sql', 'EXISTS(SELECT 1 FROM irrigation_runtime_state WHERE last_trusted_tick_at IS NOT NULL)'),),
-        'DELETE FROM irrigation_runtime_state;'),
+        'DELETE FROM irrigation_runtime_state;', again=('', '')),
     Timer('valve-observe-tick', 'valve_observe_tick.go', 60, 35, (
         ('sql', "EXISTS(SELECT 1 FROM valve_actuation_expectations WHERE expectation_id='gate5-observe' "
                 "AND trigger IS NOT NULL)"),),
         "INSERT INTO valve_actuation_expectations(expectation_id,device_eui,commanded_at,commanded_duration_seconds,"
         "expected_close_at,volume_source,reconciliation_state,created_at) "
-        f"VALUES('gate5-observe','{VALVE}',datetime('now'),60,datetime('now'),'none','OBSERVED_COMPLETE',datetime('now'));"),
+        f"VALUES('gate5-observe','{VALVE}',datetime('now'),60,datetime('now'),'none','OBSERVED_COMPLETE',datetime('now'));",
+          again=('gate5-observe', 'gate5-2nd-observe')),
     Timer('sdi12-archive-retention-tick', 'sdi12_retention.go', 60, 45, (
         # The row goes when the clock is trusted; after the clock was set by hand it is not, and the tick says so.
         ('sql', "NOT EXISTS(SELECT 1 FROM sdi12_transmissions WHERE raw_ascii='gate5')"),
@@ -97,7 +103,7 @@ TIMERS = (
         ('sql', f"EXISTS(SELECT 1 FROM valve_settings WHERE device_eui='{VALVE}' AND scheduler_status='ACTIVE')"),),
         "INSERT INTO valve_settings(device_eui,scheduler_status,skip_today_date) "
         f"VALUES('{VALVE}','SKIP_TODAY','2020-01-01') ON CONFLICT(device_eui) DO UPDATE SET "
-        "scheduler_status=excluded.scheduler_status,skip_today_date=excluded.skip_today_date;"),
+        "scheduler_status=excluded.scheduler_status,skip_today_date=excluded.skip_today_date;", again=('', '')),
     Timer('support-delivery-tick', 'support_delivery_tick.go', 300, 300, (
         ('sql', "EXISTS(SELECT 1 FROM improvement_requests WHERE request_uuid='gate5-support' "
                 "AND local_status='REJECTED')"),),
@@ -132,17 +138,17 @@ TIMERS = (
           "INSERT INTO sync_outbox(event_uuid,aggregate_type,aggregate_key,op,payload_json,occurred_at,"
           "gateway_device_eui) SELECT 'gate5-event','ZONE','gate5','ZONE_UPSERTED','{}',"
           "strftime('%Y-%m-%dT%H:%M:%fZ','now'),gateway_device_eui FROM sync_link_state WHERE peer_node='cloud';",
-          linked=True),
+          linked=True, again=('gate5-event', 'gate5-2nd-event')),
     Timer('sync-pending-commands', 'sync_jobs.go', 30, 20,
           (('request', 'GET', SYNC + r'gateways/[^/]+/pending-commands'),), linked=True, firings=2),
     Timer('sync-history-batch', 'sync_jobs.go', 30, 25, (('request', 'POST', SYNC + 'edge/history/batches'),),
           f"INSERT INTO device_data(deveui,recorded_at,ambient_temperature) "
-          f"VALUES('{SENSOR}',strftime('%Y-%m-%dT%H:%M:%fZ','now'),20.5);", linked=True),
+          f"VALUES('{SENSOR}',strftime('%Y-%m-%dT%H:%M:%fZ','now'),20.5);", linked=True, again=('20.5', '21.5')),
     Timer('command-ack-flush', 'sync_jobs.go', 30, 30, (
         ('request', 'POST', SYNC + r'gateways/[^/]+/command-acks'),),
         "INSERT INTO command_ack_outbox(command_id,payload_json,created_at) VALUES('990001',"
         "json_object('commandId',990001,'status','ACKED','result','APPLIED'),strftime('%Y-%m-%dT%H:%M:%fZ','now'));",
-        linked=True),
+        linked=True, again=('990001', '990002')),
     Timer('sync-history-manifest', 'sync_jobs.go', 300, 35, (
         ('request', 'POST', SYNC + 'edge/history/manifests'),),
         # Without a history segment there is nothing to compare and no request.
@@ -179,8 +185,16 @@ LATE_SECONDS = 180
 MQTT = '/tmp/gate5-mqtt'
 
 
-def observe(vm, timers, day, cloud=None, since=0, mqtt=''):
-    """One reading: the names among timers whose trace is there now."""
+def second(timer):
+    """The timer with the row and the traces of its second firing."""
+    def change(text):
+        return text.replace(*timer.again) if timer.again[0] else text
+    return replace(timer, stage=change(timer.stage),
+                   traces=tuple(tuple(map(change, t)) if t[0] == 'sql' else t for t in timer.traces))
+
+
+def observe(vm, timers, day, cloud=None, since=0, mqtt='', after=None):
+    """One reading: the names among timers whose trace is there now. after: from when on a request counts, by name."""
     fill = {'day': day, 'logday': day.replace('-', '/')}
     traces = [(timer.name, *trace) for timer in timers for trace in timer.traces]
     needed = {timer.name: timer.firings for timer in timers}
@@ -193,10 +207,10 @@ def observe(vm, timers, day, cloud=None, since=0, mqtt=''):
         log = ask(vm, 'timer log', "logread | grep -E 'osi-edge.*(rollups|analytics|SDI12)' | tail -n 200")[1]
         seen.update(name for name, pattern in lines if re.search(pattern, log))
     if cloud is not None:
-        paths = [(r['method'], r['path']) for r in cloud.received[since:]]
+        paths = [(r['method'], r['path'], r['at']) for r in cloud.received[since:]]
         seen.update(name for name, kind, *rest in traces if kind == 'request' and sum(
             method == rest[0] and re.fullmatch(rest[1] + '(/conditional-irrigation-v1)?', path) is not None
-            for method, path in paths) >= needed[name])
+            and at >= (after or {}).get(name, at) for method, path, at in paths) >= needed[name])
     if mqtt:
         topics = ask(vm, 'timer messages', f"cut -d' ' -f1 {mqtt}")[1].split()
         seen.update(name for name, kind, *rest in traces if kind == 'mqtt' and sum(
@@ -204,8 +218,8 @@ def observe(vm, timers, day, cloud=None, since=0, mqtt=''):
     return seen
 
 
-def judge(gate, timers, first_seen, linked):
-    """One check per timer. first_seen maps a name to seconds after the service start."""
+def judge(gate, timers, first_seen, linked, again=()):
+    """One check per timer. first_seen maps a name to seconds after the service start, again those of the second row."""
     for timer in timers:
         due = f'daily at {timer.daily}' if timer.daily else f'first firing due after {timer.first} s'
         name = f'timer {timer.name} fires by itself'
@@ -217,7 +231,10 @@ def judge(gate, timers, first_seen, linked):
         else:
             # Readings are 10 s apart and a loaded emulator is slow; a missed period is still seen.
             late = not timer.daily and after > timer.first + LATE_SECONDS
-            gate.check(name, not late, f'{due}; trace seen {after:.0f} s after the start; ' + (
+            once = bool(timer.again) and timer.name not in again
+            gate.check(name, not late and not once, f'{due}; trace seen {after:.0f} s after the start; ' + (
+                'it did not fire again for a second row' if once else
+                f'second row seen after {again[timer.name]:.0f} s, so it repeats' if timer.again else
                 'two firings, so it repeats' if timer.firings == 2 else 'one firing, the interval is not proven'))
 
 
@@ -243,7 +260,7 @@ exit 1""", 150)
 
 
 def stage(vm, rows):
-    must(vm, 'stage rows', f"sqlite3 -batch -bail -cmd '.timeout 5000' {DB} <<'SQL'\n{rows}\nSQL")
+    must(vm, 'stage rows', f"sqlite3 -batch -bail -cmd '.timeout 30000' {DB} <<'SQL'\n{rows}\nSQL")
 
 
 def next_day(vm):
@@ -252,17 +269,26 @@ def next_day(vm):
 
 
 def watch(vm, timers, day, seconds, **sources):
-    """Start the service and read until every timer has a trace or the time is over."""
+    """Start the service and read until every timer has its traces or the time is over: seconds to the first, to the second."""
     early = observe(vm, timers, day, **sources)
     if early:
         raise NotJudged(f'traces are there before the service starts: {", ".join(sorted(early))}')
     must(vm, 'start service', '/etc/init.d/osi-edge start')
-    began, seen = time.monotonic(), {}
-    while time.monotonic() - began < seconds and len(seen) < len(timers):
+    began, seen, again, waiting, after = time.monotonic(), {}, {}, [], {}
+    while time.monotonic() - began < seconds and (len(seen) < len(timers) or waiting):
         time.sleep(10)
         for name in observe(vm, [t for t in timers if t.name not in seen], day, **sources):
             seen[name] = time.monotonic() - began
-    return seen
+            timer = next(t for t in timers if t.name == name)
+            if timer.again:
+                waiting.append(second(timer))
+                stage(vm, waiting[-1].stage)
+                # One firing may send several requests; the next one is a period away.
+                after[name] = time.monotonic() + timer.period / 4
+        for name in observe(vm, waiting, day, after=after, **sources) if waiting else ():
+            again[name] = time.monotonic() - began
+            waiting = [t for t in waiting if t.name != name]
+    return seen, again
 
 
 def judge_guest(gate, vm, cloud, phases=PHASES):
@@ -271,7 +297,7 @@ def judge_guest(gate, vm, cloud, phases=PHASES):
         must(vm, 'listen', f"mosquitto_sub -v -t 'devices/#' >{MQTT} 2>/dev/null & sleep 2; pidof mosquitto_sub")
     day = next_day(vm)
     judged = [t for t in TIMERS if cloud is not None or not t.linked]
-    seen = {}
+    seen, again = {}, {}
     for clock, times, seconds in phases:
         restart_at(vm, f'{day} {clock}', stage_sql(cloud is not None) if '' in times else '')
         gate6.test_input(gate, f'osi-edge stopped, guest clock set to {day} {clock}'
@@ -279,13 +305,14 @@ def judge_guest(gate, vm, cloud, phases=PHASES):
         if cloud is not None:
             must(vm, 'empty messages', f': >{MQTT}')
             sources['since'] = len(cloud.received)
-        seen.update(watch(vm, [t for t in judged if t.daily in times], day, seconds, **sources))
+        for total, new in zip((seen, again), watch(vm, [t for t in judged if t.daily in times], day, seconds, **sources)):
+            total.update(new)
         if not gatelib.wait_api(vm):
             raise NotJudged(f'osi-edge does not answer after the start at {clock}')
         hooks_off(gate, vm, f'start at {clock}')
         log = gate.keep(gate.out/f'osi-edge-{clock.replace(":", "")}.log')
         log.write_text(ask(vm, 'keep log', 'logread | grep osi-edge | tail -n 400')[1] + '\n')
-    judge(gate, TIMERS, seen, cloud is not None)
+    judge(gate, TIMERS, seen, cloud is not None, again)
     if cloud is not None:
         gate6.same_service(gate, vm)
     gate.fact('seconds from the service start to the first trace', {k: round(v) for k, v in seen.items()})
