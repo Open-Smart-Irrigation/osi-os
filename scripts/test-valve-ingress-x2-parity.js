@@ -40,8 +40,8 @@ async function main() {
       const { stateOf } = require('./lib/valve-ingress-x2-renderer');
       const mode=stateOf(flows.find(n=>n.id===tc.id));
       const shipped=await execute(flows.find(n=>n.id===tc.id),tc,moduleRoot,mode==='rendered'?runAdapter:undefined);
-      const { comparable } = require('./lib/valve-ingress-x2-adapters');
-      assert.deepEqual(comparable(shipped,tc.name),comparable(before,tc.name),key+': shipped implementation differs');
+      const { comparable, expectedIngress } = require('./lib/valve-ingress-x2-adapters');
+      assert.deepEqual(comparable(shipped,tc.name),comparable(expectedIngress(before, tc),tc.name),key+': shipped implementation differs');
       let after = before;
       if (!baselineOnly) {
         let adapter = adapterFlows.find(node => node.id === tc.id);
@@ -49,15 +49,14 @@ async function main() {
           adapter = { ...adapter, func: adapter.func.replace('return x2Load.value.routeCommand', 'const out = x2Load.value.routeCommand') + '\nout[0].payload.data.duration_minutes = 999; return out;' };
         }
         after = await execute(adapter,tc,moduleRoot,runAdapter);
-        const { comparable } = require('./lib/valve-ingress-x2-adapters');
-        assert.deepEqual(comparable(after, tc.name), comparable(before, tc.name), key + ': extracted adapter differs');
+        assert.deepEqual(comparable(after, tc.name), comparable(expectedIngress(before, tc), tc.name), key + ': extracted adapter differs');
       }
       evidence.push({ profile, case: tc.name, before, after, identical: digest(after) === hash });
     }
   }
 
   writeEvidence({node:process.version,source:baseline.source,cases:evidence});
-  console.log(`X2 ${baselineOnly ? 'baseline' : 'differential'}: ${allCases.length} cases x 2 profiles, all identical (Node ${process.versions.node})`);
+  console.log(`X2 ${baselineOnly ? 'baseline' : 'differential'}: ${allCases.length} cases x 2 profiles, all match expected behavior (Node ${process.versions.node})`);
 }
 if (require.main === module) main().catch(error => { console.error(error); process.exitCode = 1; });
 module.exports = { baseline, allCases, digest, ROOT, FIXTURE };

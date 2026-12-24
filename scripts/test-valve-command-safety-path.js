@@ -537,6 +537,7 @@ test('a cancel for actuation A leaves actuation B pending, never queues B\'s ope
     const plan = Buffer.from([0x01, 0x02, 0x03]).toString('base64');
     const queue = [
       { id: 'q-a', fPort: 2, data: open, confirmed: false, isPending: false, isEncrypted: false },
+      { id: 'q-dry', fPort: 2, data: Buffer.from([0x40, 10]).toString('base64') },
       { id: 'q-plan', fPort: 10, data: plan, confirmed: false, isPending: false, isEncrypted: false },
       { id: 'q-b', fPort: 2, data: open, confirmed: false, isPending: false, isEncrypted: false },
     ];
@@ -555,7 +556,7 @@ test('a cancel for actuation A leaves actuation B pending, never queues B\'s ope
       'the plan push is queued again; B\'s open is never queued again');
     const ack = ackRows(db, 703)[0];
     assert.equal(ack.result, 'APPLIED');
-    assert.equal(ack.reason, 'dropped_opens=1 expectation_ids=702', 'the cloud ACK names the actuation whose open was taken out');
+    assert.equal(ack.reason, 'dropped_timed_closes=1; dropped_opens=1 expectation_ids=702', 'the cloud ACK names the actuation whose open was taken out');
   } finally {
     db.close();
   }

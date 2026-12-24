@@ -4,7 +4,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
 const {ROOT,FIXTURE,baseline,digest}=require('./test-valve-ingress-x2-parity');
 const {cases,assertBranch}=require('./lib/valve-ingress-x2-additive-cases');
 const {execute}=require('./lib/valve-ingress-x2-harness');
-const {adaptFlows,entryBridge,comparable}=require('./lib/valve-ingress-x2-adapters');
+const {adaptFlows,entryBridge,comparable,expectedIngress}=require('./lib/valve-ingress-x2-adapters');
 const file=path.join(FIXTURE,'additive-hashes.json');
 const {pinnedSource,assertOracleContent,ADDITIVE}=require('./lib/valve-ingress-x2-frozen');
 async function main(){
@@ -25,7 +25,7 @@ async function main(){
     const bridge=entryBridge(ingress,deps.osiLib),names=Object.keys(deps);
     return new Function(...names,node.func)(...names.map(k=>k==='osiLib'?bridge:deps[k]));
    });
-   assertBranch(tc,after,'shipped');assert.deepEqual(comparable(after,tc.name),comparable(before,tc.name),profile+'/'+tc.name);
+   assertBranch(tc,after,'shipped');assert.deepEqual(comparable(after,tc.name),comparable(expectedIngress(before, tc),tc.name),profile+'/'+tc.name);
    evidence.push({profile,case:tc.name,before,after});
   }
  }

@@ -75,8 +75,8 @@ function openSignatures(durationSeconds) {
   return out;
 }
 
-function itemSignature(item) {
-  if (!item || Number(item.fPort) !== OPEN_FPORT || item.isPending || item.isEncrypted) return null;
+function itemSignature(item, port = OPEN_FPORT) {
+  if (!item || Number(item.fPort) !== port || item.isPending || item.isEncrypted) return null;
   try { return Buffer.from(String(item.data || ''), 'base64').toString('hex'); }
   catch (_) { return null; }
 }
@@ -130,10 +130,10 @@ function droppedOpens(items, removed, active, target, eui, warn) {
   const ids = [];
   let count = 0;
   items.forEach((item, index) => {
-    if (removed(index) && isUnboundedMoveItem(item)) {
+    if (removed(index) && (isPermanentOpen(item) || isUnboundedMoveItem(item))) {
       count += 1;
       warn && warn('[valve-control] cancelActuation: the cancel of ' + target.expectation_id + ' on ' + eui +
-        ' took out a queued partial-opening or flushing downlink (fPort ' + Number(item.fPort) + '); it is not sent');
+        ' took out a queued permanent open, partial-opening or flushing downlink (fPort ' + Number(item.fPort) + '); it is not sent');
       return;
     }
     if (!removed(index) || !isOpenItem(item) || owners.get(index) === target.expectation_id) return;
@@ -175,6 +175,16 @@ async function resolveTarget(db, eui, expectationId) {
   if (cancellable.length === 0) return { error: 'no_active_actuation' };
   if (cancellable.length > 1) return { error: 'ambiguous_actuation', permanent: true, active: cancellable };
   return { target: cancellable[0], active: cancellable };
+}
+
+// A timed close reopens the valve after the dry interval. Match the exact
+// two-byte command with a nonzero duration, only on the timed action port.
+function isQueuedTimedClose(item) {
+  return /^(20|40|80)(?!00)[0-9a-f]{2}$/.test(itemSignature(item));
+}
+
+function isPermanentOpen(item) {
+  return itemSignature(item, 1) === '31';
 }
 
 // An open downlink of any duration: fPort 2, first byte 0x21, 0x41 or 0x81.
@@ -344,6 +354,7 @@ async function removeTargetDownlink({ eui, target, active, flushQueue, readQueue
     const flushed = await flushQueue(eui);
     return { scope: 'full_flush', flushed, kept: 0, lost: 0, dropped: null };
   }
+  const droppedTimedCloses = items.filter(isQueuedTimedClose).length;
   const index = targetItemId != null
     ? items.findIndex((item) => String(item.id) === String(targetItemId))
     : targetQueueIndex(items, active, target);
@@ -355,14 +366,15 @@ async function removeTargetDownlink({ eui, target, active, flushQueue, readQueue
     if (openSignatures(target.commanded_duration_seconds).size === 0 || opens > active.length) {
       warn && warn('[valve-control] cancelActuation: the cancelled open is not recognisable in the queue of ' + eui + '; flushing all of it');
       const flushed = await flushQueue(eui);
-      return { scope: 'full_flush', flushed, kept: 0, lost: 0, dropped: droppedOpens(items, () => true, active, target, eui, warn) };
+      return { scope: 'full_flush', flushed, kept: 0, lost: 0, droppedTimedCloses, dropped: droppedOpens(items, () => true, active, target, eui, warn) };
     }
     // The target's open has already been sent: nothing to take out.
     return { scope: 'not_queued', flushed: null, kept: items.length, lost: 0, dropped: { count: 0, expectationIds: [] } };
   }
   const flushed = await flushQueue(eui);
   const dropped = droppedOpens(items, (i) => i !== index, active, target, eui, warn);
-  const keep = items.filter((item, i) => i !== index && !item.isPending && !isOpenItem(item) && !isUnboundedMoveItem(item));
+  const keep = items.filter((item, i) => i !== index && !item.isPending && !isOpenItem(item) &&
+    !isUnboundedMoveItem(item) && !isPermanentOpen(item) && !isQueuedTimedClose(item));
   let kept = 0;
   let lost = 0;
   for (const item of keep) {
@@ -379,7 +391,7 @@ async function removeTargetDownlink({ eui, target, active, flushQueue, readQueue
       warn && warn('[valve-control] cancelActuation: could not queue an item again for ' + eui + ': ' + (e && e.message ? e.message : e));
     }
   }
-  return { scope: 'target_only', flushed, kept, lost, dropped };
+  return { scope: 'target_only', flushed, kept, lost, dropped, droppedTimedCloses };
 }
 
 async function emitRuntimeBestEffort(db, eui, warn) {
@@ -636,6 +648,7 @@ async function cancelActuationLocked({ db, deviceEui, expectationId, all, reason
     // Other actuations' opens this cancel took out of the queue (null: not known, the
     // queue could not be read). Their rows stay as they are.
     droppedOpens: queue.dropped,
+    ...(queue.droppedTimedCloses ? { droppedTimedCloses: queue.droppedTimedCloses } : {}),
     chirpstackQueueStatus: queue.flushed && queue.flushed.statusCode,
     outcome: 'cancelled',
     pending: false,
@@ -739,6 +752,7 @@ function cancelHttpResponse(result, deveui) {
       chirpstack_queue_status: r.chirpstackQueueStatus,
       queue_scope: r.queueScope,
       dropped_opens: r.droppedOpens,
+      ...(r.droppedTimedCloses ? { dropped_timed_closes: r.droppedTimedCloses } : {}),
       collateral,
       transport_uncertain: !!r.transport_uncertain,
       timestamp: r.timestamp,

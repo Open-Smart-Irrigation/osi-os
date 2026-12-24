@@ -40,4 +40,23 @@ function comparable(result, name) {
   normalize(copy);
   return copy;
 }
-module.exports = { adaptFlows, entryBridge, comparable, DIAGNOSTICS };
+// Keep the frozen observations intact. Only a previously successful local
+// timed close moves to the HTTP error wire. Compare every other effect.
+function expectedIngress(before, tc) {
+  if (!before.value?.[0]) return before;
+  const manual = tc.id === '83bb4a452dd9ae37' && before.msg.osi?.request?.action === 'CLOSE_FOR_DURATION';
+  const timed = tc.id === 'put-strega-timed-auth-fn' && before.msg._strega_timed_action === 'CLOSE';
+  if (!manual && !timed) return before;
+  function refused(original) {
+    const msg = { ...original, statusCode: 400, payload: {
+      code: 'timed_close_not_allowed', message: 'A timed close can reopen the valve. Use plain CLOSE instead.'
+    } };
+    if (manual) {
+      delete msg.osi;
+      delete msg.topic;
+    }
+    return msg;
+  }
+  return { ...before, msg: refused(before.msg), value: [null, refused(before.value[0])], clones: [null, refused(before.clones[0])] };
+}
+module.exports = { expectedIngress, adaptFlows, entryBridge, comparable, DIAGNOSTICS };
