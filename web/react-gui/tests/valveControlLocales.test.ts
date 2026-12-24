@@ -69,3 +69,11 @@ test('valve panel schedule help: approved English, every locale carries it, reti
   const luganda=read('lg');
   for(const key of PENDING_HUMAN_LUGANDA)assert.equal(luganda[key],english[key],`lg:${key} ships English until a human pass`);
 });
+
+test('the timed opening note names the plain close control in every locale', () => {
+  for (const locale of ['en', 'de-CH', 'es', 'fr', 'it', 'pt', 'lg']) {
+    const devices = JSON.parse(readFileSync(`public/locales/${locale}/devices.json`, 'utf8'));
+    assert.match(devices.stregaValve.quickActionNote, /\{\{closeButton\}\}/, locale);
+    assert.ok(read(locale)['settingsDialog.closeValve']?.trim(), locale);
+  }
+});

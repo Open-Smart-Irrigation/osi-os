@@ -363,3 +363,46 @@ func TestGatewayHealthBusyDatabase(t *testing.T) {
 		t.Fatalf("next sample: %s", rig.b.healthError)
 	}
 }
+
+func TestGatewayHealthThrottledPaths(t *testing.T) {
+	const (
+		pi4Path = "sys/devices/platform/soc/soc:firmware/get_throttled"
+		pi5Path = "sys/devices/platform/soc@107c000000/soc@107c000000:firmware/get_throttled"
+	)
+	cases := []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{
+			name:  "pi4_path",
+			files: map[string]string{pi4Path: "0x50005"},
+			want:  `["` + healthEUI + `",null,null,null,null,null,null,327685]`,
+		},
+		{
+			name:  "pi5_kernel_612_path",
+			files: map[string]string{pi5Path: "0x50005"},
+			want:  `["` + healthEUI + `",null,null,null,null,null,null,327685]`,
+		},
+		{
+			name:  "pi4_wins_over_pi5",
+			files: map[string]string{pi4Path: "0x1", pi5Path: "0x2"},
+			want:  `["` + healthEUI + `",null,null,null,null,null,null,1]`,
+		},
+		{
+			name:  "neither_present",
+			files: nil,
+			want:  `["` + healthEUI + `",null,null,null,null,null,null,null]`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newHealthRig(t)
+			for path, content := range tc.files {
+				rig.set(path, content)
+			}
+			rig.tick("fan-thermal-safety")
+			rig.expect(healthSampleRows, tc.want)
+		})
+	}
+}

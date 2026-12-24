@@ -161,7 +161,7 @@
     "actionClose": "Fechar",
     "failedToOpen": "Não foi possível abrir a válvula",
     "removeDeviceTitle": "Remover dispositivo",
-    "quickActionNote": "Agende uma abertura ou fecho pontual em segundos, minutos ou horas.",
+    "quickActionNote": "Esta ação abre a válvula durante o tempo escolhido. Para a fechar, use «{{closeButton}}» nas definições da válvula.",
     "seconds": "segundos",
     "minutes": "minutos",
     "hours": "horas",

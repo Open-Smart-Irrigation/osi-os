@@ -62,10 +62,9 @@ describe('dispatch guard for commands that open', () => {
     expect(put).not.toHaveBeenCalled();
 
     await devicesAPI.controlValve(eui, { action: 'CLOSE' });
-    await stregaAPI.setTimedAction(eui, { action: 'CLOSE', unit: 'minutes', amount: 2 });
     await stregaAPI.setPartialOpening(eui, { action: 'CLOSE', percentage: 50 });
     expect(post).toHaveBeenCalledTimes(1);
-    expect(put).toHaveBeenCalledTimes(2);
+    expect(put).toHaveBeenCalledTimes(1);
   });
 
   it('an opening command that times out starts the hold; a close that times out does not', async () => {

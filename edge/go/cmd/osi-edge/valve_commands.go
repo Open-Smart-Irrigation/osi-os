@@ -116,6 +116,13 @@ func (b *backend) commandValve(w http.ResponseWriter, r *http.Request, p params,
 		message(w, 400, refusal)
 		return
 	}
+	if action == valveTimedClose {
+		respond(w, 400,
+			jsvalue.Property("code", jsvalue.Str("timed_close_not_allowed")),
+			jsvalue.Property("message", jsvalue.Str("A timed close can reopen the valve. Use plain CLOSE instead.")),
+		)
+		return
+	}
 	b.writes.RLock()
 	defer b.writes.RUnlock()
 	unlock, err := b.valves.lock(ctx, eui, r.Header.Get("X-OSI-Trace-Stimulus"))
