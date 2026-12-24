@@ -50,6 +50,7 @@ test_device_confidence=persisted
 test_link_eui=00:16:c0:00:00:01
 test_host=
 start_service
+service_started
 expect 'DEVICE_EUI=0016C001F1000001'
 expect 'DEVICE_EUI_CONFIDENCE=persisted'
 expect 'DEVICE_EUI_SOURCE=persisted'
@@ -84,6 +85,11 @@ for suffix in .osi-recovery .legacy-device-fk-repair.lock .legacy-device-fk-writ
     : > "$root/data/db/farming.db$suffix"
     if start_service; then
         printf 'FAIL: the %s hold allowed edge to start\n' "$suffix" >&2
+        exit 1
+    fi
+    # rc.common returns the status of this hook, not the one of start_service.
+    if service_started; then
+        printf 'FAIL: rc.common reports a start under the %s hold\n' "$suffix" >&2
         exit 1
     fi
     [ ! -e "$root/procd-open" ]
