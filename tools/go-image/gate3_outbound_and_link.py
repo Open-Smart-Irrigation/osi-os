@@ -130,11 +130,12 @@ def of_tailscale(text, servers):
 
     Its log upload looks up one name and, when nobody answers, asks the relay
     servers compiled into it (logpolicy.go, dnsfallback.go); it also asks the
-    router for a port mapping (portmapper.go). A lookup of its login server is
+    router for a port mapping (portmapper.go). The kernel's answer to its test
+    of its own network device comes with them. A lookup of its login server is
     not among them.
     """
     relay = re.fullmatch(r'TCP connection to (\S+):443', text)
-    return (text == f'name lookup log.tailscale.com at {capture.RESOLVER}'
+    return (text in (f'name lookup log.tailscale.com at {capture.RESOLVER}', capture.TUNNEL_ANSWER)
             or re.fullmatch(r'UDP \d+ to 192\.0\.2\.2:5351', text) is not None
             or relay is not None and relay[1] in servers)
 
@@ -263,8 +264,10 @@ def request_link(vm, cloud, label):
 
 def refused(gate, vm, cloud):
     """The image as shipped must not link to a server whose certificate nobody signed."""
-    if must(vm, 'path to test server', f'curl -sk -m 20 -o /dev/null -w "%{{http_code}}" {cloud_server.URL}/') != '404':
-        raise NotJudged('the guest does not reach the test server')
+    # Without its token the server refuses every path but the link.
+    code = must(vm, 'path to test server', f'curl -sk -m 20 -o /dev/null -w "%{{http_code}}" {cloud_server.URL}/')
+    if code != '401':
+        raise NotJudged(f'the guest does not reach the test server: HTTP {code}')
     before = cloud.tls_failures
     status, answer = request_link(vm, cloud, 'link untrusted')
     # The guest has its answer a moment before the server's thread counts the broken handshake.

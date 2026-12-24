@@ -840,7 +840,11 @@ class Gate3(Case):
         self.assertEqual(self.outbound(**{'clean state': '0/1/0'}), 2)
 
     RELAY = '104.248.8.210'
-    THEIRS = [lookup('log.tailscale.com'), tcp(ME, RELAY, 443, 2), udp(ME, '192.0.2.2', 5351)]
+    # The answer of the kernel as the third run of 24 December captured it.
+    PROBE = bytes.fromhex('0b000e63000000004500005600000000000629126464646464646464000000000000000100000001'
+                          '50100bb891d90000') + b'tailscale-probe-tun-gro' * 2
+    THEIRS = [lookup('log.tailscale.com'), tcp(ME, RELAY, 443, 2), udp(ME, '192.0.2.2', 5351),
+              ip4(ME, '100.100.100.100', 1, PROBE)]
 
     def tailscale(self, state='NeedsLogin', runs=False, calls=THEIRS, before=(), **changes):
         vm = StandInGuest({'clean state': '0/0/0', 'time servers': TIME, 'watch': '', 'default route': 'default',
@@ -861,7 +865,7 @@ class Gate3(Case):
         self.assertEqual(self.tailscale(), 0, self.result)
         self.assertEqual(self.result['facts']['calls of the tailscaled the harness started'],
                          {'name lookup log.tailscale.com at 192.0.2.3': 1, 'TCP connection to 104.248.8.210:443': 1,
-                          'UDP 5000 to 192.0.2.2:5351': 1})
+                          'UDP 5000 to 192.0.2.2:5351': 1, capture.TUNNEL_ANSWER: 1})
         self.assertEqual([a['kind'] for a in self.result['allowed_changes']], ['agreed'])
         self.assertLess(self.steps.index('outbound control'), self.steps.index('start tailscaled'))
 
@@ -880,7 +884,13 @@ class Gate3(Case):
                 'the log server at another resolver': lookup('log.tailscale.com', '203.0.113.1'),
                 'another address': tcp(ME, '203.0.113.7', 443, 2), 'a relay at another port': tcp(ME, self.RELAY, 80, 2),
                 'another port of the router': udp(ME, '192.0.2.2', 1900), 'port mapping elsewhere': udp(ME, '203.0.113.7', 5351),
-                'the farm cloud': lookup('cloud.example.com')}.items():
+                'the farm cloud': lookup('cloud.example.com'), 'a ping': ip4(ME, '100.100.100.100', 1, b'\x08' + self.PROBE[1:]),
+                'the probe itself': ip4(ME, '100.100.100.100', 6, self.PROBE[28:]),
+                'its answer to another address': ip4(ME, '203.0.113.7', 1, self.PROBE),
+                'an answer with another content': ip4(ME, '100.100.100.100', 1, self.PROBE[:-1] + b'x'),
+                'an answer with more content': ip4(ME, '100.100.100.100', 1, self.PROBE + b'x'),
+                'an answer about another address': ip4(ME, '100.100.100.100', 1, self.PROBE.replace(b'dddd', b'dddx', 1)),
+                }.items():
             with self.subTest(text):
                 self.assertEqual((self.tailscale(calls=[*self.THEIRS, frame]), self.red), (1, [name]))
         # Its own calls before it was started by the harness, or in an image that runs it anyway.
@@ -918,13 +928,19 @@ class Gate3(Case):
         with cloud_server.CloudServer(self.dir/f'server{self.runs}') as cloud:
             context = ssl.create_default_context(cadata=cloud.ca_pem.decode()) if trust else ssl.create_default_context()
 
-            def call(method, path, body=None):
+            def call(method, path, body=None, context=context, token=True):
                 plain = socket.create_connection(('127.0.0.1', cloud.port), 5)
                 link = http.client.HTTPConnection('unused')
                 with context.wrap_socket(plain, server_hostname=cloud_server.ADDRESS) as link.sock:
-                    link.request(method, path, json.dumps(body or {}), {'Authorization': f'Bearer {cloud.token}'})
+                    link.request(method, path, json.dumps(body or {}), {'Authorization': f'Bearer {cloud.token}'} if token else {})
                     reply = link.getresponse()
                     return reply.status, json.loads(reply.read())
+
+            def reached(script):
+                """curl -k: the server's own answer, not one this test makes up."""
+                url = script.split()[-1]
+                self.assertTrue(url.startswith(cloud_server.URL + '/'))
+                return str(call('GET', url[len(cloud_server.URL):], context=ssl._create_unverified_context(), token=False)[0])
             gateway = f'/api/v1/sync/gateways/{EUI}'
 
             linked = {}
@@ -967,7 +983,7 @@ class Gate3(Case):
                 for result in (client or [('ACKED', 'APPLIED')]):
                     call('POST', gateway + '/command-acks', {'acks': [
                         {'commandId': command['commandId'], 'status': result[0], 'result': result[1]}]})
-            vm = StandInGuest({'link': request, 'link untrusted': request, 'path to test server': '404',
+            vm = StandInGuest({'link': request, 'link untrusted': request, 'path to test server': reached,
                                'gateway eui': EUI, 'api up': '', 'login': server_login, 'zone': add_zone,
                                'zone ids': lambda s: f'{ZONE} {UUID}' if sent_sql(s).endswith(f"z.name='{zone['name']}'") else '',
                                'zone name': lambda s: zone['name'] if ZONE in s else '', 'after answer': '',
@@ -1067,7 +1083,9 @@ class Gate3(Case):
         self.assertEqual(self.link(trust=False, **{'link untrusted': '200\n{}'}), 1)
         # Refused, but the server never saw a handshake: some other error, no proof.
         self.assertEqual(self.link(trust=False, **{'link untrusted': '502\n'}), 1)
-        self.assertEqual(self.link(trust=False, **{'path to test server': '000'}), 2)
+        for code in ('000', '404', '502'):
+            self.assertEqual(self.link(trust=False, **{'path to test server': code}), 2)
+            self.assertEqual(self.open, [f'gate stopped: the guest does not reach the test server: HTTP {code}'])
 
 
 class HostShell:

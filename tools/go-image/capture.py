@@ -17,6 +17,11 @@ EMULATOR = ({b'\x52\x55' + ipaddress.ip_address(a).packed for a in OURS}
             | {b'\x52\x56\0\0\0' + bytes([n]) for n in (2, 3)})
 # Neighbour and router discovery, and the group reports that go with it.
 IPV6_NEIGHBOURS = {131, 132, 133, 134, 135, 136, 143}
+# At its start tailscaled 1.80.3 writes a TCP segment with this content and no time to live into
+# its own network device, from and to its service address, to see whether the kernel joins such
+# segments. The kernel answers that the time to live ran out, and the answer leaves by the default route.
+TUNNEL_ADDRESS, TUNNEL_PROBE = ipaddress.ip_address('100.100.100.100'), b'tailscale-probe-tun-gro' * 2
+TUNNEL_ANSWER = f"the kernel's answer to tailscaled's test of its own network device, to {TUNNEL_ADDRESS}"
 
 
 def frames(path):
@@ -100,6 +105,10 @@ def judge(frame, time_servers):
         if where in OURS and flags & 0x12 != 0x02:
             return 'local', 'TCP answer'
         return 'outbound', f'TCP connection to {where}:{port}'
+    if proto == 1 and target == TUNNEL_ADDRESS and segment[:2] == b'\x0b\0':
+        quoted, both = segment[8:], TUNNEL_ADDRESS.packed * 2
+        if (quoted[:1], quoted[9:10], quoted[12:20], quoted[40:]) == (b'\x45', b'\x06', both, TUNNEL_PROBE):
+            return 'outbound', TUNNEL_ANSWER
     if proto == 2 and target.version == 4 and target in ipaddress.ip_network('224.0.0.0/24'):
         return 'local', 'group report'
     if proto == 58 and segment[0] in IPV6_NEIGHBOURS and (target.is_link_local or where.startswith('ff02::')):
