@@ -265,11 +265,21 @@ jobs:
           node --test scripts/deploy-command-ledger-dependency.test.js \
             scripts/deploy-fetch-list.test.js \
             scripts/deploy-payload-lifecycle.test.js
+      # The kill matrix below and the cuts during the migration run as part
+      # files, side by side. This checks that every part exists exactly once
+      # and runs its share.
+      - name: Parts of the split test files
+        run: node --test scripts/helpers/split-tests.test.js
       # A deploy killed after any filesystem change of the payload activation
       # leaves the old or the new payload complete, and its retry and rollback
       # both activate a complete set (v0.8.2 review, S-1).
       - name: Payload activation kill matrix
-        run: node --test scripts/deploy-payload-kill-matrix.test.js
+        run: |
+          node --test --test-concurrency=4 \
+            scripts/deploy-payload-kill-matrix.part1of4.test.js \
+            scripts/deploy-payload-kill-matrix.part2of4.test.js \
+            scripts/deploy-payload-kill-matrix.part3of4.test.js \
+            scripts/deploy-payload-kill-matrix.part4of4.test.js
       # A deploy cut between its migration and its switch (#636, item 3): a
       # cut after each of the ten commits, then the boot (held, or forward
       # after the last), then the deploy run again, on a real database with
@@ -277,7 +287,12 @@ jobs:
       - name: Cut during the migration
         env:
           OSI_BASELINE_RUNNER: node-sqlite
-        run: node --test --test-concurrency=1 scripts/deploy-cut-during-migration.test.js
+        run: |
+          node --test --test-concurrency=4 \
+            scripts/deploy-cut-during-migration.part1of4.test.js \
+            scripts/deploy-cut-during-migration.part2of4.test.js \
+            scripts/deploy-cut-during-migration.part3of4.test.js \
+            scripts/deploy-cut-during-migration.part4of4.test.js
       # The same cuts after a ledger renumber (#759): the old line's 81 moved
       # to 84, then 81 to 83 applied; each cut state, the boot, the deploy's
       # exit path and the deploy run again.
