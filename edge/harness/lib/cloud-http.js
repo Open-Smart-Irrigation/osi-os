@@ -15,20 +15,21 @@
 //            { route, hang: true }      never answer; the client's timeout ends it
 //            delayMs                    wait this long before any of these
 //            "batchId": "{{batchId}}"   in a batches body: the id of the request
-//            hypothetical: "WHY"        a 200 on events or conditional that
-//                                       44d39fd2 does not give: it accepts a
-//                                       guarded batch without `capabilities`, or
-//                                       its body has supportedSyncCapabilities
+//            hypothetical: "WHY"        simulated peer state osi-server 059232c7
+//                                       (implemented() == true) does not send:
+//                                       events 200 with [] or no capabilities,
+//                                       conditional 200 with no capabilities, or
+//                                       conditional 503 to absent/null capabilities
 //
-// Response shapes come from osi-server main at 44d39fd2, paths below
+// Response shapes come from osi-server main at 059232c7, paths below
 // backend/src/main/java/org/osi/server/:
-//   pending  200  sync/EdgeSyncController.java:281-297 (protocol 2: 292-294),
-//                 sync/EdgeSyncService.java:4007 (batch), 3919-3934 (command);
+//   pending  200  sync/EdgeSyncController.java:291-307 (protocol 2: 302-304),
+//                 sync/EdgeSyncService.java:4008 (batch), 3920-3935 (command);
 //                 batch built at 997-1014; lease of 300 s
 //                 command/CommandLeaseService.java:92-93,120-136,204-213, only for
 //                 a command that has not expired (DeviceCommandRepository.java:
 //                 255-258,301-304)
-//            403  sync/EdgeSyncController.java:289-291, empty body
+//            403  sync/EdgeSyncController.java:299-301, empty body
 //            payload of an open: valve/ValveCommandController.java:109-126,
 //                 command/CommandService.java:369-373 and 445-458 (effect key,
 //                 five-minute expiry: 90), 1848-1854 (commandType); of a zone
@@ -39,39 +40,44 @@
 //                 command/CommandAckController.java:297-359; processed and
 //                 succeeded 290 and 361-365
 //            403  command/CommandAckController.java:281-283, empty body
-//   events   200  sync/EdgeSyncController.java:200-218,
+//   events   200  sync/EdgeSyncController.java:207-235 (protocol 2: 223-227,
+//                 results + supportedSyncCapabilities from
+//                 ConditionalIrrigationCapabilityProvider.java:17-19, always
+//                 ["conditional_irrigation_v1"] because implemented() is true),
 //                 sync/SyncEventBatchResponse.java:5,
 //                 sync/SyncEventResult.java:5-68 (every field always present)
 //                 reasons sync/SyncEventTxExecutor.java:432-662 (stale 517-524,
 //                 parent_missing 494 and 594), codes and classes
 //                 sync/SyncRejectionPolicy.java:12-22
-//            400  sync/EdgeSyncController.java:210-215, batch_too_large
-//            403  sync/EdgeSyncController.java:207-209, empty body
-//            429  security/RateLimitFilter.java:124-126
-//   conditional   sync/EdgeSyncController.java:108-119: 503 with an error body
-//                 unless the request lists the capability in `capabilities`
-//                 (sync/EdgeSyncService.java:3514-3522, capability/
-//                 ConditionalIrrigationCapabilityProvider.java:17-23), else as events
-//                 without the 429 (security/RateLimitFilter.java:85-93)
-//   bootstrap 200 sync/EdgeSyncController.java:162-197; every sent item is applied
+//            400  sync/EdgeSyncController.java:217-221, batch_too_large
+//            403  sync/EdgeSyncController.java:214-216, empty body
+//            429  security/RateLimitFilter.java:29-30,127
+//   conditional   sync/EdgeSyncController.java:114-126: 503 with an error body
+//                 when !implemented() or when a present (non-null) `capabilities`
+//                 list omits conditional_irrigation_v1 (EdgeSyncService.java:
+//                 3518-3526, ConditionalIrrigationCapabilityProvider.java:17-23);
+//                 absent or null `capabilities` is accepted. Protocol-2 200 replies
+//                 always list conditional_irrigation_v1; shares the 429 bucket
+//                 (security/RateLimitFilter.java:29-30,127)
+//   bootstrap 200 sync/EdgeSyncController.java:168-204; every sent item is applied
 //                 or rejected: sync/EdgeSyncService.java:277-523, 628-652 (item),
 //                 736 (tombstone); rejected item 3566-3587, migration 3899-3917
-//            400  sync/EdgeSyncController.java:128-132
-//            403  sync/EdgeSyncController.java:135-137,157,179,192, empty body
+//            400  sync/EdgeSyncController.java:135-139
+//            403  sync/EdgeSyncController.java:142-144,164,186,199, empty body
 //   bootstrapConditional   sync/EdgeSyncController.java:95-105: 503 unless
 //                 gatewayIdentity.syncCapabilities lists the capability, else as
 //                 bootstrap, whose answer always lists it
-//   batches  200  sync/EdgeSyncController.java:235, sync/history/
+//   batches  200  sync/EdgeSyncController.java:245, sync/history/
 //                 HistoryBatchResponse.java:5-50, built in sync/history/
 //                 EdgeHistoryIngestService.java:319-336; results and the acked
 //                 prefix 97-213, a refused batch 312-317, retry 259-297,
 //                 the order of the rows 104-108 and 343-368;
 //                 DUPLICATE and UPDATED HistoryRowTxExecutor.java:53-57,82
-//            403  sync/EdgeSyncController.java:232-234, empty body
-//   manifests 200 sync/EdgeSyncController.java:246, sync/history/
+//            403  sync/EdgeSyncController.java:242-244, empty body
+//   manifests 200 sync/EdgeSyncController.java:256, sync/history/
 //                 HistoryManifestResponse.java:5-20, built in sync/history/
 //                 HistoryManifestIngestService.java:59-63,80-114,137-141
-//            403  sync/EdgeSyncController.java:243-245, empty body
+//            403  sync/EdgeSyncController.java:253-255, empty body
 //   refresh  200  user/AuthController.java:217-220, record 351
 //            401  user/AuthController.java:117,128,144,155,200-201,214-215, and
 //            403  160-183,190,200-201,206,214-215; both with an empty body
@@ -267,8 +273,8 @@ const SUPPORT = {
 const contractFault = (r) => (r?.contract_version !== 1 ? 'invalid_contract_version'
   : !String(r.gateway_device_eui ?? '').trim() ? 'gateway_device_eui_required' : r.consent_public !== true ? 'consent_public_required' : null);
 function supportFits(b, request, status) {
-  // The source address is counted before the report is read; a 500 may come first too.
-  if (status >= 500 || b.reason === 'source_ip_daily_rate_limited') return false;
+  // The source address is counted before the report is read; a 500 or empty proxy status may come first too.
+  if (!b || status >= 500 || b.reason === 'source_ip_daily_rate_limited') return false;
   const fault = contractFault(request);
   if (status === 400 ? b.reason !== fault : fault) return `${status} ${b.reason || b.result} to a report ${fault ? 'with ' + fault : 'that meets the public contract'}`;
   return b.request_id !== undefined && b.request_id !== request.request_id && 'a work request that was not sent';
@@ -291,17 +297,36 @@ const duplicateOk = (b) => b.contract_version === 1 && b.result === 'duplicate' 
 const RATE_LIMIT = (b) => hasKeys(b, ['error']) && b.error === 'Too many requests. Please try again later.';
 const UNSUPPORTED = (b) => hasKeys(b, ['error']) && b.error === 'CONDITIONAL_IRRIGATION_UNSUPPORTED';
 // The guarded routes' own test (ConditionalIrrigationCapabilityProvider.java:
-// 20-23): does the request list the capability, in any case, but not trimmed?
+// 17-23): does the request list the capability, in any case, but not trimmed?
 const listsCapability = (list) => Array.isArray(list) && list.some((c) => typeof c === 'string' && c.toLowerCase() === 'conditional_irrigation_v1');
+const singletonCaps = (list) => JSON.stringify(list) === '["conditional_irrigation_v1"]';
 const guard = (status, list) => status in { 200: 1, 503: 1 } && listsCapability(list) !== (status === 200)
-  && `${status} to a guarded request ${status === 200 ? 'without' : 'with'} the capability; only a 200 may be marked "hypothetical"`;
+  && `${status} to a guarded request ${status === 200 ? 'without' : 'with'} the capability`;
+// EdgeSyncController.java:121-125 at 059232c7: /edge/events/conditional-irrigation-v1
+// runs before authorization (403), batch-size (400), and applyEvents (200), after
+// RateLimitFilter (429). Absent or null capabilities delegate to applyEvents; an
+// explicit non-null list lacking the capability gets 503 even if marked hypothetical.
+// Because implemented() is true, a 503 to absent/null capabilities requires hypothetical.
+const conditionalGuard = (status, list, hypothetical) => {
+  const explicitMissing = list !== undefined && list !== null && !listsCapability(list);
+  if (explicitMissing && [200, 400, 403].includes(status)) {
+    return `${status} to a guarded request whose capabilities list omits the capability`;
+  }
+  if (status === 503) {
+    if (listsCapability(list)) return '503 to a guarded request with the capability';
+    if ((list === undefined || list === null) && !hypothetical) {
+      return '503 to a guarded request without capabilities; mark hypothetical for simulated capability-off or pre-#525 peer';
+    }
+  }
+  return false;
+};
 
 // Per route: ok(body) judges a 200, others[status](body) any other answer with
 // a body, empty the refusals without one (default 403), problems the statuses
 // of an RFC 9457 body (default both). fits(body, request, status) says what is
 // wrong with this answer to the request that arrived, if anything.
 const EVENTS = { method: 'POST', path: /^\/api\/v1\/sync\/edge\/events$/,
-  ok: (b) => hasKeys(b, ['results']) && rows(b.results, EVENT_RESULT) && b.results.every(eventOk),
+  ok: (b) => hasKeys(b, ['results', 'supportedSyncCapabilities']) && rows(b.results, EVENT_RESULT) && b.results.every(eventOk) && singletonCaps(b.supportedSyncCapabilities),
   others: {
     400: (b) => hasKeys(b, ['error', 'maxEvents', 'receivedEvents']) && b.error === 'batch_too_large' && b.maxEvents === 100 && b.receivedEvents > 100,
     429: RATE_LIMIT,
@@ -317,8 +342,8 @@ const ROUTES = {
     ok: (b) => hasKeys(b, ['processed', 'succeeded', 'results']) && rows(b.results, ACK_RESULT) && acksOk(b) },
   events: EVENTS,
   conditional: { ...EVENTS, path: /^\/api\/v1\/sync\/edge\/events\/conditional-irrigation-v1$/,
-    others: { 400: EVENTS.others[400], 503: UNSUPPORTED },
-    fits: (b, request, status) => guard(status, request?.capabilities) },
+    others: { ...EVENTS.others, 503: UNSUPPORTED },
+    fits: (b, request, status, hypothetical) => conditionalGuard(status, request?.capabilities, hypothetical) },
   bootstrap: BOOTSTRAP,
   bootstrapConditional: { ...BOOTSTRAP, path: /^\/api\/v1\/sync\/edge\/bootstrap\/conditional-irrigation-v1$/,
     others: { ...BOOTSTRAP.others, 503: UNSUPPORTED },
@@ -354,7 +379,7 @@ function isProblem(status, b) {
 
 const ANSWER = ['route', 'status', 'body', 'drop', 'hang', 'delayMs', 'hypothetical'];
 
-// Throws unless osi-server at 44d39fd2 could give this answer.
+// Throws unless osi-server at 059232c7 could give this answer.
 function checkAnswer(a) {
   const route = !!a && typeof a.route === 'string' && Object.hasOwn(ROUTES, a.route) && ROUTES[a.route];
   if (!route) throw new Error('cloudHttp: unknown route in ' + JSON.stringify(a));
@@ -368,9 +393,13 @@ function checkAnswer(a) {
   if (!Number.isInteger(a.status)) throw new Error('cloudHttp: status is not a whole number: ' + JSON.stringify(a));
   let body = a.body;
   if (a.hypothetical !== undefined) {
-    const { supportedSyncCapabilities = [], ...rest } = body || {};
-    if (a.status !== 200 || !['events', 'conditional'].includes(a.route) || !Array.isArray(supportedSyncCapabilities)) throw new Error('cloudHttp: hypothetical marks a 200 on events or conditional, with or without a supportedSyncCapabilities list');
-    body = rest;
+    const emptyEvents = a.route === 'events' && a.status === 200 && hasKeys(body, ['results', 'supportedSyncCapabilities']) && JSON.stringify(body.supportedSyncCapabilities) === '[]';
+    const bareEvents = ['events', 'conditional'].includes(a.route) && a.status === 200 && hasKeys(body, ['results']);
+    const cond503 = a.route === 'conditional' && a.status === 503 && UNSUPPORTED(body);
+    if (!emptyEvents && !bareEvents && !cond503) {
+      throw new Error('cloudHttp: hypothetical marks only simulated capability-off or pre-#525 answers on events/conditional');
+    }
+    if (a.status === 200) body = { ...body, supportedSyncCapabilities: ['conditional_irrigation_v1'] };
   }
   const good = a.status === 200 ? body !== undefined && route.ok(body)
     : body === undefined ? [...(route.empty || [403]), ...PROXY].includes(a.status)
@@ -444,7 +473,7 @@ async function start({ port = 0 } = {}) {
     req.once('close', () => { reading.delete(req.socket); if (!req.complete) problem(at, `request body never ended: ${name}`); });
     req.on('end', () => {
       Object.assign(seen, bodyOf(Buffer.concat(chunks)));
-      const misfit = scripted && next.body && !next.hypothetical && ROUTES[next.route].fits?.(next.body, seen.body, next.status);
+      const misfit = scripted && !next.drop && !next.hang && ROUTES[next.route].fits?.(next.body, seen.body, next.status, next.hypothetical);
       if (misfit) problem(at, 'osi-server would not answer ' + misfit);
       const answer = scripted && next.body?.batchId === BATCH_ID ? { ...next, body: { ...next.body, batchId: seen.body?.batchId } } : next;
       if (!scripted) res.writeHead(501).end();

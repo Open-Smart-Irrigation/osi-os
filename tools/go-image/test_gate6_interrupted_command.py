@@ -120,8 +120,12 @@ class Cuts(GateCase):
         super().setUp()
         for tool in ('killall', 'kill'):
             self.vm.tool(tool, f'echo {tool} "$@" >>{self.vm.root}/signals')
-        self.vm.tool('pidof', 'echo 4711')
-        parent = mock.patch.object(gatelib, 'MAIN_PID', 'main_pid() { pidof osi-edge; }\n')
+        # 4712 is a helper that osi-edge has just started: pidof names it too, its parent is osi-edge.
+        self.vm.tool('pidof', 'echo 4712 4711')
+        for pid, over in ((4711, 1), (4712, 4711)):
+            (self.vm.root/f'proc/{pid}').mkdir(parents=True)
+            (self.vm.root/f'proc/{pid}/status').write_text(f'Name:\tosi-edge\nPPid:\t{over}\n')
+        parent = mock.patch.object(gatelib, 'MAIN_PID', gatelib.MAIN_PID.replace('/proc/', f'{self.vm.root}/proc/'))
         parent.start()
         self.addCleanup(parent.stop)
         # kill is built into the shell, so the scripts call the tool by path.
@@ -146,6 +150,11 @@ class Cuts(GateCase):
         self.command_on_its_way(5)
         self.assertEqual(gate6.cut_transport_open(self.vm, 5), 'ATTEMPTED|IN_PROGRESS|0')
         self.assertEqual(self.signals(), ['killall -STOP chirpstack', 'kill -9 4711', 'killall -CONT chirpstack'])
+
+    def test_the_answer_is_cut_in_the_main_process(self):
+        self.command_on_its_way(5, phase='ACCEPTED', ledger='APPLIED')
+        self.assertEqual(gate6.cut_answer_pending(self.vm, 5), 'ACCEPTED|APPLIED|0')
+        self.assertEqual(self.signals(), ['kill -9 4711'])
 
     def test_control_open_already_accepted_is_a_missed_cut(self):
         self.command_on_its_way(5, phase='ACCEPTED')
@@ -226,6 +235,21 @@ class Cuts(GateCase):
         self.assertEqual(self.flow(self.good, self.FRAMES), [])
         self.assertEqual(self.gate.unjudged, [{'name': 'the valve hears every frame',
                                                'reason': 'ChirpStack gave the radio 3 frame(s) and the simulated valve heard 0'}])
+
+    def test_the_lost_frame_of_a_cut_does_not_turn_its_answer_red(self):
+        frames = [f for f in self.FRAMES if f[2] != '4102']
+        agrees = 'answer pending: the answer agrees with the frames'
+        self.states = {'lost': 1}
+        self.assertEqual(self.flow(self.good, frames), [])
+        self.assertEqual([u['name'] for u in self.gate.unjudged], ['the valve hears every frame', agrees])
+        self.assertEqual(self.gate.code(), gatelib.UNJUDGED)
+        # Every frame was heard, so the answer is wrong.
+        self.states, self.gate.checks = {}, []
+        self.assertEqual(self.flow(self.good, frames), [agrees])
+        # A frame that was heard stays proof, whatever else was lost.
+        self.states, self.gate.checks = {'lost': 1}, []
+        self.assertEqual(self.flow(lambda cloud, command, cuts: put(cloud, answer('REJECTED_PERMANENT', status='NACKED',
+                                   commandId=command['commandId'])), self.FRAMES)[:1], [agrees])
 
     def test_control_osi_edge_stops_asking_after_the_restart(self):
         self.states = {'silent': True}
@@ -378,6 +402,11 @@ class Expiry(GateCase):
             with self.subTest(data), self.assertRaisesRegex(NotJudged, r'gave the radio 1 frame\(s\) and the simulated valve heard 0'):
                 self.run_expiry(forward=forward, drops=(data,))
 
+    def test_control_an_expired_open_that_was_heard_is_red_although_another_frame_was_lost(self):
+        count = iter([(5, 0), (7, 1), (7, 1), (8, 2)])
+        with mock.patch.object(gate6, 'air_count', lambda vm, valve: next(count)):
+            self.assertEqual(self.run_expiry(forward=False), ['open that expires in ChirpStack: 0 open frame(s)'])
+
     def test_the_log_of_the_card_is_read_for_the_frames_given_to_the_radio(self):
         log, line = self.root/'osi-system.log', 'x user.info chirpstack-mqtt-forwarder[4190]: '
         valve = mock.Mock(heard=3)
@@ -389,7 +418,9 @@ class Expiry(GateCase):
                     gate6.air_count(self.vm, valve)
             log.with_suffix('.log.old').write_text(line + 'Received downlink command, downlink_id: 1\n')
             log.write_text(line + 'Received downlink command, downlink_id: 2\n')
+            valve.listen.reset_mock()
             self.assertEqual(gate6.air_count(self.vm, valve), (2, 3))
+            valve.listen.assert_called_once_with(1)     # what is on the air already belongs to the count
             self.assertEqual(gate6.lost_on_air(self.vm, valve, (1, 2)), '')
             self.assertIn('gave the radio 2 frame(s) and the simulated valve heard 1', gate6.lost_on_air(self.vm, valve, (0, 2)))
 
@@ -402,6 +433,13 @@ class Expiry(GateCase):
             f'{name}: {what}' for name in ('open that expires in ChirpStack', 'open with time left') for what in (
                 'offered again, it gets an answer again', 'one answer that never changes',
                 'the answer says handed over, not opened')])
+
+    def test_control_one_answer_is_not_answered_again(self):
+        for only in (1, 4):         # at once, or some time after ChirpStack holds the open, as on the machine
+            with self.subTest(only):
+                self.assertEqual(self.run_expiry(answers=lambda c, n: self.handed_over(c, n) if n == only else None),
+                                 [f'{name}: offered again, it gets an answer again'
+                                  for name in ('open that expires in ChirpStack', 'open with time left')])
 
     def test_control_osi_edge_answers_once_and_stops(self):
         with self.assertRaises(NotJudged):      # the second open never gets into ChirpStack

@@ -4553,7 +4553,7 @@
           "what": "The init script refuses to start while .osi-recovery or a legacy FK repair lock or hold exists. 0.9 differs on one path: only 0.9 can start past .osi-recovery, with OSI_LEGACY_REPAIR_HEALTH=1 and a passing osi-db-integrity --repair-health-check (node-red.init:569-576 in this tree, de8abaa0 554-561; deploy.sh repair_health_start, deploy.sh:1858-1864). Go never does: osi-edge start_service refuses all three holds",
           "js": "feeds/chirpstack-openwrt-feed/apps/node-red/files/node-red.init:569",
           "jsExcerpt": "for recovery_suffix in .osi-recovery .legacy-device-fk-repair.lock .legacy-devic",
-          "go": "edge/package/files/etc/init.d/osi-edge:113-122",
+          "go": "edge/package/files/etc/init.d/osi-edge:290-299",
           "goExcerpt": "# The same recovery holds Node-RED honoured (node-red.init start_service).",
           "order": 1,
           "note": "Probe (part 2): the init script test edge/package/test/osi-edge-init.test.sh, whose last line is \"osi-edge init tests: PASS\"; no T1 probe can reach it. Both init scripts refuse to start (node-red.init start_service, osi-edge start_service), so a probe has to run the procd init scripts, not the backends. The same three suffixes, file or symlink, are checked before anything starts. Go names the three holds only to refuse them (checkHolds, farmBootHoldSuffixes) and writes none (the scan finds no hold-file write). The 0.9 repair-health start under .osi-recovery (see what) has no Go counterpart. CTO ruling (2026-12-18): a held database is repaired with the 0.9 tools before 1.0 (C3 narrowing). Proposal (round 2): a harness test that sources each init script with stubbed procd, uci, logger and pgrep, creates each hold under a temporary /data/db, and asserts that start_service returns 1 before procd_open_instance; it cannot be a scenario step, so checkProbe would need an init-test probe form."
@@ -6980,7 +6980,7 @@
               "excerpt": "gateway := diagnosticEUI(os.Getenv(\"DEVICE_EUI\"))"
             },
             {
-              "at": "edge/package/files/etc/init.d/osi-edge:110",
+              "at": "edge/package/files/etc/init.d/osi-edge:287",
               "excerpt": "device_eui=\"$(edge_runtime_eui \"$device_eui\")\""
             }
           ],

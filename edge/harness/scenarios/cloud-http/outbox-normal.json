@@ -49,6 +49,9 @@
         "rejectionCode": null,
         "rejectionClass": null
        }
+      ],
+      "supportedSyncCapabilities": [
+       "conditional_irrigation_v1"
       ]
      }
     }

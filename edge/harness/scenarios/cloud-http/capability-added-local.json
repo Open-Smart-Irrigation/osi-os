@@ -56,8 +56,7 @@
       "supportedSyncCapabilities": [
        "conditional_irrigation_v1"
       ]
-     },
-     "hypothetical": "server after the repair: a flush answer lists the capability. 44d39fd2 sends no supportedSyncCapabilities here and answers 503 to a guarded batch without `capabilities` in its request"
+     }
     }
    ]
   },

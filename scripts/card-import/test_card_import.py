@@ -854,6 +854,21 @@ class CardImportTest(unittest.TestCase):
         self.assertEqual(self.run_tool(), '')
         self.assertEqual(self.manifest()['boardFact'], {'macSuffix': '00AABB', 'source': 'operator'})
 
+    def test_gps_is_switched_off_where_the_old_release_ignored_it(self):
+        radio = ("config global\n\toption chipset 'sx1302'\n\nconfig sx1301\n\toption model '{0}'\n\toption gnss '1'\n\n"
+                 "config sx1302\n\toption model '{0}'\n\toption gnss '{1}'\n\toption gateway_id 'ab'\n\tlist x '1'\n\tlist x '2'\n")
+        for model, gnss, after in (
+                ('dragino_pg1302', '1', '0'), ('seeed_wm1302', '1', '0'), ('waveshare_sx1302_lorawan_gateway_hat', '1', '0'),
+                ('seeed_wm1302', '0', '0'), ('rak_2287', '1', '1')):      # GPS worked on a RAK2287 and goes on working
+            with self.subTest(model=model, gnss=gnss):
+                write(self.card, '/etc/config/chirpstack-concentratord', radio.format(model, gnss))
+                self.seed_target(b'')
+                self.assertEqual(self.run_tool(), '')
+                new = (self.new_card / 'upper/etc/config/chirpstack-concentratord').read_text()
+                self.assertEqual(card_data.parse_uci(new), card_data.parse_uci(radio.format(model, after)))
+                self.assertEqual(new == radio.format(model, gnss), gnss == after)       # untouched means byte for byte
+                self.assertEqual(f'GPS was set for {model}' in self.report, gnss != after)
+
     def test_all_api_secrets_removed(self):
         write(self.card, '/etc/config/chirpstack', "config api\n option secret first\nconfig api\n option secret second\n")
         self.assertEqual(self.run_tool(), '')
