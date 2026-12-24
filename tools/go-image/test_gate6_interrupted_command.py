@@ -162,10 +162,14 @@ class Cuts(GateCase):
         state = {'pending': '990102|', 'cuts': 0}
 
         def poll(test, seconds, step=1.0):
-            cloud.received.append(request('/x/pending-commands'))
-            for command in cloud.commands.values():
-                edge(cloud, command, state['cuts'])
-            return test()
+            for _ in range(3):
+                if not self.states.get('silent') or state['cuts'] == 0:
+                    cloud.received.append(request('/x/pending-commands'))
+                    for command in cloud.commands.values():
+                        edge(cloud, command, state['cuts'])
+                if test():
+                    return True
+            return False
 
         def cut(shell):
             state['cuts'] += 1
@@ -182,13 +186,13 @@ class Cuts(GateCase):
         self.gate.facts[gate6.SERVICE] = ['same']
         valve.frames = frames
         with mock.patch.object(gate6.gatelib, 'poll', poll), mock.patch.object(gate6, 'deliver_queue'), \
-                mock.patch.object(gate6, 'judge_expiry') as expiry:
+                mock.patch.object(gate6, 'judge_expiry', return_value=[(0, 2, '4106')]) as expiry:
             gate6.judge_guest(self.gate, self.vm, cloud, valve, rule)
         expiry.assert_called_once_with(self.gate, self.vm, cloud, valve, GATEWAY, 'u')
         return self.red()
 
     states = {}
-    FRAMES = [(1, 2, '4102'), (2, 2, '4101'), (3, 2, '4103')]
+    FRAMES = [(0, 2, '4106'), (1, 2, '4102'), (2, 2, '4101'), (3, 2, '4103')]
 
     @staticmethod
     def good(cloud, command, cuts):
@@ -205,13 +209,19 @@ class Cuts(GateCase):
         self.assertEqual(self.flow(self.good, [*self.FRAMES, (4, 2, '4101')]), ['transport open: at most one open frame'])
 
     def test_control_another_command_to_the_valve(self):
-        for frame in ((4, 2, '4105'), (4, 1, '30'), (4, 2, '4002')):
+        # The last two: an expired open that comes after its check, and a second frame of the one in time.
+        for frame in ((4, 2, '4105'), (4, 1, '30'), (4, 2, '4002'), (4, 2, '4104'), (4, 2, '4106')):
             self.gate.checks = []
             self.assertEqual(self.flow(self.good, [*self.FRAMES, frame]), ['the valve gets no other command'])
-        # A setting is not a valve command, and the opens with an expiry have checks of their own.
-        for frame in ((4, 11, '00050002'), (4, 2, '4104'), (4, 2, '4106')):
-            self.gate.checks = []
-            self.assertEqual(self.flow(self.good, [*self.FRAMES, frame]), [])
+        # A setting is not a valve command.
+        self.gate.checks = []
+        self.assertEqual(self.flow(self.good, [*self.FRAMES, (4, 11, '00050002')]), [])
+
+    def test_control_osi_edge_stops_asking_after_the_restart(self):
+        self.states = {'silent': True}
+        self.assertEqual([name for name in self.flow(self.good, self.FRAMES) if 'goes on asking' in name],
+                         [f'{name}: osi-edge goes on asking the server for commands' for name in
+                          ('answer pending', 'transport open', 'transport open without an acting user')])
 
     def test_control_two_ledger_rows(self):
         self.states = {'rows': '2'}
@@ -272,19 +282,25 @@ class Expiry(GateCase):
         return {'commandType': 'OPEN_FOR_DURATION', 'status': 'ACKED', 'result': 'APPLIED', 'duplicate': False,
                 'reason': 'transport_pending', 'transportPhase': 'ACCEPTED', 'error': None}
 
-    def run_expiry(self, forward=True, takes=30, drops=(), answers=handed_over.__func__):
-        """forward: osi-edge hands the expiry on. takes: seconds until ChirpStack holds an open. drops: lost minutes."""
+    def run_expiry(self, forward=True, takes=30, drops=(), answers=handed_over.__func__, late=(), told=True, stops=None,
+                   other=False):
+        """forward: osi-edge hands the expiry on. takes: seconds until ChirpStack holds an open. drops: lost opens, told:
+        and concentratord logs that. late: opens the radio sends late. stops: answers after which osi-edge asks no more.
+        other: ChirpStack holds a setting for the valve before it gets the open."""
         self.use_clock(gate6)
         self.gate.checks = []
         cloud, queue, offered = server(), [], {}
         rounds = {}
         valve = mock.Mock(frames=[])
+        lost, on_air = [], []
 
         def now():
             return self.BOOT + self.clock.now
 
         def edge():
             """One look at the machine: whatever osi-edge has done by now."""
+            if stops is not None and max(rounds.values(), default=0) >= stops:
+                return
             cloud.received.append(request('/x/pending-commands'))
             for number, command in cloud.commands.items():
                 payload = command['payload']
@@ -296,34 +312,85 @@ class Expiry(GateCase):
                     queue.append((f"41{payload['duration_minutes']:02X}", expiry if forward else None))
                 if offered[number] is None:
                     rounds[number] = rounds.get(number, 0) + 1
-                    put(cloud, {**answers(command, rounds[number]), 'commandId': number})
+                    if answer := answers(command, rounds[number]):
+                        put(cloud, {**answer, 'commandId': number})
 
         def held(vm, eui):
             edge()
-            return QueueState(tuple(QueueItem('q', '2', data, '0', '0', '') for data, _ in queue))
+            setting = (QueueItem('s', '11', '00050002', '0', '0', ''),) if other else ()
+            return QueueState(setting + tuple(QueueItem('q', '2', data, '0', '0', '') for data, _ in queue))
 
         def send(payload):
             for data, expiry in queue:
-                if (expiry is None or now() < expiry) and data not in drops:
-                    valve.frames.append((len(valve.frames), 2, data))
+                if expiry is None or now() < expiry:
+                    (lost if data in drops else on_air).append(data)
             queue.clear()
-        valve.send.side_effect = send
+            listen(0)
+
+        def listen(seconds):
+            for data in list(on_air):
+                if data not in late or seconds == gate6.JOIN_DRAIN_WINDOW:
+                    valve.frames.append((len(valve.frames), 2, data))
+                    on_air.remove(data)
+        valve.send.side_effect, valve.listen.side_effect = send, listen
+        self.vm.answers['dropped downlinks'] = lambda shell: (0, str(len(lost) if told else 0))
         self.vm.answers['guest time'] = lambda shell: (0, str(int(now())))
         sent = cloud.sent
         cloud.sent = lambda path: (edge(), sent(path))[1]
-        with mock.patch.object(gate6, '_chirpstack_queue', held):
-            gate6.judge_expiry(self.gate, self.vm, cloud, valve, GATEWAY, 'u')
+        def deliver(vm, device):
+            device.send(gate6.STREGA)
+        with mock.patch.object(gate6, '_chirpstack_queue', held), \
+                mock.patch.object(gate6, 'deliver_queue', deliver if other else gate6.deliver_queue):
+            self.seen = gate6.judge_expiry(self.gate, self.vm, cloud, valve, GATEWAY, 'u')
         return self.red()
 
     def test_an_expired_open_stays_away_and_one_in_time_arrives(self):
         self.assertEqual(self.run_expiry(), [])
-        self.assertEqual(len(self.gate.checks), 6)
+        self.assertEqual(len(self.gate.checks), 10)
+        self.assertEqual([frame[1:] for frame in self.seen], [(2, '4106')])
 
     def test_control_the_expiry_is_not_handed_on(self):
         self.assertEqual(self.run_expiry(forward=False), ['open that expires in ChirpStack: 0 open frame(s)'])
+        self.assertEqual([frame[1:] for frame in self.seen], [(2, '4104'), (2, '4106')])
+
+    def test_control_the_expired_open_comes_late_on_the_air(self):
+        self.assertEqual(self.run_expiry(forward=False, late=('4104',)), ['open that expires in ChirpStack: 0 open frame(s)'])
 
     def test_control_an_open_in_time_does_not_arrive(self):
-        self.assertEqual(self.run_expiry(drops=('4106',)), ['open with time left: 1 open frame(s)'])
+        self.assertEqual(self.run_expiry(drops=('4106',), told=False), ['open with time left: 1 open frame(s)'])
+
+    def test_a_frame_that_concentratord_dropped_is_not_judged(self):
+        for forward, data in ((False, '4104'), (True, '4106')):
+            with self.subTest(data), self.assertRaisesRegex(NotJudged, 'concentratord dropped a frame'):
+                self.run_expiry(forward=forward, drops=(data,))
+
+    def test_the_log_of_the_card_is_read_for_dropped_frames(self):
+        log, line = self.root/'osi-system.log', 'x user.warn chirpstack-concentratord-sx1302[2970]: '
+        with mock.patch.object(gate6, 'SYSTEM_LOG', str(log)):
+            with self.assertRaises(NotJudged):
+                gate6.dropped(self.vm)
+            log.write_text(line + 'Enqueueing timestamped packet\n')
+            self.assertEqual(gate6.dropped(self.vm), '0')
+            log.with_suffix('.log.old').write_text(line + 'Scheduled packet is too old, count_us: 1, current_counter_us: 2\n')
+            log.write_text(line + 'Too late to enqueue packet, downlink_id: 1\n')
+            self.assertEqual(gate6.dropped(self.vm), '2')
+
+    def test_control_another_item_in_the_queue_is_not_the_open(self):
+        with self.assertRaisesRegex(NotJudged, 'before its time runs out'):
+            self.run_expiry(takes=10**6, other=True)
+
+    def test_control_no_answer(self):
+        self.assertEqual(self.run_expiry(answers=lambda c, n: None), [
+            f'{name}: {what}' for name in ('open that expires in ChirpStack', 'open with time left') for what in (
+                'offered again, it gets an answer again', 'one answer that never changes',
+                'the answer says handed over, not opened')])
+
+    def test_control_osi_edge_answers_once_and_stops(self):
+        with self.assertRaises(NotJudged):      # the second open never gets into ChirpStack
+            self.run_expiry(stops=1)
+        name = 'open that expires in ChirpStack'
+        self.assertEqual(self.red(), [f'{name}: osi-edge goes on asking the server for commands',
+                                      f'{name}: offered again, it gets an answer again'])
 
     def test_control_the_answer_changes(self):
         def answers(command, round_):
@@ -335,6 +402,8 @@ class Expiry(GateCase):
 
     def test_control_the_answer_claims_an_opening(self):
         for claim in ({'state': 'OPEN'}, {'appliedState': 'OPEN'}, {'reason': None}, {'transportPhase': None},
+                      {'valve': 'OPEN'}, {'valve': {'state': 1}}, {'detail': 'valve opened'}, {'error': 'timeout'},
+                      {'commandType': 'CLOSE'},
                       {'status': 'NACKED', 'result': 'REJECTED_PERMANENT'}):
             with self.subTest(claim):
                 self.assertEqual(self.run_expiry(answers=lambda c, n: {**self.handed_over(c, n), **claim}),
@@ -468,7 +537,7 @@ class Radio(unittest.TestCase):
             device.air.receive = mock.Mock(return_value=b'\x20')
             device.join()
             self.assertEqual([c.args[0] for c in device.air.send.call_args_list], [b'join']*3)
-            self.assertEqual(device.refused, 2)
+            self.assertEqual([text.partition(' ')[2] for text in device.refused], [f'{SENSOR}: {zero}']*2)
             # Control: a concentrator that never listens still stops the gate.
             device.air.send = mock.Mock(side_effect=zero)
             with self.assertRaises(RuntimeError):
@@ -556,6 +625,16 @@ esac""")
                     mock.patch.object(gate6, 'tune_in'):
                 gate6.add_devices(self.gate, self.vm)
             self.assertEqual((self.red(), self.gate.code()), ([], code))
+
+    def test_the_result_holds_every_refusal_of_the_run(self):
+        self.vm.answers.update({'profile region': (0, 'EU868'), 'valve state': (0, 'CLOSED')})
+        self.gate.board = gatelib.Board('pi5', 'arm64', ('EU868', 'US915'), None)
+        refuse = lambda device, *_: device.refused.append(device.eui)
+        with mock.patch.object(gate6, 'http', lambda *a, **k: (201, '')), mock.patch.object(gate6, 'tune_in'), \
+                mock.patch.object(gate6.Device, 'join', refuse), mock.patch.object(gate6.Device, 'send', refuse):
+            valve, _ = gate6.add_devices(self.gate, self.vm)
+            valve.send(b'later')
+        self.assertEqual(self.gate.facts['sends the concentrator did not take'], [VALVE, SENSOR, VALVE, SENSOR, VALVE])
 
     def test_control_a_guest_that_is_not_untouched(self):
         value, file = self.etc/'config/osi-server', self.etc/'nginx/conf.d/osi-gate-cloud.conf'

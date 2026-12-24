@@ -315,7 +315,7 @@ The image therefore hides LuCI's page "Backup / Flash Firmware" with `usr/share/
 
 ### Known limits of 1.0
 
-If an open command expires while it waits for the valve, the cloud can show the valve as open although it stayed closed. The local answer does not claim that. The display is expected to correct itself with the next report of the valve (not tested). OSI OS 0.9 sends the same status message.
+If an open command expires while it waits for the valve, the cloud can show the valve as open although it stayed closed. The gateway tells the cloud "open" as soon as the command waits for the radio, as OSI OS 0.9 does. The dashboard on the gateway shows the command as pending, not the valve as open. The cloud is expected to correct itself with the next report of the valve (not tested).
 
 A gateway that stalls for more than about 200 ms can lose a single uplink. ChirpStack puts a received frame into Redis for 400 ms, waits 200 ms for copies from other gateways and then reads it back; if that read comes too late, the entry has expired and ChirpStack drops the frame. OSI OS 0.9 has the same code (4.12.1 and 4.20.2 compared). It was seen in the emulator at half speed, not on a board.
 
