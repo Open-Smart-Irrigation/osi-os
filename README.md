@@ -1,6 +1,6 @@
 # OSI OS
 
-OSI OS is an open-source, offline-first smart irrigation gateway operating system built on [ChirpStack Gateway OS](https://www.chirpstack.io/docs/chirpstack-gateway-os/) (OpenWrt 24.10). It runs on Raspberry Pi LoRaWAN gateways and combines field sensing, automated valve scheduling, local SQLite storage, and a farmer-facing React dashboard without requiring internet connectivity. `main` targets the `0.9.0` release line (default `osi-server.cloud.firmware_version=0.9.0` in `96_osi_server_config`).
+OSI OS is an open-source, offline-first smart irrigation gateway operating system built on [ChirpStack Gateway OS](https://www.chirpstack.io/docs/chirpstack-gateway-os/) (OpenWrt 25.12). It runs on Raspberry Pi LoRaWAN gateways and combines field sensing, automated valve scheduling, local SQLite storage, and a farmer-facing React dashboard without requiring internet connectivity. `main` targets the `0.9.0` release line (default `osi-server.cloud.firmware_version=0.9.0` in `96_osi_server_config`).
 
 Start with the [documentation hub](docs/README.md) for architecture guides, field runbooks, sync contracts, and device references. Operational rules for contributors and agents live in [AGENTS.md](AGENTS.md) and [docs/engineering-playbook.md](docs/engineering-playbook.md).
 
@@ -60,7 +60,7 @@ Nine `devices.type_id` values are supported in `database/seed-blank.sql` and pro
 | `database/` | Source-of-truth schema (`seed-blank.sql`), 86 ordered `farming.db` migrations (`migrations/ordered/`), `radio.db` migration (`radio-migrations/ordered/`) |
 | `lib/osi-migrate/` | Checksummed SQLite migration runner, ledger, backup/restore, and fingerprint verification library |
 | `feeds/chirpstack-openwrt-feed/` | OpenWrt packages for ChirpStack, Node-RED (`settings.js`, `node-red.init`), and ChirpStack backup/restore scripts |
-| `openwrt/` | OpenWrt 24.10 source tree (git submodule) |
+| `openwrt/` | OpenWrt 25.12.6 source tree |
 | `scripts/` | Deploy tooling (`deploy-bundle.sh`, `deploy-push-bundle.sh`, `deploy-offline.sh`, `migrate-cli.js`), verification gates, and unit tests |
 | `deploy.sh` | Live gateway update script (atomic payload switching, deploy-time migrations, DB integrity preflight) |
 | `docs/` | Architecture, operations runbooks, cross-repo contracts, device guides, build docs, ADRs, and historical plans |

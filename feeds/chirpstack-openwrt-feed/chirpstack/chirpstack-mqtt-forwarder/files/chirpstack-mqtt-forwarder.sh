@@ -81,7 +81,7 @@ conf_rule_mqtt() {
   fi
 
   if [ "$reconnect_interval" = "" ]; then
-    reconnect_interval="30s"
+    reconnect_interval="1s"
   fi
 
   if [ "$ca_cert" != "" ]; then

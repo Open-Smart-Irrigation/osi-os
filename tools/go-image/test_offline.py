@@ -7,6 +7,7 @@ import gzip
 import io
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -282,9 +283,10 @@ class Offline(unittest.TestCase):
             self.assertEqual(self.red(self.result), ['the SX1301 and SX1302 tabs offer the channel plan eu868 alone'])
         # A second plan inside the region, in the other file.
         write(self.root, form, text)
-        write(self.root, view, (self.root/view).read_text().replace(
-            'channelPlans: [\n                        { id: "eu868"',
-            'channelPlans: [{ id: "eu868_b" },\n                        { id: "eu868"'))
+        text_view = (self.root/view).read_text()
+        second = re.sub(r'(channelPlans: \[)(\s*\{\s*id: "eu868")', r'\1{ id: "eu868_b" },\2', text_view)
+        self.assertNotEqual(second, text_view)
+        write(self.root, view, second)
         self.assertEqual(self.sheet()[0], 1)
         write(self.root, form, 'no script (')
         self.assertEqual(self.sheet()[0], 1)  # the names are missing too, and red weighs more
