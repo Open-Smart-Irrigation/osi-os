@@ -43,9 +43,12 @@ function comparable(result, name) {
 // Keep the frozen observations intact. Only a previously successful local
 // timed close moves to the HTTP error wire. Compare every other effect.
 function expectedIngress(before, tc) {
-  if (!before.value?.[0]) return before;
-  const manual = tc.id === '83bb4a452dd9ae37' && before.msg.osi?.request?.action === 'CLOSE_FOR_DURATION';
-  const timed = tc.id === 'put-strega-timed-auth-fn' && before.msg._strega_timed_action === 'CLOSE';
+  const original = before.events
+    ? before.events.find(event => event[0] === 'output' && event[1] === 0)?.[3]
+    : before.value?.[0];
+  if (!original) return before;
+  const manual = tc.id === '83bb4a452dd9ae37' && original.osi?.request?.action === 'CLOSE_FOR_DURATION';
+  const timed = tc.id === 'put-strega-timed-auth-fn' && original._strega_timed_action === 'CLOSE';
   if (!manual && !timed) return before;
   function refused(original) {
     const msg = { ...original, statusCode: 400, payload: {
@@ -56,6 +59,10 @@ function expectedIngress(before, tc) {
       delete msg.topic;
     }
     return msg;
+  }
+  if (before.events) {
+    return { ...before, events: before.events.map(event =>
+      event[0] === 'output' && event[1] === 0 ? ['output', 1, event[2], refused(event[3])] : event) };
   }
   return { ...before, msg: refused(before.msg), value: [null, refused(before.value[0])], clones: [null, refused(before.clones[0])] };
 }
