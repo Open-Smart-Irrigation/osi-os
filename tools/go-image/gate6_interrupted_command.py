@@ -11,6 +11,10 @@ Two moments are cut with SIGKILL, and procd starts the service again:
   answer pending  the outcome is stored, the server has not taken the answer
   transport open  the open is on its way to ChirpStack, no outcome is stored
 
+Before the cuts, two opens of the server wait in ChirpStack while the valve is
+silent. The one whose time runs out must never reach the valve; the one with
+time left must reach it once.
+
 What a command without an acting user must get depends on the image: --open-rule
 says which rule is in force (see OPEN_RULE).
 
@@ -25,6 +29,7 @@ import sys
 import threading
 import time
 import uuid
+from datetime import datetime, timezone
 
 import gatelib
 from gatelib import BOARDS, CHIRPSTACK_DB, DB, Gate, NotJudged, OWN_REGIONS, REWRITE_REGION, ask, http, must, sql
@@ -46,6 +51,9 @@ COMMAND_PORTS = (1, OPEN_PORT, 27, 28)
 CHANNELS = {'EU868': Channel(868100000, 125000, 7), 'US915': Channel(902300000, 125000, 7)}
 SEND_TRIES = 6
 POLL_SECONDS = 150   # five polls of sync-pending-commands
+EXPIRES_SOON = 120   # seconds; osi-edge polls every 30 s, so the open is in ChirpStack well before
+EXPIRES_LATE = 3600
+EXPIRED_MINUTES, IN_TIME_MINUTES = 4, 6      # tell the two frames apart from those of the cuts
 
 
 # ---------------------------------------------------------------- the server
@@ -418,9 +426,48 @@ def queue_command(cloud, gateway, actor, kind, effect, **payload):
     return cloud.queue(kind, payload, **outer)
 
 
-def queue_open(cloud, gateway, minutes, actor):
+def queue_open(cloud, gateway, minutes, actor, **payload):
     return queue_command(cloud, gateway, actor, 'OPEN_FOR_DURATION', f'irrigation:manual:{VALVE}:cloud',
-                         duration_minutes=minutes)
+                         duration_minutes=minutes, **payload)
+
+
+def guest_time(vm):
+    return int(must(vm, 'guest time', 'date +%s'))
+
+
+def waiting_open(vm, cloud, gateway, actor, name, minutes, seconds):
+    """Offer an open that expires in some seconds and wait until ChirpStack holds it; (id, expiry)."""
+    expiry = guest_time(vm) + seconds
+    number = queue_open(cloud, gateway, minutes, actor,
+                        expires_at=f'{datetime.fromtimestamp(expiry, timezone.utc):%Y-%m-%dT%H:%M:%S.000Z}')
+
+    def held():
+        queue = _chirpstack_queue(vm, VALVE)
+        if queue.error:
+            raise NotJudged(queue.error)
+        return any((i.f_port, i.data) == (str(OPEN_PORT), f'41{minutes:02X}') for i in queue.items)
+    # An open that osi-edge refuses itself says nothing about the expiry ChirpStack gets.
+    if not gatelib.poll(held, min(seconds, POLL_SECONDS), 3) or guest_time(vm) >= expiry:
+        raise NotJudged(f'{name}: the open is not in ChirpStack before its time runs out')
+    return number, expiry
+
+
+def judge_expiry(gate, vm, cloud, valve, gateway, actor):
+    """The valve is silent past the expiry of an open that ChirpStack already holds."""
+    test_input(gate, f'two timed opens with an expiry, {EXPIRES_SOON} s and {EXPIRES_LATE} s ahead')
+    for name, minutes, seconds, frames in (('open that expires in ChirpStack', EXPIRED_MINUTES, EXPIRES_SOON, 0),
+                                           ('open with time left', IN_TIME_MINUTES, EXPIRES_LATE, 1)):
+        number, expiry = waiting_open(vm, cloud, gateway, actor, name, minutes, seconds)
+        if not frames and not gatelib.poll(lambda: guest_time(vm) > expiry + 5, 2*seconds, 5):
+            raise NotJudged(f'{name}: the clock of the guest does not reach the expiry')
+        deliver_queue(vm, valve)
+        valve.listen(JOIN_DRAIN_WINDOW)
+        answers = collect(cloud, number)
+        got = opens(valve, minutes)
+        gate.fact(f'{name}: answers', [facts(a) for a in answers])
+        gate.check(f'{name}: {frames} open frame(s)', len(got) == frames, got)
+        gate.check(f'{name}: one answer that never changes', answers and all(facts(a) == facts(answers[0]) for a in answers),
+                   [facts(a) for a in answers])
 
 
 # phase of the open | stored result | answers waiting
@@ -473,6 +520,7 @@ def judge_guest(gate, vm, cloud, valve, rule=None):
     gateway = must(vm, 'gateway eui', 'uci get osi-server.cloud.device_eui').upper()
     actor = sql(vm, 'actor', f"SELECT user_uuid FROM users WHERE username='{USER}'")
     results = []
+    judge_expiry(gate, vm, cloud, valve, gateway, actor)
 
     name = 'answer pending'
     cloud.refuse_acks = True
@@ -507,7 +555,8 @@ def judge_guest(gate, vm, cloud, valve, rule=None):
     valve.listen(JOIN_DRAIN_WINDOW)     # the radio can send a frame this late
     deliver_queue(vm, valve)
     gate.fact('command frames the valve accepted', valve.frames)
-    expected = [f for _, _, minutes, *_ in results for f in opens(valve, minutes)]
+    judged = [EXPIRED_MINUTES, IN_TIME_MINUTES, *(minutes for _, _, minutes, *_ in results)]
+    expected = [f for minutes in judged for f in opens(valve, minutes)]
     others = [f for f in valve.frames if f[1] in COMMAND_PORTS and f not in expected]
     gate.check('the valve gets no other command', not others, others or '')
     for name, number, minutes, stored, owner, before in results:
