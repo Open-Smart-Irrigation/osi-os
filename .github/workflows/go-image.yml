@@ -61,11 +61,11 @@ jobs:
         run: |
           set -o pipefail
           log="$OSI_TEST_SCRATCH/first-boot.log"
-          sh scripts/persistent-log-defaults.test.sh | tee "$log"
-          sh scripts/chirpstack-api-key.test.sh | tee -a "$log"
-          timeout 120 sh scripts/tailscale-off-without-login.test.sh | tee -a "$log"
-          sh scripts/osi-bootstrap-fresh.test.sh | tee -a "$log"
-          sh scripts/verify-go-image.test.sh | tee -a "$log"
+          sh scripts/persistent-log-defaults.test.sh 2>&1 | tee "$log"
+          sh scripts/chirpstack-api-key.test.sh 2>&1 | tee -a "$log"
+          timeout 120 sh scripts/tailscale-off-without-login.test.sh 2>&1 | tee -a "$log"
+          sh scripts/osi-bootstrap-fresh.test.sh 2>&1 | tee -a "$log"
+          sh scripts/verify-go-image.test.sh 2>&1 | tee -a "$log"
           # Each script ends with a line of its own; the number in it must not fall.
           at_least() { [ "$(sed -n "s/^$2\$/\\1/p" "$log")" -ge "$1" ] || { echo "fewer than $1: $2"; exit 1; }; }
           at_least 5 'PERSISTENT_LOG_DEFAULTS_OK (\([0-9]*\) cases)'
@@ -76,7 +76,7 @@ jobs:
       - name: Tailscale scripts, in the shell family of the image
         run: |
           set -o pipefail
-          OSI_TEST_SHELL='busybox ash' timeout 120 sh scripts/tailscale-off-without-login.test.sh | tee "$OSI_TEST_SCRATCH/tailscale-ash.log"
+          OSI_TEST_SHELL='busybox ash' timeout 120 sh scripts/tailscale-off-without-login.test.sh 2>&1 | tee "$OSI_TEST_SCRATCH/tailscale-ash.log"
           [ "$(sed -n 's/^TAILSCALE_OFF_WITHOUT_LOGIN_OK (\([0-9]*\) cases)$/\1/p' "$OSI_TEST_SCRATCH/tailscale-ash.log")" -ge 28 ]
       - name: Import start-up tests
         run: |
@@ -102,5 +102,5 @@ jobs:
       - name: Source checks of the 1.0 image
         run: |
           set -o pipefail
-          sh scripts/verify-go-image.sh --source . | tee "$OSI_TEST_SCRATCH/source.log"
+          sh scripts/verify-go-image.sh --source . 2>&1 | tee "$OSI_TEST_SCRATCH/source.log"
           [ "$(sed -n 's/^verify-go-image: \([0-9]*\) checks, 0 failed$/\1/p' "$OSI_TEST_SCRATCH/source.log")" -ge 15 ]
