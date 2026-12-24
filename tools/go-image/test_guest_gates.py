@@ -743,6 +743,16 @@ class Gate3(Case):
             self.gate(lambda g: gate3.give_network(g, vm))
         self.assertEqual((self.result['exit'], self.open), (2, ['gate stopped: the network of the guest does not run after 1 s']))
 
+    def test_the_deliberate_lookup_leaves_the_gateway(self):
+        """dnsmasq of the image answers some names itself; such a lookup never reaches the capture."""
+        kept = re.findall(r'^server=/(.+)/$', (gatelib.REPO/'openwrt/package/network/services/dnsmasq/files/rfc6761.conf').read_text(), re.M)
+        self.assertIn('invalid', kept)
+        self.assertNotIn(gate3.CONTROL_NAME.rsplit('.')[-1], kept)
+
+    def test_a_missing_deliberate_call_is_named(self):
+        self.assertEqual(self.outbound(control=CONTROL[:1]), 2)
+        self.assertEqual(self.open, [f'gate stopped: the capture missed deliberate calls: {gate3.CONTROL_CALLS[1]}'])
+
     def test_quiet_gateway_passes(self):
         self.assertEqual(self.outbound(), 0)
         self.assertEqual(self.result['facts']['scope of the outbound check'], gate3.SCOPE)

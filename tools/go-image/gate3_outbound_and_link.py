@@ -27,7 +27,7 @@ from gatelib import BOARDS, Gate, NotJudged, REPO, ask, http, must, sql
 from gate2_fresh_boot import USER, login
 
 ROOTS = 'edge/go/internal/noderoots/node-v20.18.3-roots.pem'
-CONTROL_ADDRESS, CONTROL_NAME = '198.51.100.9', 'gate-control.invalid'
+CONTROL_ADDRESS, CONTROL_NAME = '198.51.100.9', 'gate-control.example'
 CONTROL_CALLS = (f'TCP connection to {CONTROL_ADDRESS}:80', f'name lookup {CONTROL_NAME} at {capture.RESOLVER}')
 TEST_BINARY = '/root/osi-edge.GATE-TEST-CERTIFICATE'
 SCOPE = 'a clean unlinked gateway without a weather location and without a pending support request'
@@ -105,8 +105,8 @@ def outbound(gate, vm, seconds):
     control = capture.sent(vm.net_capture(), names, first=before, last=judged)
     # Each call may show up several times: curl's connection and lookup are sent again
     # when nobody answers. Both targets are reserved names that no program uses.
-    if not all(control['outbound'].pop(call, 0) for call in CONTROL_CALLS):
-        raise NotJudged(f'the capture missed the deliberate calls: {sorted(control["outbound"])}')
+    if lost := [call for call in CONTROL_CALLS if not control['outbound'].pop(call, 0)]:
+        raise NotJudged(f'the capture missed deliberate calls: {"; ".join(lost)}')
 
     # Every frame of every boot counts, but for those deliberate calls during the control.
     seen = [(boot, capture.sent(vm.net_capture(boot), names, last=before if boot == vm.boots else None))
