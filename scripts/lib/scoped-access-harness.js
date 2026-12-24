@@ -15,11 +15,11 @@ const { DatabaseSync } = require('node:sqlite');
 const ROOT = path.resolve(__dirname, '..', '..');
 const DEFAULT_FLOWS = path.join(
   ROOT,
-  'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json'
+  'conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/flows.json'
 );
 const NODE_RED_MODULES = path.join(
   ROOT,
-  'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red'
+  'conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red'
 );
 
 function profilePaths(profile = 'bcm2712') {

@@ -4,7 +4,7 @@
 // Valve command safety through the shipped flow: a cloud pending command is
 // split, gated, deduplicated by the real command ledger and routed to the
 // STREGA downlink builder or the valve command bridge, following the wires in
-// flows.json (bcm2712; verify-profile-parity proves the mirror identical).
+// flows.json. 1.0 ships no Node-RED; its 0.9 reference is kept in bcm2709.
 //
 // Rules pinned here:
 // - a STREGA valve is only opened with an open-for-duration downlink; a
@@ -25,8 +25,8 @@ const { DatabaseSync } = require('node:sqlite');
 const { executeFunction, loadNode, makeAuthHeader } = require('./lib/scoped-access-harness');
 
 const ROOT = path.resolve(__dirname, '..');
-const FLOWS = path.join(ROOT, 'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json');
-const NODE_RED = path.join(ROOT, 'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red');
+const FLOWS = path.join(ROOT, 'conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/flows.json');
+const NODE_RED = path.join(ROOT, 'conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red');
 const shippedFlows = JSON.parse(fs.readFileSync(FLOWS, 'utf8'));
 const flows = process.env.OSI_VALVE_X2_ADAPTERS === '1'
   ? require('./lib/valve-ingress-x2-adapters').adaptFlows(shippedFlows) : shippedFlows;
@@ -75,7 +75,7 @@ const ACK_GUARD = 'account-cloud-guard-' + ACK_OUT;
 // this harness models a linked gateway.
 process.env.DEVICE_MQTT_PASSWORD = 'fixture-mqtt';
 assert.deepEqual(byId[ACK_GUARD] && byId[ACK_GUARD].wires, [[ACK_OUT]], 'the ACK guard forwards only to Command ACK → Cloud');
-const INSTALLATION = require(path.join(ROOT, 'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-installation-helper'));
+const INSTALLATION = require(path.join(ROOT, 'conf/full_raspberrypi_bcm27xx_bcm2709/files/usr/share/node-red/osi-installation-helper'));
 const CLEAN_GATEWAY_FS = { existsSync: () => false, readdirSync: () => [] };
 
 // Nodes this harness executes. Every other wire target is recorded as an
