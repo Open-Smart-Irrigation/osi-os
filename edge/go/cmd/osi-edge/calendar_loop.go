@@ -37,12 +37,24 @@ import (
 // a registered timer is only a wake source: its occurrences wake the shared
 // timer, and a wake dispatches every overdue task, including the 06:00 daily
 // schedule.
+// dailyArmOutcome is what the daily-check startup step asks the calendar loop
+// to do right after it logs its armed next check.
+type dailyArmOutcome int
+
+const (
+	dailyArmDone dailyArmOutcome = iota
+	dailyArmLate
+	dailyArmReplaced
+)
+
 type nodeRedCron struct {
 	name         string // the Go timer name for a ported cron, else the inject id
 	hour, minute int
-	once         time.Duration             // once:true inject: first run and task start after this delay
-	next         func(time.Time) time.Time // replaces the crontab (daily_zone.go)
-	crontab      bool                      // a ported cron that follows hour and minute in the loop's zone
+	once         time.Duration                   // once:true inject: first run and task start after this delay
+	next         func(time.Time) time.Time       // replaces the crontab (daily_zone.go)
+	crontab      bool                            // a ported cron that follows hour and minute in the loop's zone
+	corrected    func() bool                     // reports a clock correction once; the occurrence due is dropped (daily_zone.go)
+	onArmed      func(time.Time) dailyArmOutcome // validates and hands off a late startup check on the loop (daily_zone.go)
 }
 
 // nodeRedCrons lists the crontab injects in flows.json order, which is the
@@ -91,6 +103,33 @@ func (b *backend) calendarNow() time.Time {
 	return eventTraceNow()
 }
 
+// loopClock is the calendar loop's clock. Its Mono counts from this call.
+func (b *backend) loopClock() loopClock {
+	if b.calendarClock != nil {
+		return b.calendarClock
+	}
+	return eventTraceLoopClock(systemLoopClock{start: time.Now()})
+}
+
+// clockTolerance is queries.js CLOCK_TOLERANCE_MS (#890).
+const clockTolerance = 5 * time.Second
+
+// clockPair is wall time beside uptime, which a clock correction does not
+// move. wall counts from the epoch: subtracting two time.Now values would use
+// their monotonic readings and hide the correction.
+type clockPair struct{ wall, up time.Duration }
+
+func readClockPair(clock loopClock) clockPair {
+	return clockPair{wall: time.Duration(clock.Now().UnixNano()), up: clock.Mono()}
+}
+
+func (p clockPair) time() time.Time { return time.Unix(0, int64(p.wall)) }
+
+// shift is what the wall clock gained on uptime since p.
+func (p clockPair) shift(now clockPair) time.Duration { return (now.wall - p.wall) - (now.up - p.up) }
+
+func (p clockPair) corrected(now clockPair) bool { return p.shift(now).Abs() > clockTolerance }
+
 func (c systemLoopClock) Sleep(ctx context.Context, until time.Duration) {
 	d := until - c.Mono()
 	if d <= 0 {
@@ -126,9 +165,10 @@ type nodeTimerList struct {
 }
 
 type calendarTask struct {
-	name string
-	next func(time.Time) time.Time
-	at   int64 // ms since the epoch; cronosjs's _timestamp
+	name      string
+	next      func(time.Time) time.Time
+	corrected func() bool // nil: the task does not check the clock
+	at        int64       // ms since the epoch; cronosjs's _timestamp
 	// deaf: the node's constructor threw after scheduleTask had inserted
 	// the task. 20-inject.js registers its input handler (:97) after the
 	// cron setup (:84-95), so the task still wakes the shared timer and
@@ -224,10 +264,17 @@ func (l *calendarLoop) checkPhase() {
 
 func (l *calendarLoop) flowStart() {
 	for _, cron := range l.crons {
-		task := &calendarTask{name: cron.name, next: nodeRedCronNext(cron, l.loc)}
+		task := &calendarTask{name: cron.name, next: nodeRedCronNext(cron, l.loc), corrected: cron.corrected}
+		var armed dailyArmOutcome
 		l.constructNode(task, func() {
 			if cron.once <= 0 {
 				l.startTask(task) // 20-inject.js:94 repeaterSetup -> scheduleTask
+				if task.corrected != nil {
+					l.watchClock(task)
+				}
+				if cron.onArmed != nil {
+					armed = cron.onArmed(time.UnixMilli(task.at))
+				}
 				return
 			}
 			// 20-inject.js:88-92: arm the once timer in the constructor; it
@@ -242,6 +289,18 @@ func (l *calendarLoop) flowStart() {
 				l.startTask(task)
 			}, cron.once.Milliseconds())
 		})
+		switch armed {
+		case dailyArmLate:
+			if !task.deaf && l.deliver != nil {
+				l.immediates = append(l.immediates, task.name)
+			}
+		case dailyArmReplaced:
+			// Runs outside constructNode so a re-arm fault escapes to
+			// runCallback -> schedulerFault (exit 1, procd respawn) instead of
+			// setting task.deaf and leaving the service running without checks.
+			l.tasks = slices.DeleteFunc(l.tasks, func(t *calendarTask) bool { return t == task })
+			l.startTask(task)
+		}
 	}
 }
 
@@ -440,6 +499,21 @@ func (l *calendarLoop) startTask(task *calendarTask) {
 	l.runScheduledTasks()
 }
 
+// watchClock checks the clock once per dailyZonePoll, like index.js pollTick
+// before its reads. After a correction the task starts again from the corrected
+// time. It runs on the loop and reads no settings, so nothing can hold it; a
+// fault in it ends the process (runCallback), so there is no failed start to
+// retry.
+func (l *calendarLoop) watchClock(task *calendarTask) {
+	l.setTimeout(func() {
+		if task.corrected() {
+			l.tasks = slices.DeleteFunc(l.tasks, func(t *calendarTask) bool { return t == task })
+			l.startTask(task)
+		}
+		l.watchClock(task)
+	}, dailyZonePoll.Milliseconds())
+}
+
 // calendarFaultHook, when set by a test, is called at each scheduler fault
 // site ("next" with the task name, "rearm") and may panic there.
 var calendarFaultHook func(site, task string)
@@ -481,11 +555,14 @@ func (l *calendarLoop) runScheduledTasks() {
 }
 
 // runTask is one iteration of cronosjs's task loop: emit, then the next
-// timestamp. A fault in the next-time calculation escapes the pass (see
+// timestamp. An occurrence found due after a clock correction is not emitted.
+// A fault in the next-time calculation escapes the pass (see
 // runCallback); the caller has not re-inserted this task or the ones after
 // it, as in cronosjs.
 func (l *calendarLoop) runTask(task *calendarTask) {
-	l.dispatch(task)
+	if task.corrected == nil || !task.corrected() {
+		l.dispatch(task)
+	}
 	task.at = l.nextOf(task)
 	eventTraceTimerAt(task.name, time.UnixMilli(task.at))
 }
@@ -587,10 +664,7 @@ func (b *backend) startCalendarTimers(ctx context.Context, workers *sync.WaitGro
 			check.fire()
 		}
 	}
-	clock := b.calendarClock
-	if clock == nil {
-		clock = eventTraceLoopClock(systemLoopClock{start: time.Now()})
-	}
+	clock := b.loopClock()
 	run := func(name string, zoneChange bool) {
 		gate.Lock()
 		defer gate.Unlock()
@@ -629,7 +703,7 @@ func (b *backend) startCalendarTimers(ctx context.Context, workers *sync.WaitGro
 		go func() {
 			defer workers.Done()
 			defer close(done)
-			b.runDailyCheck(loopCtx, check, start, run)
+			b.runDailyCheck(loopCtx, check, start)
 		}()
 		stopLoop = func() { <-done }
 	}
