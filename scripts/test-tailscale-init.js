@@ -203,6 +203,14 @@ function stop(pid) {
   if (pid) { try { process.kill(pid, 'SIGKILL'); } catch (_) { /* already gone */ } }
 }
 
+// The helper's runner outlives the call and writes the status of the stopped stand-in last. The folder may go only after that.
+async function stopAndRemove(pid, dir) {
+  stop(pid);
+  const written = () => fs.readdirSync(dir).some((name) => fs.existsSync(path.join(dir, name, 'status')));
+  for (let i = 0; pid && i < 100 && !written(); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
 const LIMIT = 2;
 
 test('a cleanup that exits returns at once, logs nothing and leaves no directory', () => {
@@ -241,10 +249,10 @@ test('a cleanup that does not return is killed at the limit and the helper retur
     assert.ok(run.seconds < LIMIT + 2, `returned after ${run.seconds.toFixed(2)} s`);
     assert.equal(await gone(pid), true, 'the hung cleanup was killed');
     assert.deepEqual(run.log.split('\n').filter(Boolean), ['tailscale: cleanup did not finish in 2 s; continuing without it']);
-  } finally { stop(pid); fs.rmSync(fixture.dir, { recursive: true, force: true }); }
+  } finally { await stopAndRemove(pid, fixture.dir); }
 });
 
-test('a cleanup the kill cannot end does not keep the helper waiting', () => {
+test('a cleanup the kill cannot end does not keep the helper waiting', async () => {
   // No host process survives SIGKILL, so `kill` is a no-op here. That is what
   // the helper sees when the cleanup is stuck in the kernel past the limit.
   // A helper that waits for the cleanup itself would never return.
@@ -259,10 +267,10 @@ test('a cleanup the kill cannot end does not keep the helper waiting', () => {
     assert.ok(run.seconds < LIMIT + 2, `returned after ${run.seconds.toFixed(2)} s`);
     assert.equal(alive(pid), true, 'nothing could end it');
     assert.match(run.log, /continuing without it/);
-  } finally { stop(pid); fs.rmSync(fixture.dir, { recursive: true, force: true }); }
+  } finally { await stopAndRemove(pid, fixture.dir); }
 });
 
-test('a process the kill does not reach does not keep the helper waiting', () => {
+test('a process the kill does not reach does not keep the helper waiting', async () => {
   // The stand-in's name is not tailscaled, so the helper's check of the
   // recorded pid refuses the kill, as it must when a pid was reused.
   const fixture = makeFixture('unkillable', { hang: true, standinName: 'other-daemon' });
@@ -274,7 +282,7 @@ test('a process the kill does not reach does not keep the helper waiting', () =>
     assert.ok(run.seconds < LIMIT + 2, `returned after ${run.seconds.toFixed(2)} s`);
     assert.equal(alive(pid), true, 'the kill was refused');
     assert.deepEqual(run.log.split('\n').filter(Boolean), ['tailscale: cleanup did not finish in 2 s; continuing without it']);
-  } finally { stop(pid); fs.rmSync(fixture.dir, { recursive: true, force: true }); }
+  } finally { await stopAndRemove(pid, fixture.dir); }
 });
 
 test('osi-bootstrap returns at once on a provisioned gateway, so remote access waits for it only briefly', () => {
@@ -321,10 +329,6 @@ test('a cleanup that outlives the helper does not hold the service lock', { skip
     const next = spawnSync('flock', ['-w', '3', lock, 'true'], { stdio: 'ignore', timeout: 10_000 });
     assert.equal(next.status, 0, 'a later init call gets the lock while the cleanup still runs');
   } finally {
-    stop(pid);
-    // The helper's runner outlives the call and writes the status of the stopped stand-in last. The folder may go only after that.
-    const written = () => fs.readdirSync(fixture.dir).some((name) => fs.existsSync(path.join(fixture.dir, name, 'status')));
-    for (let i = 0; pid && i < 100 && !written(); i++) await new Promise((resolve) => setTimeout(resolve, 20));
-    fs.rmSync(fixture.dir, { recursive: true, force: true });
+    await stopAndRemove(pid, fixture.dir);
   }
 });
