@@ -43,6 +43,9 @@ git log -S'## [<OLD>]' --format=%h -- CHANGELOG.md | tail -1
       Test Inventory (`node scripts/verify-test-inventory.js`) is the gate
       that fails when a test file exists that no workflow can fail on.
 - [ ] Start and try the release software before tagging or publishing:
+      On the 1.0 line (`foundation/1.0`) run `scripts/go-release-smoke.sh`
+      instead of the commands below: see
+      [the release smoke on foundation/1.0](build/building-firmware.md#the-release-smoke-on-foundation10).
       ```bash
       npm ci --prefix scripts/fixtures/release-smoke --no-audit --no-fund
       node scripts/test-release-smoke.js --release

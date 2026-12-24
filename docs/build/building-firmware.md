@@ -328,9 +328,24 @@ cat /data/log/osi-system.log* | grep -c 'Frame received, uplink_id'
 
 Record both numbers. One or more in the first is a finding to report before the image goes further.
 
+### The release smoke on foundation/1.0
+
+Both jobs must pass. Any failure blocks the release. There is no exceptions file.
+
+| Job | Local command |
+|---|---|
+| `release-runtime-smoke` | `sh scripts/go-release-smoke.sh arm64` |
+| `release-stock-runtime-smoke` | `sh scripts/go-release-smoke.sh amd64` |
+
+Use Go, bubblewrap and a populated module cache. On amd64, the arm64 run needs qemu-user registered with binfmt and counts as emulated.
+
+On a fresh synthetic card, the backend sends a five-minute open and a close. The smoke checks the requests that reach the ChirpStack stand-in and the valve state shown after synthetic reports. It leaves a second open queued for 100 seconds after a restart. The queue must still contain one frame, with no new calls. Cancel must empty it. Four broken builds must fail at the expected step. They change the open byte, the destination device, the close byte or the queue flush on cancel.
+
+This test cannot prove radio transmission, valve movement or cloud redelivery. Image and hardware checks remain separate.
+
 ### Known red on foundation/1.0, and why
 
-Up to 2026-12-21 no workflow had run on `foundation/1.0` or `edge/rewrite`. Since then a push to `foundation/1.0` starts the hygiene scan (`doc-hygiene.yml`), the GUI checks (`typecheck.yml`, `ui-core.yml`, `history-uplot-core.yml`) and the tests of the image's gates and first-boot scripts (`go-image.yml`). The triggers of the other workflows name only `main`, `master` and one old release branch, and a pull request into these branches starts nothing at all. The list below was measured by hand on 2026-12-21, at `dda592c6`, by running each step of the 21 workflows on a workstation. Of 367 steps, 238 fail because of what this branch is, 96 pass, 2 could not run there, and 31 were left out (package installs, pull-request steps, browsers, other shells).
+Up to 2026-12-21 no workflow had run on `foundation/1.0` or `edge/rewrite`. Since then a push to `foundation/1.0` starts the hygiene scan (`doc-hygiene.yml`), the GUI checks (`typecheck.yml`, `ui-core.yml`, `history-uplot-core.yml`) and the tests of the image's gates and first-boot scripts (`go-image.yml`). Pushes also run the Go suite and both release smoke jobs. The list below was measured by hand on 2026-12-21, at `dda592c6`, by running each step of the 21 workflows on a workstation. Of 367 steps, 238 fail because of what this branch is, 96 pass, 2 could not run there, and 31 were left out (package installs, pull-request steps, browsers, other shells).
 
 **Red by design, 226 steps.** The Pi 5 overlay carries no Node payload, and the Pi 4 image of 1.0 is `bcm2711`, whose `files/` is a link to the Pi 5's. Nobody fixes these by copying files into `bcm2709`.
 
