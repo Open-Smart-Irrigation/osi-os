@@ -28,6 +28,9 @@ jobs:
       # nothing.
       - name: Every test file is run or excluded with a reason
         run: node scripts/verify-test-inventory.js
+      # A required check split over parallel jobs must wait for all of them.
+      - name: Split required checks wait for every part
+        run: node --test scripts/test-required-check-jobs.js
       - name: Contract fixture dependencies
         run: npm ci --prefix scripts --omit=dev --ignore-scripts
       - name: Authority contract fixtures and source inventory
