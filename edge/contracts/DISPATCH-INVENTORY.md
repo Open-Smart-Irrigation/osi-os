@@ -141,7 +141,7 @@ Paths: `NR/` is `conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/
 | [zone-config](#zone-config) | http | `PUT /api/irrigation-zones/:zone_id/config` | `GO/zones_config.go:86` | outbox | 10 ok / 0 open |
 | [zone-calibration](#zone-calibration) | http | `POST /api/irrigation-zones/:id/calibration` | `GO/zone_calibration.go:40` | outbox | 8 ok / 0 open |
 | [zone-schedule](#zone-schedule) | http | `PUT /api/irrigation-zones/:id/schedule` | `GO/daily_schedule_route.go:25` | outbox, schedule-state | 15 ok / 0 open |
-| [system-settings](#system-settings) | http | `PUT /api/system/settings` | `GO/system_settings.go:271` | outbox, settings-state | 5 ok / 0 open |
+| [system-settings](#system-settings) | http | `PUT /api/system/settings` | `GO/system_settings.go:272` | outbox, settings-state | 5 ok / 0 open |
 | [device-claim](#device-claim) | http | `POST /api/devices` | `GO/devices_claim.go:386` | device-create, device-keys, device-update, device-delete, outbox, device-row | 32 ok / 0 open |
 | [device-rename](#device-rename) | http | `PUT /api/devices/:deveui/name` | `GO/devices_claim.go:1380` | device-update, outbox | 8 ok / 0 open |
 | [kiwi-uplink](#kiwi-uplink) | uplink | `kiwi` | `GO/kiwi.go:41` | outbox, device-data | 4 ok / 0 open |
@@ -195,7 +195,7 @@ Paths: `NR/` is `conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/
 | [zone-timezone-location](#zone-timezone-location) | http | `PUT /api/irrigation-zones/:zone_id/timezone`, `PUT /api/irrigation-zones/:zone_id/location` | `GO/zone_settings.go:217` | outbox | 2 ok / 0 open |
 | [zone-rain-source](#zone-rain-source) | http | `PUT /api/irrigation-zones/:zone_id/rain-source` | `GO/zone_settings.go:269` | outbox, history | 2 ok / 0 open |
 | [system-reboot](#system-reboot) | http | `POST /api/system/reboot` | `GO/system_reboot_download.go:21` | reboot | 2 ok / 0 open |
-| [system-import-confirm](#system-import-confirm) | http | `POST /api/system/import/confirm` | `GO/import_hold.go:341` | file-write, reboot | 8 ok / 0 open |
+| [system-import-confirm](#system-import-confirm) | http | `POST /api/system/import/confirm` | `GO/import_hold.go:345` | file-write, reboot | 8 ok / 0 open |
 | [device-delete](#device-delete) | http | `DELETE /api/devices/:deveui` | `GO/device_delete.go:33` | outbox, history, enqueue, flush | 6 ok / 0 open |
 | [zone-delete](#zone-delete) | http | `DELETE /api/irrigation-zones/:id` | `GO/zone_delete.go:29` | outbox | 3 ok / 0 open |
 | [sync-force](#sync-force) | http | `POST /api/sync/force` | `GO/sync_force.go:111` | cloud-http, cloud-mqtt, outbox, history, enqueue, flush, device-create, device-keys, device-update, device-delete, file-write, local-mqtt, reboot | 5 ok / 0 open |
@@ -784,14 +784,14 @@ http `PUT /api/irrigation-zones/:id/schedule`, Go `GO/daily_schedule_route.go:25
 
 ### system-settings
 
-http `PUT /api/system/settings`, Go `GO/system_settings.go:271`. Effects: outbox, settings-state. app_settings upserts; applyToAllZones updates irrigation_zones.timezone (outbox through trg_sync_zones_outbox_au when linked).
+http `PUT /api/system/settings`, Go `GO/system_settings.go:272`. Effects: outbox, settings-state. app_settings upserts; applyToAllZones updates irrigation_zones.timezone (outbox through trg_sync_zones_outbox_au when linked).
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
-| 1 | — | Bearer token present and valid | `NR/osi-system-settings/api.js:26-50` | `GO/system_settings.go:271-298` | `020-settings.json#settings-put-no-token` | ok |
-| 2 | — | gatewayTimezone must be a known IANA zone | `NR/osi-system-settings/api.js:109-121` | `GO/system_settings.go:299-303` | `020-settings.json#settings-put-bad-timezone` | ok |
-| 3 | — | Upsert gateway_timezone and module settings | `NR/osi-system-settings/api.js:298` | `GO/system_settings.go:318` | `020-settings.json#settings-put-ok` | ok |
-| 4 | — | applyToAllZones === true updates the user's live zones whose timezone differs | `NR/osi-system-settings/api.js:334-343` | `GO/system_settings.go:384-399` | `020-settings.json#settings-put-apply-zones` | ok |
+| 1 | — | Bearer token present and valid | `NR/osi-system-settings/api.js:26-50` | `GO/system_settings.go:272-299` | `020-settings.json#settings-put-no-token` | ok |
+| 2 | — | gatewayTimezone must be a known IANA zone | `NR/osi-system-settings/api.js:109-121` | `GO/system_settings.go:300-304` | `020-settings.json#settings-put-bad-timezone` | ok |
+| 3 | — | Upsert gateway_timezone and module settings | `NR/osi-system-settings/api.js:298` | `GO/system_settings.go:319` | `020-settings.json#settings-put-ok` | ok |
+| 4 | — | applyToAllZones === true updates the user's live zones whose timezone differs | `NR/osi-system-settings/api.js:334-343` | `GO/system_settings.go:386-401` | `020-settings.json#settings-put-apply-zones` | ok |
 | 4 | — | readGatewayTimezone is (row && row.value) \|\| 'UTC' as read: GET answers a BLOB as Buffer JSON, and a module-only PUT with applyToAllZones writes that value to the zones as it is (a BLOB stays a BLOB) *Go decoded the setting and wrote TEXT to the zones.* | `NR/osi-system-settings/api.js:289` | `GO/system_settings.go:155` | `r4-q4-stored-text-sweep.json#settings-module-apply-all` | ok |
 
 ### device-claim
@@ -1380,7 +1380,7 @@ http `POST /api/system/reboot`, Go `GO/system_reboot_download.go:21`. Effects: r
 
 ### system-import-confirm
 
-http `POST /api/system/import/confirm`, Go `GO/import_hold.go:341`. Effects: file-write, reboot. Ends the hold of an imported card: writes /data/osi-import/confirmed.json, removes /etc/osi-import.hold and schedules one reboot through the one guarded executor (reboot.go scheduleReboot). Every refusal leaves the hold file, the record and the reboot alone. The process stays held until the reboot.
+http `POST /api/system/import/confirm`, Go `GO/import_hold.go:345`. Effects: file-write, reboot. Ends the hold of an imported card: writes /data/osi-import/confirmed.json, removes /etc/osi-import.hold and schedules one reboot through the one guarded executor (reboot.go scheduleReboot). Every refusal leaves the hold file, the record and the reboot alone. The process stays held until the reboot.
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
