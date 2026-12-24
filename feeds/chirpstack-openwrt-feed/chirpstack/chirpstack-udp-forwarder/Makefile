@@ -1,12 +1,12 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=chirpstack-udp-forwarder
-PKG_VERSION:=4.1.10
+PKG_VERSION:=4.3.1
 PKG_RELEASE:=1
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/chirpstack/chirpstack-udp-forwarder/tar.gz/v$(PKG_VERSION)?
-PKG_HASH:=f5b0f4357c2972790ce49ba0443578fa4c46b89a806c43743b866c2076044620
+PKG_HASH:=21550a2c485c9d90dec604cc342fafe592cdb7e9f75e47a88a69f97b85e07d74
 
 PKG_MAINTAINER:=Orne Brocaar <info@brocaar.com>
 PKG_LICENSE:=MIT
@@ -43,7 +43,7 @@ define Package/chirpstack-udp-forwarder/install
 endef
 
 define Build/Compile
-	$(call Build/Compile/Cargo,.)
+	$(call Build/Compile/Cargo)
 endef
 
 $(eval $(call RustBinPackage,chirpstack-udp-forwarder))
