@@ -458,6 +458,23 @@ class Radio(unittest.TestCase):
                 device.send(b'x')
             self.assertEqual(device.air.send.call_count, gate6.SEND_TRIES)
 
+    def test_the_join_waits_for_the_concentrator_too(self):
+        clock = Clock()
+        with mock.patch.object(gate6, 'time', clock):
+            device = self.device([])
+            device.session.join_request.return_value = b'join'
+            zero = RuntimeError('WM1302 model delivered zero frames (uplink rejected by RX FIFO)')
+            device.air.send = mock.Mock(side_effect=[zero, zero, 1])
+            device.air.receive = mock.Mock(return_value=b'\x20')
+            device.join()
+            self.assertEqual([c.args[0] for c in device.air.send.call_args_list], [b'join']*3)
+            self.assertEqual(device.refused, 2)
+            # Control: a concentrator that never listens still stops the gate.
+            device.air.send = mock.Mock(side_effect=zero)
+            with self.assertRaises(RuntimeError):
+                device.join()
+            self.assertEqual(device.air.send.call_count, gate6.SEND_TRIES)
+
     def test_devices_send_on_the_channel_of_the_region(self):
         for region, frequency in (('EU868', 868100000), ('US915', 902300000)):
             device = Device(SENSOR, bytes(16), 11, gate6.CHANNELS[region])

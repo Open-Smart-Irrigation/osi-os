@@ -242,11 +242,12 @@ class Device:
     def __init__(self, eui, key, fport, channel=CHANNELS['US915']):
         self.session = LoRaWAN10(bytes(8), bytes.fromhex(eui), key, devnonce=1)
         self.eui, self.fport, self.channel, self.counter, self.air = eui, fport, channel, 0, None
+        self.refused = 0          # sends the concentrator did not take
         self.frames = []          # (FCnt, FPort, payload in hex), replays left out as a device does
 
     def join(self):
         for _ in range(3):
-            self.air.send(self.session.join_request(), self.channel)
+            self.transmit(self.session.join_request())
             try:
                 self.session.accept_join(self.air.receive(JOIN_DRAIN_WINDOW, lambda p: p[:1] == b'\x20'))
                 return
@@ -268,13 +269,18 @@ class Device:
 
     def send(self, payload):
         self.counter += 1
-        packet = self.session.uplink(payload, self.counter, fport=self.fport)
+        return self.transmit(self.session.uplink(payload, self.counter, fport=self.fport))
+
+    def transmit(self, packet):
+        """Send, and again while the concentrator does not listen: before its start after a boot, and for about 4 s some
+        80 s later, when it restarts itself with the configuration ChirpStack sends after the first gateway statistics."""
         for left in reversed(range(SEND_TRIES)):
             try:
                 return self.air.send(packet, self.channel)
-            except RuntimeError:         # after a boot the concentrator may not listen yet
+            except RuntimeError:
                 if not left:
                     raise
+                self.refused += 1
                 time.sleep(10)
 
 
@@ -311,6 +317,7 @@ for i in $(seq 1 60); do curl -sf --max-time 3 -o /dev/null http://127.0.0.1:808
     tune_in(vm, devices)
     for device in devices:
         device.join()
+    gate.fact('sends before the join that the concentrator did not take', sum(device.refused for device in devices))
     valve, sensor = devices
     valve.send(STREGA)
     sensor.send(LSN50)
