@@ -39,6 +39,17 @@ MENU=usr/share/luci/menu.d
 GUI=feeds/chirpstack-openwrt-feed/apps/node-red/files/gui
 SQLITE='	$(call Build/Compile/Cargo,chirpstack,--no-default-features --features sqlite)'
 
+# The release both profiles and the OpenWrt tree name, and a later one.
+RELEASE=25.12.6
+MOVED=25.12.7
+# Two public prime256v1 keys: any two points in the right form will do.
+KEY_START=MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE
+pem() {
+	printf '%s\n' '-----BEGIN PUBLIC KEY-----' "$(printf '%s' "$1" | cut -c1-64)" "$(printf '%s' "$1" | cut -c65-)" '-----END PUBLIC KEY-----'
+}
+OWN_KEY=$(pem "${KEY_START}EREREREREREREREREREREREREREREREREREREREREREiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIg==")
+OPENWRT_KEY=$(pem "${KEY_START}MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzNERERERERERERERERERERERERERERERERERERERERERA==")
+
 # make_source DIR: the files the verifier reads from a source tree.
 make_source() {
 	mkdir -p "$1/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack" \
@@ -50,12 +61,13 @@ make_source() {
 	printf 'define Build/Compile\n%s\nendef\n' "$SQLITE" >"$1/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack/Makefile"
 	mkdir -p "$1/openwrt/include"
 	cp "$REPO/openwrt/include/version.mk" "$1/openwrt/include/"
-	mkdir -p "$1/feed-patches/packages"
-	cp "$REPO/feed-patches/packages/"* "$1/feed-patches/packages/"
+	cp "$REPO/feeds.conf.default" "$1/"
 	for profile in bcm2711 bcm2712; do
 		mkdir -p "$1/conf/full_raspberrypi_bcm27xx_$profile"
+		cp -R "$REPO/conf/full_raspberrypi_bcm27xx_$profile/patches" "$1/conf/full_raspberrypi_bcm27xx_$profile/"
 		printf '%s\n' 'CONFIG_TARGET_PROFILE="x"' 'CONFIG_PACKAGE_osi-edge=y' 'CONFIG_PACKAGE_busybox=y' \
-			'CONFIG_VERSION_REPO="https://downloads.openwrt.org/releases/24.10.7"' \
+			'CONFIG_USE_APK=y' '# CONFIG_PACKAGE_opkg is not set' \
+			"CONFIG_VERSION_REPO=\"https://downloads.openwrt.org/releases/$RELEASE\"" \
 			>"$1/conf/full_raspberrypi_bcm27xx_$profile/.config"
 	done
 	printf '%s\n' '<html>stand-in</html>' >"$1/$GUI/index.html"
@@ -82,15 +94,15 @@ make_source() {
 # and the manifest are copied from the source, and the pins are their digests.
 make_rootfs() {
 	local r="$1" s="$2" seed manifest
-	mkdir -p "$r/usr/bin" "$r/usr/lib/opkg" "$r/usr/libexec" "$r/etc/uci-defaults" "$r/usr/share/db" "$r/usr/share/osi-edge" \
+	mkdir -p "$r/usr/bin" "$r/lib/apk/db" "$r/usr/libexec" "$r/etc/uci-defaults" "$r/usr/share/db" "$r/usr/share/osi-edge" \
 		"$r/usr/share/node-red/codecs" "$r/usr/lib/node-red/gui" "$r/etc/nginx/conf.d" "$r/srv/node-red" \
 		"$r/etc/rc.d" "$r/etc/init.d" "$r/bin"
 	# A stand-in gateway binary that carries the metadata the verifier reads.
 	printf '%s\n' 'stand-in gateway binary' 'META-	path	osi-edge/cmd/osi-edge' 'META-	mod	osi-edge' \
 		'META-	build	GOOS=linux' 'META-	build	GOARCH=arm64' 'OSI_EDGE_TEST_HOOKS' >"$r/usr/bin/osi-edge"
 	chmod 755 "$r/usr/bin/osi-edge"
-	printf '%s\n' 'Package: busybox' 'Version: 1.36' '' 'Package: osi-edge' 'Version: 1.0.0-1' '' \
-		'Package: chirpstack' 'Version: 4.20.2-1' >"$r/usr/lib/opkg/status"
+	printf '%s\n' 'C:Q1a=' 'P:busybox' 'V:1.37.0-r7' 'A:x' '' 'C:Q1b=' 'P:osi-edge' 'V:1.0.0-r1' 'A:x' '' \
+		'C:Q1c=' 'P:chirpstack' 'V:4.20.2-r1' 'A:x' '' >"$r/lib/apk/db/installed"
 	printf '%s\n' '#!/bin/sh' 'uci -q batch <<EOF' 'set osi-server.cloud.firmware_version=1.0.0' 'commit osi-server' 'EOF' \
 		>"$r/etc/uci-defaults/96_osi_server_config"
 	printf 'stand-in seed database\n' >"$r/usr/share/db/farming.db"
@@ -114,10 +126,12 @@ make_rootfs() {
 	chmod 755 "$r/usr/bin/chirpstack" "$r/etc/init.d/osi-bootstrap" "$r/etc/init.d/osi-edge" "$r/etc/init.d/osi-identityd"
 	: >"$r/usr/bin/sqlite3"
 	: >"$r/usr/bin/pgrep"
-	chmod 755 "$r/usr/bin/sqlite3" "$r/usr/bin/pgrep"
+	: >"$r/usr/bin/apk"
+	chmod 755 "$r/usr/bin/sqlite3" "$r/usr/bin/pgrep" "$r/usr/bin/apk"
 	printf '%s\n' 'busybox stand-in listing pgrep and nothing of node' >"$r/bin/busybox"
-	mkdir -p "$r/etc/opkg/keys" "$r/tmp" "$r/sbin"
-	printf '%s\n' 'untrusted comment: stand-in key' 'RWQ=' >"$r/etc/opkg/keys/0123456789abcdef"
+	mkdir -p "$r/etc/apk/keys" "$r/etc/apk/repositories.d" "$r/tmp" "$r/sbin"
+	printf '%s\n' "$OWN_KEY" >"$r/etc/apk/keys/public-key.pem"
+	printf '%s\n' "$OPENWRT_KEY" >"$r/etc/apk/keys/openwrt-25.12.pem"
 	# Links as the image has them: relative, and into folders of the gateway.
 	ln -s /tmp/resolv.conf "$r/etc/resolv.conf"
 	ln -s ../bin/busybox "$r/sbin/reboot"
@@ -179,7 +193,24 @@ checks_whole=$(grep -c '^ok ' "$work/out")
 # ---- the two allowed path names may name node; anywhere else may not
 case_defect gui-asset-says-node 0 '' 'printf "%s\n" "node nothing.js" >"$repo/$GUI/assets/other.js"; cp "$repo/$GUI/assets/other.js" "$rootfs/usr/lib/node-red/gui/assets/other.js"; chmod 644 "$rootfs/usr/lib/node-red/gui/assets/other.js"'
 case_defect node-executable 1 'rootfs: node executable' ': >"$rootfs/usr/bin/node"'
-case_defect node-package 1 'rootfs: node packages' 'printf "Package: node-red\n\n" >>"$rootfs/usr/lib/opkg/status"'
+case_defect node-package 1 'rootfs: node packages' 'printf "P:node-red\nV:4.0-r1\n\n" >>"$rootfs/lib/apk/db/installed"'
+only 'rootfs: node packages'
+case_defect node-package-with-digits 1 'rootfs: node packages' 'printf "P:nodejs20\nV:20-r1\n\n" >>"$rootfs/lib/apk/db/installed"'
+case_defect package-list-missing 1 'rootfs: package list' 'rm "$rootfs/lib/apk/db/installed"'
+only 'rootfs: package list'
+case_defect package-list-empty 1 'rootfs: package list' ': >"$rootfs/lib/apk/db/installed"'
+case_defect package-list-of-something-else 1 'rootfs: package list' 'printf "P:musl\nV:1-r1\n\n" >"$rootfs/lib/apk/db/installed"'
+case_defect package-list-without-versions 1 'rootfs: package list' 'sed -i "/^V:/d" "$rootfs/lib/apk/db/installed"'
+case_defect package-list-is-a-link 1 'rootfs: package list' 'mv "$rootfs/lib/apk/db/installed" "$rootfs/lib/apk/db/list"; ln -s list "$rootfs/lib/apk/db/installed"'
+case_defect package-list-in-opkg-form 1 'rootfs: package list' 'sed -i "s/^P:/Package: /; s/^V:/Version: /" "$rootfs/lib/apk/db/installed"'
+case_defect apk-missing 1 'rootfs: package manager: usr/bin/apk' 'rm "$rootfs/usr/bin/apk"'
+only 'rootfs: package manager'
+case_defect opkg-program 1 'rootfs: package manager: bin/opkg' ': >"$rootfs/bin/opkg"'
+case_defect opkg-program-in-usr 1 'rootfs: package manager: usr/bin/opkg' 'ln -s /nowhere "$rootfs/usr/bin/opkg"'
+case_defect opkg-list 1 'rootfs: package manager: usr/lib/opkg' 'mkdir -p "$rootfs/usr/lib/opkg"; printf "Package: busybox\n" >"$rootfs/usr/lib/opkg/status"'
+only 'rootfs: package manager'
+case_defect opkg-keys 1 'rootfs: package manager: etc/opkg' 'mkdir -p "$rootfs/etc/opkg/keys"; printf "untrusted comment: x\nRWQ=\n" >"$rootfs/etc/opkg/keys/0123456789abcdef"'
+case_defect opkg-settings 1 'rootfs: package manager: etc/opkg.conf' ': >"$rootfs/etc/opkg.conf"'
 case_defect script-calls-node 1 'rootfs: scripts calling node' 'printf "#!/bin/sh\nnode /usr/lib/x.js\n" >"$rootfs/etc/init.d/x"; chmod 755 "$rootfs/etc/init.d/x"'
 case_defect script-shebang-node 1 'rootfs: scripts calling node' 'printf "#!/usr/bin/env node\nx\n" >"$rootfs/usr/libexec/y"; chmod 755 "$rootfs/usr/libexec/y"'
 case_defect script-with-assignments 1 'rootfs: scripts calling node' 'printf "#!/bin/sh\nPATH=/a/b node w\n# node in a comment\n" >"$rootfs/usr/bin/z"; chmod 755 "$rootfs/usr/bin/z"'
@@ -211,51 +242,76 @@ case_defect test-switch-in-init 1 'rootfs: test switches: ./etc/init.d/osi-edge'
 case_defect test-switch-in-binary 1 'rootfs: test switches: ./usr/sbin/x' 'mkdir -p "$rootfs/usr/sbin"; printf "\0\1OSI_EDGE_TEST_HOOKS\0" >"$rootfs/usr/sbin/x"'
 case_defect test-switch-second-program 1 'rootfs: test switches: ./opt/osi-edge' 'mkdir -p "$rootfs/opt"; cp "$rootfs/usr/bin/osi-edge" "$rootfs/opt/osi-edge"'
 [ "$(id -u)" = 0 ] || case_defect test-switch-unreadable 1 'rootfs: test switches: grep: ./etc/secret' ': >"$rootfs/etc/secret"; chmod 000 "$rootfs/etc/secret"'
-case_defect key-is-a-build-link 1 'rootfs: package keys: no regular key file: 0123' 'ln -sf /work/openwrt/key-build.pub "$rootfs/etc/opkg/keys/0123456789abcdef"'
+case_defect key-is-a-build-link 1 'rootfs: package keys: no regular file with a public prime256v1 key: public-key.pem' 'ln -sf /work/openwrt/public-key.pem "$rootfs/etc/apk/keys/public-key.pem"'
 case_defect link-to-the-build-machine 1 'rootfs: foreign link: ./usr/share/x y -> /work/' 'ln -s /work/openwrt/x "$rootfs/usr/share/x y"'
 only 'rootfs: foreign link'
 case_defect link-to-the-root 1 'rootfs: foreign link' 'ln -s / "$rootfs/usr/share/x"'
 case_defect link-with-two-slashes 1 'rootfs: foreign link: ./usr/share/x -> //work/' 'ln -s //work/openwrt/x "$rootfs/usr/share/x"'
 [ "$(id -u)" = 0 ] || case_defect links-unreadable 1 'rootfs: foreign link' 'mkdir "$rootfs/etc/locked"; chmod 000 "$rootfs/etc/locked"'
 [ "$(id -u)" = 0 ] || case_defect rootfs-unenterable 1 'rootfs: foreign link' 'chmod 000 "$rootfs"'
-case_defect key-is-a-link-in-the-image 1 'rootfs: package keys' 'mv "$rootfs/etc/opkg/keys/0123456789abcdef" "$rootfs/etc/key"; ln -s ../../key "$rootfs/etc/opkg/keys/0123456789abcdef"'
+case_defect key-is-a-link-in-the-image 1 'rootfs: package keys' 'mv "$rootfs/etc/apk/keys/public-key.pem" "$rootfs/etc/key"; ln -s ../../key "$rootfs/etc/apk/keys/public-key.pem"'
 only 'rootfs: package keys'
-case_defect key-is-no-key 1 'rootfs: package keys' 'printf "not a key\n" >"$rootfs/etc/opkg/keys/0123456789abcdef"'
-case_defect keys-missing 1 'rootfs: package keys' 'rm "$rootfs/etc/opkg/keys/"*'
-case_defect keys-folder-is-a-link 1 'rootfs: package keys: etc/opkg/keys is missing or a link' 'mkdir "$rootfs/etc/realkeys"; mv "$rootfs/etc/opkg/keys/"* "$rootfs/etc/realkeys/"; rm -r "$rootfs/etc/opkg/keys"; ln -s ../realkeys "$rootfs/etc/opkg/keys"'
-case_defect opkg-folder-is-a-link 1 'rootfs: package keys: etc/opkg is missing or a link' 'mkdir "$rootfs/etc/realopkg"; mv "$rootfs/etc/opkg/keys" "$rootfs/etc/realopkg/"; rm -r "$rootfs/etc/opkg"; ln -s realopkg "$rootfs/etc/opkg"'
+case_defect key-is-no-key 1 'rootfs: package keys' 'printf "not a key\n" >"$rootfs/etc/apk/keys/public-key.pem"'
+case_defect key-of-opkg 1 'rootfs: package keys' 'printf "untrusted comment: x\nRWQ=\n" >"$rootfs/etc/apk/keys/0123456789abcdef"'
+# Real keys of the wrong kind, made here and gone with the stand-in.
+case_defect key-on-another-curve 1 'rootfs: package keys: .*openwrt-25.12.pem' 'openssl ecparam -name secp384r1 -genkey -noout | openssl ec -pubout -out "$rootfs/etc/apk/keys/openwrt-25.12.pem"'
+case_defect key-on-another-curve-of-that-size 1 'rootfs: package keys: .*openwrt-25.12.pem' 'openssl ecparam -name secp256k1 -genkey -noout | openssl ec -pubout -out "$rootfs/etc/apk/keys/openwrt-25.12.pem"'
+case_defect key-of-rsa 1 'rootfs: package keys: .*public-key.pem' 'openssl genrsa 2048 | openssl rsa -pubout -out "$rootfs/etc/apk/keys/public-key.pem"'
+case_defect key-is-private 1 'rootfs: package keys: .*public-key.pem' 'openssl ecparam -name prime256v1 -genkey -noout -out "$rootfs/etc/apk/keys/public-key.pem"'
+case_defect key-with-the-private-one 1 'rootfs: package keys: .*public-key.pem' 'openssl ecparam -name prime256v1 -genkey -noout >>"$rootfs/etc/apk/keys/public-key.pem"'
+case_defect key-private-beside-it 1 'rootfs: package keys: .*private-key.pem' 'openssl ecparam -name prime256v1 -genkey -noout -out "$rootfs/etc/apk/keys/private-key.pem"'
+case_defect key-made-as-the-build-does 0 '' 'openssl ecparam -name prime256v1 -genkey -noout | openssl ec -pubout >"$rootfs/etc/apk/keys/public-key.pem"'
+case_defect key-cut-short 1 'rootfs: package keys' 'sed -i "3d" "$rootfs/etc/apk/keys/public-key.pem"'
+case_defect key-under-another-name 1 'rootfs: package keys: .*public-key.pub' 'cp "$rootfs/etc/apk/keys/public-key.pem" "$rootfs/etc/apk/keys/public-key.pub"'
+case_defect key-of-the-build-missing 1 'rootfs: package keys: etc/apk/keys/public-key.pem is missing' 'rm "$rootfs/etc/apk/keys/public-key.pem"'
+only 'rootfs: package keys'
+case_defect keys-missing 1 'rootfs: package keys' 'rm "$rootfs/etc/apk/keys/"*'
+case_defect keys-folder-is-a-link 1 'rootfs: package keys: etc/apk/keys is missing or a link' 'mv "$rootfs/etc/apk/keys" "$rootfs/etc/realkeys"; ln -s ../realkeys "$rootfs/etc/apk/keys"'
+case_defect apk-folder-is-a-link 1 'rootfs: package keys: etc/apk is missing or a link' 'mv "$rootfs/etc/apk" "$rootfs/etc/realapk"; ln -s realapk "$rootfs/etc/apk"'
+case_defect second-key-folder 1 'rootfs: package trust: present: lib/apk/keys' 'mkdir "$rootfs/lib/apk/keys"'
+only 'rootfs: package trust'
+case_defect apk-told-to-trust-all 1 'rootfs: package trust: present: etc/apk/config' 'echo allow-untrusted >"$rootfs/etc/apk/config"'
 case_defect chirpstack-missing 1 'rootfs: chirpstack' 'rm "$rootfs/usr/bin/chirpstack"'
 case_defect wrong-goarch 1 'usage' ':' mips
 
 # ---- the source checks
-# rust_patch EXPRESSION: changes the Rust patch and records the new sha256, so
-# that only the check of its text can fail.
-rust_patch() {
-	local patch="$repo/feed-patches/packages/rust-1.94.1.patch" old
-	old=$(sha256sum <"$patch" | cut -c1-64)
-	sed -i "$1" "$patch"
-	sed -i "s/$old/$(sha256sum <"$patch" | cut -c1-64)/" "$repo/feed-patches/packages/SOURCE.txt"
-}
 case_defect source-line-twice 1 'source: chirpstack sqlite line' 'printf "%s\n%s\n" "$SQLITE" "$SQLITE" >"$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack/Makefile"'
 case_defect source-line-no-sqlite 1 'source: chirpstack sqlite line' 'sed -i "s/ --features sqlite//" "$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack/Makefile"'
 case_defect source-lock-off 1 'source: ChirpStack --locked' 'printf "RUST_PKG_LOCKED:=0\n" >>"$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack/Makefile"'
 case_defect source-locked-twice 1 'source: ChirpStack --locked' 'mkdir -p "$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack-concentratord"; printf "%s\n" "(call Build/Compile/Cargo,gateway-id,--locked)" >"$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack-concentratord/Makefile"'
 case_defect source-lock-off-other-package 1 'source: ChirpStack --locked' 'mkdir -p "$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack-concentratord"; printf "%s\n" "RUST_PKG_LOCKED:=0" >"$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack-concentratord/Makefile"'
 case_defect source-cargo-arguments-replaced 1 'source: ChirpStack --locked' 'mkdir -p "$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack-concentratord"; printf "%s\n" "CARGO_PKG_ARGS:=" >"$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack-concentratord/Makefile"'
-case_defect source-recipe-unlocked 1 'source: Rust recipe' 'rust_patch "s/^+RUST_PKG_LOCKED ?= 1/+RUST_PKG_LOCKED ?= 0/"'
+case_defect source-feed-moved 1 'source: Rust recipe' 'sed -i "s/^\(src-git packages .*\)1a$/\11b/" "$repo/feeds.conf.default"'
 only 'source: Rust recipe'
-case_defect source-recipe-without-option 1 'source: Rust recipe' 'rust_patch "/^+  CARGO_PKG_ARGS+= --locked/d"'
+case_defect source-feed-second-line 1 'source: Rust recipe' 'echo "src-git-full packages https://example.org/packages.git" >>"$repo/feeds.conf.default"'
+case_defect source-feed-forced 1 'source: Rust recipe' 'sed -i "s/^src-git packages/src-git --force packages/" "$repo/feeds.conf.default"'
+case_defect source-feed-unpinned 1 'source: Rust recipe' 'rm "$repo/feeds.conf.default"'
+# rust_recipe EXPRESSION: the feed as the build checks it out, its recipe changed.
+rust_recipe() {
+	mkdir -p "$repo/openwrt/feeds/packages/lang/rust"
+	printf '%s\n' 'RUST_PKG_LOCKED ?= 1' 'ifeq ($(strip $(RUST_PKG_LOCKED)),1)' '  CARGO_PKG_ARGS+= --locked' 'endif' |
+		sed "$1" >"$repo/openwrt/feeds/packages/lang/rust/rust-package.mk"
+}
+case_defect source-recipe-as-pinned 0 '' 'rust_recipe ""'
+case_defect source-recipe-unlocked 1 'source: Rust recipe' 'rust_recipe "s/^RUST_PKG_LOCKED ?= 1/RUST_PKG_LOCKED ?= 0/"'
 only 'source: Rust recipe'
-case_defect source-recipe-patch-missing 1 'source: Rust recipe' 'rm "$repo/feed-patches/packages/rust-1.94.1.patch"'
-case_defect source-patch-changed 1 'source: feed patches' 'sed -i "s/CARGO_PKG_ARGS)/OTHER)/" "$repo/feed-patches/packages/rust-1.94.1.patch"'
-case_defect source-patch-not-recorded 1 'source: feed patches' 'printf "x\n" >"$repo/feed-patches/packages/zz-other.patch"'
+case_defect source-recipe-without-option 1 'source: Rust recipe' 'rust_recipe "/--locked/d"'
+case_defect source-recipe-missing 1 'source: Rust recipe' 'mkdir -p "$repo/openwrt/feeds/packages"'
+case_defect source-feed-patch 1 'source: feed patches' 'mkdir -p "$repo/feed-patches/packages"; echo x >"$repo/feed-patches/packages/rust.patch"'
+only 'source: feed patches'
+case_defect source-opkg-selected 1 'source: bcm2711 package manager' 'echo CONFIG_PACKAGE_opkg=y >>"$repo/conf/full_raspberrypi_bcm27xx_bcm2711/.config"'
+only 'source: bcm2711 package manager'
+case_defect source-without-apk 1 'source: bcm2712 package manager' 'sed -i "s/^CONFIG_USE_APK=y/# CONFIG_USE_APK is not set/" "$repo/conf/full_raspberrypi_bcm27xx_bcm2712/.config"'
 case_defect source-profile-node 1 'source: bcm2711 node packages' 'printf "CONFIG_PACKAGE_node=y\n" >>"$repo/conf/full_raspberrypi_bcm27xx_bcm2711/.config"'
-case_defect source-old-package-address 1 'source: bcm2712 package address' 'sed -i "s#releases/24.10.7#releases/24.10.4#" "$repo/conf/full_raspberrypi_bcm27xx_bcm2712/.config"'
+case_defect source-old-package-address 1 'source: bcm2712 package address' 'sed -i "s#releases/$RELEASE#releases/24.10.7#" "$repo/conf/full_raspberrypi_bcm27xx_bcm2712/.config"'
 only 'source: bcm2712 package address'
 case_defect source-no-package-address 1 'source: bcm2711 package address' 'sed -i "/CONFIG_VERSION_REPO/d" "$repo/conf/full_raspberrypi_bcm27xx_bcm2711/.config"'
-case_defect source-second-package-address 1 'source: bcm2712 package address' 'echo "CONFIG_VERSION_REPO=\"https://downloads.openwrt.org/releases/24.10.4\"" >>"$repo/conf/full_raspberrypi_bcm27xx_bcm2712/.config"'
-case_defect source-openwrt-moved 1 'source: bcm2711 package address' 'sed -i "s/24\.10\.7/24.10.8/" "$repo/openwrt/include/version.mk"'
+case_defect source-second-package-address 1 'source: bcm2712 package address' 'echo "CONFIG_VERSION_REPO=\"https://downloads.openwrt.org/releases/24.10.7\"" >>"$repo/conf/full_raspberrypi_bcm27xx_bcm2712/.config"'
+case_defect source-openwrt-moved 1 'source: bcm2711 package address' 'sed -i "s/$RELEASE/$MOVED/" "$repo/openwrt/include/version.mk"'
 case_defect source-openwrt-release-unknown 1 'source: bcm2712 package address' 'rm "$repo/openwrt/include/version.mk"'
+case_defect source-overlay-without-ext4 1 'source: bcm2712 overlay' 'sed -i "s/ fstools_overlay_fstype=ext4$//" "$repo/conf/full_raspberrypi_bcm27xx_bcm2712/patches/kernel-command-line.patch"'
+only 'source: bcm2712 overlay'
+case_defect source-overlay-patch-not-applied 1 'source: bcm2711 overlay' 'sed -i "/kernel-command-line/d" "$repo/conf/full_raspberrypi_bcm27xx_bcm2711/patches/series"'
 case_defect source-profile-no-edge 1 'source: bcm2712 osi-edge' 'sed -i "/CONFIG_PACKAGE_osi-edge=y/d" "$repo/conf/full_raspberrypi_bcm27xx_bcm2712/.config"'
 case_defect flash-page-shown 1 'rootfs: LuCI flash page' 'rm "$rootfs/$MENU/zz-osi-no-flash-page.json"'
 case_defect flash-page-shown-later 1 'rootfs: LuCI flash page' 'cp "$rootfs/$MENU/luci-mod-system.json" "$rootfs/$MENU/zzz-other.json"'

@@ -32,7 +32,6 @@ RUN export DEBIAN_FRONTEND=noninteractive GCC_COLORS='error=01;31:warning=01;35:
   && rm -f /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources \
   && printf '%s\n' \
     "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/ stable main" \
-    "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/ trixie-backports main" \
     "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}/ stable-security main" \
     > /etc/apt/sources.list \
   && apt-get update \
@@ -41,11 +40,9 @@ RUN export DEBIAN_FRONTEND=noninteractive GCC_COLORS='error=01;31:warning=01;35:
     gettext git libncurses-dev libssl-dev python3 python3-setuptools rsync unzip zlib1g-dev nodejs npm \
     file wget curl quilt nano diffutils pkg-config gcc-14 g++-14 llvm-dev libpolly-19-dev \
     libzstd-dev rustc cargo rust-src rust-llvm xz-utils sqlite3 \
-  && apt-get install --no-install-recommends --no-install-suggests --yes llvm-21-dev/trixie-backports libpolly-21-dev/trixie-backports \
   && update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-14 140 \
   && update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-14 140 \
   && ln -s /usr/lib/x86_64-linux-gnu/libz3.so /usr/lib/llvm-19/lib/liblibz3.so.so \
-  && ln -s /usr/lib/x86_64-linux-gnu/libz3.so /usr/lib/llvm-21/lib/liblibz3.so.so \
   && mkdir -p /tmp/target-musl-packages /opt/target-sysroots/aarch64 /opt/target-sysroots/armv7 \
   && cd /tmp/target-musl-packages \
   && apt-get download "musl:arm64=${MUSL_VERSION}" "musl-dev:arm64=${MUSL_VERSION}" "musl:armhf=${MUSL_VERSION}" "musl-dev:armhf=${MUSL_VERSION}" \

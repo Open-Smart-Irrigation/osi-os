@@ -171,7 +171,7 @@ Low CPU during package/install/image phases is normal. Check progress with:
 
 ```bash
 tail -n 80 tmp/build-pi5-full-image.log
-pgrep -af 'make -j4|make\[|mksquashfs|mkfs|gen_rpi|gzip|opkg|ipkg'
+pgrep -af 'make -j4|make\[|mksquashfs|mkfs|gen_rpi|gzip|apk'
 ```
 
 Verify Pi 5 output:
@@ -312,8 +312,9 @@ Expected:
   app-level causes.
 - IP addresses can change after Wi-Fi reconnect. Confirm by MAC and
   `/etc/openwrt_release`, not by stale IP.
-- `image-with-padded-rootfs.patch` may report that it can be reverse-applied if
-  the OpenWrt tree already carries the padding logic. Proceed only after
+- `image-with-padded-rootfs.patch` (only in the bcm2709 profile; OpenWrt 25.12
+  has the same lines) may report that it can be reverse-applied if the OpenWrt
+  tree already carries the padding logic. Proceed only after
   confirming `target/linux/bcm27xx/image/gen_rpi_sdcard_img.sh` contains the
   rootfs padding block and the remaining target patches are applied.
 - A build artifact is not complete until `sha256sum -c sha256sums` passes and

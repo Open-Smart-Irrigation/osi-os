@@ -29,8 +29,12 @@ def write(root, name, text='x\n', mode=0o644):
     path.chmod(mode)
 
 
+def apk_list(*names):
+    return ''.join(f'C:Q1x=\nP:{name}\nV:1.0-r1\nA:aarch64_cortex-a76\n\n' for name in names)
+
+
 def good_rootfs(root):
-    write(root, 'usr/lib/opkg/status', 'Package: busybox\n\nPackage: osi-edge\n\nPackage: sqlite3-cli\n')
+    write(root, 'lib/apk/db/installed', apk_list('busybox', 'osi-edge', 'sqlite3-cli'))
     write(root, 'usr/bin/osi-edge', b'\x7fELF gateway', 0o755)
     write(root, 'usr/bin/sqlite3', b'\x7fELF command line', 0o755)
     write(root, 'usr/lib/node-red/gui/index.html', '<html>')
@@ -111,7 +115,7 @@ class Offline(unittest.TestCase):
     def test_good_image_passes(self):
         for compressed in (False, True):
             code, result = self.gate1(compressed=compressed)
-            self.assertEqual((code, self.red(result), len(result['checks'])), (0, [], 3))
+            self.assertEqual((code, self.red(result), len(result['checks'])), (0, [], 4))
 
     def test_node_in_the_tree_is_red(self):
         def link(root):
@@ -145,12 +149,27 @@ class Offline(unittest.TestCase):
     def test_node_package_is_red(self):
         for name in ('node', 'node-npm', 'node-red', 'node-sqlite3', 'nodejs20', 'npm', 'libnode115'):
             with self.subTest(name):
-                write(self.root, 'usr/lib/opkg/status', f'Package: busybox\n\nPackage: {name}\n')
+                write(self.root, 'lib/apk/db/installed', apk_list('busybox', name))
                 code, result = self.gate1()
                 self.assertEqual((code, self.red(result)), (1, ['no Node.js package is installed']))
-        write(self.root, 'usr/lib/opkg/status', '')
-        write(self.root, 'lib/apk/db/installed', 'P:busybox\nP:node-sqlite3\n')
-        self.assertEqual(self.gate1()[0], 1)
+
+    def test_opkg_is_red(self):
+        places = {
+            'usr/lib/opkg/status': 'Package: busybox\n\nPackage: node\n',
+            'etc/opkg/keys/0123456789abcdef': 'untrusted comment: x\n',
+            'etc/opkg.conf': 'dest root /\n',
+            'bin/opkg': b'\x7fELF',
+        }
+        for name, content in places.items():
+            with self.subTest(name):
+                shutil.rmtree(self.root)
+                good_rootfs(self.root)
+                write(self.root, name, content)
+                code, result = self.gate1()
+                wanted = ['apk is the only package manager']
+                if 'node' in str(content):
+                    wanted.append('no Node.js package is installed')
+                self.assertEqual((code, self.red(result)), (1, wanted))
 
     def test_manifest(self):
         manifest = self.dir/'image.manifest'
@@ -172,8 +191,16 @@ class Offline(unittest.TestCase):
         with mock.patch.object(gate1_zero_node, 'VERIFIER_SECONDS', 0.2):
             self.assertEqual(self.gate1()[0], 2)
         self.verifier(0)
-        (self.root/'usr/lib/opkg/status').unlink()
+        for text in ('', 'V:1.0-r1\n'):
+            write(self.root, 'lib/apk/db/installed', text)
+            code, result = self.gate1()
+            self.assertEqual((code, self.red(result)), (2, []))
+        (self.root/'lib/apk/db/installed').unlink()
         self.assertEqual(self.gate1()[0], 2)
+        # opkg's list is no substitute for apk's.
+        write(self.root, 'usr/lib/opkg/status', 'Package: busybox\n')
+        code, result = self.gate1()
+        self.assertEqual((code, [n['name'] for n in result['not_judged']]), (1, ['package list']))
         image = self.dir/'broken.img'
         image.write_bytes(b'\0' * 4096)
         with contextlib.redirect_stdout(io.StringIO()):

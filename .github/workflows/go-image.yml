@@ -34,7 +34,7 @@ jobs:
           # tests run exits 0 too, so each step also asks for the number of tests it had when this was written.
           if grep -E '\.\.\. skipped|^Ran 0 tests' "$OSI_TEST_SCRATCH/gates.log"; then exit 1; fi
           grep -x OK "$OSI_TEST_SCRATCH/gates.log"
-          [ "$(sed -n 's/^Ran \([0-9]*\) tests in .*/\1/p' "$OSI_TEST_SCRATCH/gates.log")" -ge 271 ]
+          [ "$(sed -n 's/^Ran \([0-9]*\) tests in .*/\1/p' "$OSI_TEST_SCRATCH/gates.log")" -ge 272 ]
       - name: Emulator code the gates use
         working-directory: tools/raspi5
         # Which old checks run here and which are retired: tools/go-image/README.md.
@@ -76,7 +76,7 @@ jobs:
           at_least 91 'chirpstack-api-key: \([0-9]*\) passed, 0 failed'
           at_least 28 'TAILSCALE_OFF_WITHOUT_LOGIN_OK (\([0-9]*\) cases)'
           at_least 93 'osi-bootstrap-fresh: \([0-9]*\) passed, 0 failed'
-          at_least 76 'verify-go-image test: .* checks in the whole stand-in, \([0-9]*\) cases passed, 0 failed'
+          at_least 110 'verify-go-image test: .* checks in the whole stand-in, \([0-9]*\) cases passed, 0 failed'
       - name: Tailscale scripts, in the shell family of the image
         run: |
           set -o pipefail
@@ -107,4 +107,4 @@ jobs:
         run: |
           set -o pipefail
           sh scripts/verify-go-image.sh --source . 2>&1 | tee "$OSI_TEST_SCRATCH/source.log"
-          [ "$(sed -n 's/^verify-go-image: \([0-9]*\) checks, 0 failed$/\1/p' "$OSI_TEST_SCRATCH/source.log")" -ge 15 ]
+          [ "$(sed -n 's/^verify-go-image: \([0-9]*\) checks, 0 failed$/\1/p' "$OSI_TEST_SCRATCH/source.log")" -ge 19 ]
