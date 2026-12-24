@@ -48,22 +48,6 @@ define Package/osi-edge/description
  does not qualify an image for activation.
 endef
 
-# After an upgrade the package system calls start, and procd leaves a running
-# service alone when its command and environment are the same: the old program
-# would run on. So an upgrade stops the service first, as the feed's privoxy
-# does, and waits for its end: stop returns before that, and the new program
-# needs the port and the database. apk goes on when this script fails, so it
-# proves nothing: whoever updates a gateway checks the stop and the new program.
-define Package/osi-edge/preinst
-#!/bin/sh
-[ -n "$${IPKG_INSTROOT}" ] && exit 0
-[ "$${PKG_UPGRADE}" = "1" ] || exit 0
-/etc/init.d/osi-edge stop >/dev/null 2>&1
-n=0
-while pidof osi-edge >/dev/null && [ "$$n" -lt 30 ]; do sleep 1; n=$$((n+1)); done
-exit 0
-endef
-
 define Build/Prepare
 	$(INSTALL_DIR) $(PKG_BUILD_DIR)
 	test -n "$(OSI_EDGE_BINARY)" && test -f "$(OSI_EDGE_BINARY)"
