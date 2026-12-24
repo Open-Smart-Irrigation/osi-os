@@ -9,20 +9,20 @@
 // downlink to the valve - a bare CLOSE must never be sent to a STREGA valve - and it does not
 // close a valve that is already open (owner decision D04).
 //
-// Which actuation (#428): the caller names it (expectationId); a cancel that names none is
-// accepted only while exactly one actuation is active, and refused as ambiguous_actuation
-// otherwise -- it never picks the newest. A named actuation that has already ended is
+// A caller can name an actuation by expectationId. With several active and none
+// named, ordinary cancel needs a unique queued open (onlyQueuedOpen). It never
+// picks the newest. A named actuation that has already ended is
 // refused as actuation_not_active. Both refusals are permanent and change nothing.
 //
-// Which queue items: with a ChirpStack transport (every production entry point passes one)
-// the cancel is a whole-queue flush through dispatch.flushValveQueue, as owner decision
+// Conditional and unclaim paths keep the transport for a whole-queue flush
+// through dispatch.flushValveQueue, as owner decision
 // D19/Q01 = (a) requires: nothing is rebuilt or replayed. The result names the outcome
 // (cancelled / handed_off / already_running / uncertain, see flushForCancel) and returns
 // every other owner the flush touched as structured collateral. Only a proven cancel marks
-// the row CANCELLED or writes devices.target_state. Without a transport (legacy callers and
-// tests) the older #428 read-and-refill path below still applies: the target's open is taken
-// out, plan pushes and configuration are put back in order, other actuations' opens are not
-// put back and are named in droppedOpens, and an unreadable queue is flushed whole.
+// the row CANCELLED or writes devices.target_state. The ordinary read-and-refill path
+// restores plans, settings and plain closes in order. It reports other opens in
+// droppedOpens and timed closes in droppedTimedCloses. If the read fails, it
+// flushes the whole queue without guessing the counts.
 //
 // Behavior note: when there is no active expectation to cancel, this matches the REST
 // route's existing behavior exactly rather than the alternative "flush anyway, succeed
@@ -331,7 +331,8 @@ async function flushForCancel({ db, eui, target, transport, now }) {
 
 // Takes the target's open out of the device queue and puts plan pushes and configuration
 // back. Another actuation's open is never queued again: ChirpStack may have sent it after
-// the queue read, and queueing it again would water twice. Each one is reported instead.
+// the queue read, and queueing it again would water twice. A timed close can reopen
+// the valve, so the refill also drops those frames and counts them separately.
 async function removeTargetDownlink({ eui, target, active, flushQueue, readQueue, enqueue, transport, db, now, warn, knownItems, targetItemId }) {
   // The accepted Task 4 core owns every STREGA queue mutation.  A queue
   // snapshot cannot prove that an item has not already crossed the radio
@@ -373,8 +374,8 @@ async function removeTargetDownlink({ eui, target, active, flushQueue, readQueue
   }
   const flushed = await flushQueue(eui);
   const dropped = droppedOpens(items, (i) => i !== index, active, target, eui, warn);
-  const keep = items.filter((item, i) => i !== index && !item.isPending && !isOpenItem(item) &&
-    !isUnboundedMoveItem(item) && !isPermanentOpen(item) && !isQueuedTimedClose(item));
+  const keep = items.filter((item, i) => i !== index && !item.isPending && !isOpenItem(item) && !isUnboundedMoveItem(item) &&
+    !isPermanentOpen(item) && !isQueuedTimedClose(item));
   let kept = 0;
   let lost = 0;
   for (const item of keep) {
