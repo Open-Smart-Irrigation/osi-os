@@ -271,15 +271,21 @@ check_rootfs() {
 	[ -z "$n" ] && ok 'rootfs: no file besides osi-edge names its test switches' ||
 		fail 'rootfs: test switches' "$(printf '%s\n' "$n" | head -5 | tr '\n' ';')"
 	# A link that names a folder of the build machine is dead on the gateway.
-	# One of the gateway's own begins with a top folder of the image.
-	n=$(cd "$rootfs" && find . -type l -exec sh -c 'for link; do
+	# One of the gateway's own begins with a top folder of the image. Relative
+	# links are not judged, nor a build folder below a name the image has too.
+	n=$( { cd "$rootfs" && find . -type l -exec sh -c 'for link; do
 		to=$(readlink "$link") || { echo "$link is not readable"; continue; }
-		case $to in /*) top=${to#/}; [ -d "./${top%%/*}" ] && [ -n "$top" ] || echo "$link -> $to" ;; esac
-	done' sh {} + 2>&1)
-	[ -z "$n" ] && ok 'rootfs: no link leads to a folder of the build machine' ||
+		case $to in /*) top=${to#/}; [ -d "./${top%%/*}" ] && [ -n "${top%%/*}" ] || echo "$link -> $to" ;; esac
+	done' sh {} +; } 2>&1)
+	[ -z "$n" ] && ok 'rootfs: every absolute link begins with a top folder of the image' ||
 		fail 'rootfs: foreign link' "$(printf '%s\n' "$n" | head -5 | tr '\n' ';')"
 	# opkg reads the keys it trusts here. The build copies its own public key as
 	# it finds it, a link included.
+	n=$(for d in etc/opkg etc/opkg/keys; do
+		[ -d "$rootfs/$d" ] && [ ! -L "$rootfs/$d" ] || echo "$d is missing or a link"
+	done)
+	[ -z "$n" ] && ok 'rootfs: etc/opkg and its keys folder are real folders' ||
+		fail 'rootfs: package keys' "$(printf '%s\n' "$n" | tr '\n' ';')"
 	n=$(for path in "$rootfs"/etc/opkg/keys/*; do
 		[ -f "$path" ] && [ ! -L "$path" ] && grep -q '^untrusted comment: ' "$path" || echo "${path##*/}"
 	done)

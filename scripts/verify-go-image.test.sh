@@ -11,7 +11,7 @@ REPO=$(cd "$HERE/.." && pwd)
 VERIFIER=$REPO/scripts/verify-go-image.sh
 SCRATCH=${OSI_TEST_SCRATCH:?set OSI_TEST_SCRATCH to a scratch directory}
 work=$(mktemp -d "$SCRATCH/verify-go-image.XXXXXX")
-trap 'rm -rf "$work"' EXIT
+trap 'chmod -R u+rwX "$work" 2>/dev/null; rm -rf "$work"' EXIT
 host_path=$PATH
 passed=0
 failed=0
@@ -215,10 +215,15 @@ case_defect key-is-a-build-link 1 'rootfs: package keys: no regular key file: 01
 case_defect link-to-the-build-machine 1 'rootfs: foreign link: ./usr/share/x y -> /work/' 'ln -s /work/openwrt/x "$rootfs/usr/share/x y"'
 only 'rootfs: foreign link'
 case_defect link-to-the-root 1 'rootfs: foreign link' 'ln -s / "$rootfs/usr/share/x"'
-case_defect key-is-a-link-in-the-image 1 'rootfs: package keys' 'mv "$rootfs/etc/opkg/keys/0123456789abcdef" "$rootfs/etc/key"; ln -s /etc/key "$rootfs/etc/opkg/keys/0123456789abcdef"'
+case_defect link-with-two-slashes 1 'rootfs: foreign link: ./usr/share/x -> //work/' 'ln -s //work/openwrt/x "$rootfs/usr/share/x"'
+[ "$(id -u)" = 0 ] || case_defect links-unreadable 1 'rootfs: foreign link' 'mkdir "$rootfs/etc/locked"; chmod 000 "$rootfs/etc/locked"'
+[ "$(id -u)" = 0 ] || case_defect rootfs-unenterable 1 'rootfs: foreign link' 'chmod 000 "$rootfs"'
+case_defect key-is-a-link-in-the-image 1 'rootfs: package keys' 'mv "$rootfs/etc/opkg/keys/0123456789abcdef" "$rootfs/etc/key"; ln -s ../../key "$rootfs/etc/opkg/keys/0123456789abcdef"'
 only 'rootfs: package keys'
-case_defect key-is-no-key 1 'rootfs: package keys' ': >"$rootfs/etc/opkg/keys/0123456789abcdef"'
+case_defect key-is-no-key 1 'rootfs: package keys' 'printf "not a key\n" >"$rootfs/etc/opkg/keys/0123456789abcdef"'
 case_defect keys-missing 1 'rootfs: package keys' 'rm "$rootfs/etc/opkg/keys/"*'
+case_defect keys-folder-is-a-link 1 'rootfs: package keys: etc/opkg/keys is missing or a link' 'mkdir "$rootfs/etc/realkeys"; mv "$rootfs/etc/opkg/keys/"* "$rootfs/etc/realkeys/"; rm -r "$rootfs/etc/opkg/keys"; ln -s ../realkeys "$rootfs/etc/opkg/keys"'
+case_defect opkg-folder-is-a-link 1 'rootfs: package keys: etc/opkg is missing or a link' 'mkdir "$rootfs/etc/realopkg"; mv "$rootfs/etc/opkg/keys" "$rootfs/etc/realopkg/"; rm -r "$rootfs/etc/opkg"; ln -s realopkg "$rootfs/etc/opkg"'
 case_defect chirpstack-missing 1 'rootfs: chirpstack' 'rm "$rootfs/usr/bin/chirpstack"'
 case_defect wrong-goarch 1 'usage' ':' mips
 

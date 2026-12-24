@@ -263,14 +263,14 @@ All paths are from the repository root. Every command below runs inside the 1.0 
 
 2. **Signing key.** Open step, for the owner to decide: who creates the release pair, where it is kept, and who can use it. Until then only test images exist. Their pair lies in a private folder outside the repository (folder mode 700, key mode 600), the image files carry `TEST-KEY` in their names, and none of them goes to a gateway. No signing key goes into the repository, an evidence folder, an archive or a prompt.
 
-   For the release: one pair for both boards, outside the repository and in no synced folder: `key-build` and `key-build.pub` in a private folder chosen by the owner, mode 600. It is created with `usign -G`. Link both into `openwrt/` before each profile's build:
+   For the release: one pair for both boards, outside the repository and in no synced folder: `key-build` and `key-build.pub` in a private folder chosen by the owner, mode 600. It is created with `usign -G`. Before each profile's build, link the private key into `openwrt/` and copy the public one. The build puts `key-build.pub` into the image as it finds it, so a linked one arrives as a dead link and opkg trusts no package signed with the pair; `scripts/verify-go-image.sh` refuses such an image.
 
    ```bash
    ln -s <private folder>/key-build openwrt/key-build
-   ln -s <private folder>/key-build.pub openwrt/key-build.pub
+   cp <private folder>/key-build.pub openwrt/key-build.pub
    ```
 
-   Without the links, `package/base-files/Makefile` (lines 133 to 137) mints a new pair in the tree, which is how 0.9 got two. `switch-env` keeps the links, because the tree ignores `key-build*`; `make dirclean` removes them. The build derives `openwrt/key-build.ucert` from the pair each time. The signing rule itself (`include/image-commands.mk`, lines 94 to 98) is unchanged.
+   Without them, `package/base-files/Makefile` (lines 133 to 137) mints a new pair in the tree, which is how 0.9 got two. `switch-env` keeps both, because the tree ignores `key-build*`; `make dirclean` removes them. The build derives `openwrt/key-build.ucert` from the pair each time. The signing rule itself (`include/image-commands.mk`, lines 94 to 98) is unchanged.
 
 3. **Checks.** From the repository root:
 
