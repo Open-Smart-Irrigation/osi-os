@@ -16,6 +16,7 @@ const { parseYaml } = require('./verify-test-inventory');
 const WORKFLOWS = path.resolve(__dirname, '..', '.github', 'workflows');
 const SPLIT = [
   { file: 'verify-sync-flow.yml', checks: ['verify-sync-flow'], alone: [] },
+  { file: 'migrations.yml', checks: ['migrations'], alone: ['cutover-rehearsal'] },
 ];
 
 const sorted = (list) => JSON.stringify([...list].sort());
