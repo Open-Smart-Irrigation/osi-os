@@ -34,6 +34,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   Runbook: [daily check time zone](docs/operations/daily-check-zone.md).
 
 ### Fixed
+- The 06:00 irrigation check after a clock correction (#890). If the gateway clock
+  jumps by more than 5 seconds, the check moves to the next 06:00 after the
+  corrected time, with no catch-up; a correction past 06:00 can miss that day's
+  watering. Soil checks no longer count readings from the gateway's future. If
+  the clock is not confirmed for this boot and a reading or the last watering
+  lies in the future, the zone is skipped with a reason in irrigation history.
+  A zone already watered on the same UTC day is never watered again by an
+  ordinary check.
+  Dendrometer schedules get the timer correction only. Details:
+  [clock corrections](docs/operations/daily-check-zone.md#clock-corrections).
 - First-boot access point on a Pi 5. The Wi-Fi radio can appear after OpenWrt's
   `wifi config` has run, and `99_config_chirpstack_ap` then found no wireless
   configuration, exited 0 and was deleted, so the gateway kept the stock or an

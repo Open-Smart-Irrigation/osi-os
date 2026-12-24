@@ -34,12 +34,17 @@ const realImmediate = setImmediate;
 
 // ── Fake clock ───────────────────────────────────────────────────────────────
 
-// `settle` runs after each fired timer, for callers whose timers start real IO.
+// Wall time (`now`) and uptime (`up`) move together while time passes. set()
+// moves only wall time, as a clock correction does; timers run on uptime, as
+// Node's do. `settle` runs after each fired timer, for callers whose timers
+// start real IO.
 function installClock(startIso, settle = async () => {}) {
   let now = RealDate.parse(startIso);
+  let up = 0;
   let seq = 0;
   const timers = new Map();
   const escaped = [];
+  const pass = (ms) => { if (ms > 0) { now += ms; up += ms; } };
 
   class FakeDate extends RealDate {
     constructor(...args) { if (args.length) super(...args); else super(now); }
@@ -50,10 +55,10 @@ function installClock(startIso, settle = async () => {}) {
   function add(fn, ms, args, every) {
     const id = ++seq;
     const delay = Math.max(0, Number(ms) || 0);
-    timers.set(id, { id, fn, args, every: every ? Math.max(1, delay) : 0, at: now + delay });
+    timers.set(id, { id, fn, args, every: every ? Math.max(1, delay) : 0, at: up + delay });
     const handle = {
       id, ref() { return handle; }, unref() { return handle; }, hasRef() { return true; },
-      refresh() { const t = timers.get(id); if (t) t.at = now + delay; return handle; },
+      refresh() { const t = timers.get(id); if (t) t.at = up + delay; return handle; },
       [Symbol.toPrimitive]() { return id; },
     };
     return handle;
@@ -61,6 +66,7 @@ function installClock(startIso, settle = async () => {}) {
   const drop = (h) => { if (h !== undefined && h !== null) timers.delete(typeof h === 'object' ? h.id : h); };
 
   global.Date = FakeDate;
+  performance.now = () => up;
   global.setTimeout = (fn, ms, ...args) => add(fn, ms, args, false);
   global.setInterval = (fn, ms, ...args) => add(fn, ms, args, true);
   global.clearTimeout = drop;
@@ -70,33 +76,42 @@ function installClock(startIso, settle = async () => {}) {
     for (let i = 0; i < turns; i++) await new Promise((r) => realImmediate(r));
   }
 
-  async function advanceTo(iso) {
-    const target = typeof iso === 'number' ? iso : RealDate.parse(iso);
+  // Run timers until `left()` ms of uptime are used up.
+  async function runFor(left) {
     await drain();
     let fired = 0;
     for (;;) {
       let next = null;
       for (const t of timers.values()) {
-        if (t.at <= target && (!next || t.at < next.at || (t.at === next.at && t.id < next.id))) next = t;
+        if (t.at - up <= left() && (!next || t.at < next.at || (t.at === next.at && t.id < next.id))) next = t;
       }
       if (!next) break;
-      if (++fired > 60000) throw new Error('fake clock: runaway timer loop before ' + new RealDate(target).toISOString());
-      now = Math.max(now, next.at);
-      if (next.every) next.at = now + next.every; else timers.delete(next.id);
+      if (++fired > 60000) throw new Error('fake clock: runaway timer loop at ' + new RealDate(now).toISOString());
+      pass(next.at - up);
+      if (next.every) next.at = up + next.every; else timers.delete(next.id);
       try { next.fn(...next.args); } catch (e) { escaped.push(e); }
       await drain(4);
       await settle();
     }
-    now = Math.max(now, target);
+    pass(left());
     await drain();
   }
+  const advanceTo = (iso) => {
+    const target = typeof iso === 'number' ? iso : RealDate.parse(iso);
+    return runFor(() => target - now);
+  };
+  const advance = (ms) => {
+    const end = up + ms;
+    return runFor(() => end - up);
+  };
 
   return {
     escaped,
     drain,
     advanceTo,
-    advance: (ms) => advanceTo(now + ms),
+    advance,
     set(iso) { now = typeof iso === 'number' ? iso : RealDate.parse(iso); },
+    stall: pass, // the process is held up: time passes and no timer runs
     now: () => now,
     iso: () => new RealDate(now).toISOString(),
     intervals: () => [...timers.values()].filter((t) => t.every === 60000).length,

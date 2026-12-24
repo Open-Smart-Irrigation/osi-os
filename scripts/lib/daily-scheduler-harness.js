@@ -12,6 +12,47 @@ function normalize(value) {
   if (value && typeof value === 'object') return Object.fromEntries(Object.keys(value).map(k => [k, normalize(value[k])]));
   return value;
 }
+// #890: the scheduler gives a soil decision its query time and reading times,
+// and gives the query an upper bound. The legacy nodes and their frozen oracles
+// have none of these. completeSoil() adds what the query node and SQL supply;
+// legacyView() takes the additions out of an output, so that everything else
+// still has to equal the legacy output. The refusals themselves are covered by
+// scripts/test-daily-soil-clock.js.
+const TRUSTED_CLOCK_CASES = ['utc-2026-05-11T00:00:00Z', 'extra-spring']; // future watering, ignored as legacy did
+const meanQuery = profile => require(path.join(ROOT, 'conf', profile, 'files/usr/share/node-red/osi-scheduler-mean-query')).buildSwtMeanQuery;
+const readingTime = c => new Date((c.now ?? NOW) - 600321).toISOString();
+function completeSoil(c, msg) {
+  if (!msg.zone || msg.zone.trigger_metric === 'DENDRO') return;
+  const row = Array.isArray(msg.payload) ? msg.payload[0] : null;
+  if (row) for (const key of ['min_recorded_at', 'max_recorded_at']) if (!(key in row)) row[key] = readingTime(c);
+  msg._soilClock = { wallMs: c.now ?? NOW, uptimeMs: performance.now() };
+}
+function legacyView(value, c, profile, trace) {
+  const call = trace.find(t => t[0] === 'mean-query' && t.length === 5);
+  let bounded, unbounded;
+  if (call) {
+    const [, metric, zoneId, cutoff, last] = call;
+    if (Date.parse(last) - Date.parse(cutoff) !== 3605000) throw new Error('soil query bounds ' + cutoff + ' to ' + last);
+    bounded = meanQuery(profile)(metric, zoneId, cutoff, last);
+    unbounded = meanQuery(profile)(metric, zoneId, cutoff);
+  }
+  // Also inside the JSON of an event row, where the quotes are escaped.
+  const time = new RegExp('(\\\\*)"' + readingTime(c).replace(/\./g, '\\.') + '\\1"', 'g');
+  const view = v => {
+    if (typeof v === 'string') return v === bounded ? unbounded : v === readingTime(c) ? null : v.replace(time, 'null');
+    if (Array.isArray(v)) {
+      if (v[0] === 'mean-query' && v.length === 5) return v.slice(0, 4);
+      return v.filter(item => !(item && item[0] === 'require' && item[1] === 'osi-irrigation-policy')
+        && !/^scheduler: zone \d+ ignored a future last watering/.test(item && (item[0] === 'warn' ? item[1] : item.message))).map(view);
+    }
+    if (!v || typeof v !== 'object') return v;
+    // Only a result row has n_points beside its reading times.
+    return Object.fromEntries(Object.entries(v)
+      .filter(([key, item]) => key !== '_soilClock' && !('n_points' in v && item === readingTime(c)))
+      .map(([key, item]) => [key, view(item)]));
+  };
+  return view(value);
+}
 function dependencies(c, profile) {
   const trace = [];
   class Clock extends Date {
@@ -37,6 +78,7 @@ function dependencies(c, profile) {
     if (name === 'daily-scheduler' && ['daily-load', 'daily-quarantined'].includes(c.failure)) return { ok: false, error: 'synthetic ' + c.failure, quarantined: c.failure === 'daily-quarantined' };
     if (name === 'daily-scheduler') return { ok: true, value: require(path.join(ROOT, 'conf', profile, 'files/usr/share/node-red/osi-daily-scheduler')) };
     if (name === 'scope') return (c.failure === 'scope-load' || (c.failure === 'scope-load-second' && ++scopeLoads === 2)) ? { ok: false, error: 'synthetic scope-load' } : { ok: true, value: scope };
+    if (name === 'osi-irrigation-policy') return { ok: true, value: { readRuntimeClock: () => ({}), clockStatus: () => ({ trusted: TRUSTED_CLOCK_CASES.includes(c.name), reason: 'synthetic' }) } };
     if (name !== 'scheduler-mean-query') throw new Error('unexpected module ' + name);
     if (c.failure === 'mean-load') return { ok: false, error: 'synthetic mean-load' };
     return { ok: true, value: { buildSwtMeanQuery(...args) { trace.push(['mean-query', ...args]); fail('mean-build'); return require(path.join(ROOT, 'conf', profile, 'files/usr/share/node-red/osi-scheduler-mean-query')).buildSwtMeanQuery(...args); } } };
@@ -54,6 +96,7 @@ function dependencies(c, profile) {
 async function execute(source, c, profile, invoke, overrides = {}) {
   const msg = structuredClone(c.msg);
   const deps = Object.assign(dependencies(c, profile), overrides);
+  completeSoil(c, msg);
   let result, error;
   try {
     if (invoke) result = await invoke(msg, deps);
@@ -72,6 +115,6 @@ async function execute(source, c, profile, invoke, overrides = {}) {
     ];
     result.forEach((message, port) => { if (message) sinks[port](message); });
   }
-  return normalize({ result, msg, trace, error, ...(c.dispatchRefused ? { downstream } : {}) });
+  return legacyView(normalize({ result, msg, trace, error, ...(c.dispatchRefused ? { downstream } : {}) }), c, profile, trace);
 }
-module.exports = { ROOT, PROFILES, normalize, dependencies, execute };
+module.exports = { ROOT, PROFILES, normalize, dependencies, execute, completeSoil, legacyView };

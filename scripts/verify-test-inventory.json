@@ -10,6 +10,10 @@
       "runner": "scripts/run-tz1-runtime-tests.js"
     },
     {
+      "path": "scripts/test-tz1-s1-clock.js",
+      "runner": "scripts/run-tz1-runtime-tests.js"
+    },
+    {
       "path": "scripts/test-tz1-s1-controls.js",
       "runner": "scripts/run-tz1-runtime-tests.js"
     },
