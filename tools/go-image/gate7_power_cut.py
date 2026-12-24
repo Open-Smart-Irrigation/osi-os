@@ -743,23 +743,28 @@ def judge_guest(bench, steps=STEPS, faults=FAULTS):
             bench.gate.cannot_judge('openings of the whole run', f'{type(error).__name__}: {error}')
 
 
+def reason(error):
+    return error if isinstance(error, NotJudged) else f'{type(error).__name__}: {error}'
+
+
 def make_cuts(bench, steps, faults):
+    """A fault of this script at one point does not hide those at the later ones: the run takes hours."""
     gate6.state_rule(bench.gate, bench.rule)
     gate6.test_input(bench.gate, 'marked log lines, a zone, the openings, for the daily one also a zone with a dry '
                                  'reading and the guest clock at 05:58:30 of the next day')
     for name, step in steps.items():
         try:
             step(bench)
-        except NotJudged as error:
-            bench.gate.cannot_judge(f'cut at {name}', error)
+        except Exception as error:
+            bench.gate.cannot_judge(f'cut at {name}', reason(error))
         if bench.vm.process is None or not gatelib.wait_api(bench.vm):
             raise NotJudged(f'the gateway is down after the cut at {name}; later cuts were not made')
     gate6.same_service(bench.gate, bench.vm)
     for name, fault in faults.items():
         try:
             fault(bench)
-        except NotJudged as error:
-            bench.gate.cannot_judge(name, error)
+        except Exception as error:
+            bench.gate.cannot_judge(name, reason(error))
 
 
 def main(argv=None):

@@ -1005,6 +1005,18 @@ class Order(CutCase):
         gate7.judge_guest(self.bench, {'idle': missed, 'boot': lambda bench: ran.append('boot')}, {})
         self.assertEqual((ran, self.unjudged()), (['boot'], ['cut at idle']))
 
+    def test_a_fault_of_the_script_does_not_stop_the_others(self):
+        ran = []
+
+        def broken(bench):
+            raise KeyError('x')
+        gate7.judge_guest(self.bench, {'idle': broken, 'boot': lambda bench: ran.append('boot')},
+                          {'five kills': broken, 'late broker': lambda bench: ran.append('broker')})
+        self.assertEqual((ran, self.unjudged()), (['boot', 'broker'], ['cut at idle', 'five kills']))
+        self.assertEqual(self.gate.unjudged[0]['reason'], "KeyError: 'x'")
+        self.gate.check('everything else', True)
+        self.assertEqual(self.gate.code(), gatelib.UNJUDGED)
+
     def test_a_gateway_that_stays_down_ends_the_run(self):
         self.vm.answers['api up'] = (1, '')
         with self.assertRaises(NotJudged):
