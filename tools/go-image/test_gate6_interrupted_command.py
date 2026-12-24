@@ -3,6 +3,7 @@ import contextlib
 import hashlib
 import io
 import json
+import shlex
 import threading
 import unittest
 from unittest import mock
@@ -429,7 +430,11 @@ esac""")
 
     def test_control_rewritten_profiles_cannot_pass(self):
         """The board's radio model decides: with US915 alone the profiles are rewritten."""
-        self.vm.answers.update({'profile region': (0, 'EU868'), 'rewrite profiles': (0, ''), 'valve state': (0, 'CLOSED')})
+        # Only the statements that leave the public catalogue alone get an answer.
+        self.vm.answers.update({
+            'profile region': lambda s: (0, 'EU868') if shlex.split(s.partition('\n')[2])[-1] == gatelib.OWN_REGIONS else (1, 'other rows'),
+            'rewrite profiles': lambda s: (0 if gatelib.REWRITE_REGION.format('US915') in s else 1, ''),
+            'valve state': (0, 'CLOSED')})
         for regions, code in ((('US915',), gatelib.CHANGED), (('EU868', 'US915'), gatelib.LINKED)):
             (self.etc/'config/osi-server').write_text('0')
             (self.etc/'nginx/conf.d/osi-gate-cloud.conf').unlink(missing_ok=True)

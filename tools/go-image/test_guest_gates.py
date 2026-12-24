@@ -442,7 +442,10 @@ class Gate2(Case):
             return '201\n{}' if (body['deveui'], body['type_id']) == (gate2.SENSOR, 'DRAGINO_LSN50') else '400\n{}'
         downlinks = [radio_suite.Downlink(answer, '7', 700000000 + rx, None)] if answer else []
         frames = radio_suite.Frames(matched=[('5', 700000000)], downlinks=downlinks, marked=True, error=window)
-        answers = GOOD2 | {'rewrite profiles': '', 'add sensor': add,
+        # Only the statements that leave the public catalogue alone get an answer.
+        answers = GOOD2 | {'profile region': lambda s: 'EU868' if sent_sql(s) == gatelib.OWN_REGIONS else (1, 'other rows'),
+                           'rewrite profiles': lambda s: '' if gatelib.REWRITE_REGION.format(region) in s else (1, 'other rows'),
+                           'add sensor': add,
                            'stored uplink': lambda _: str(len(case.stored)), 'listen': '', 'second uplink': '1',
                            'lost uplink: events ChirpStack published': 'application/1/device/2/event/up',
                            'lost uplink: device in ChirpStack': 'A840410000000002', 'lost uplink: rows of the farm database': '',
