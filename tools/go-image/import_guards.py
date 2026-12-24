@@ -10,6 +10,7 @@ A name in a file proves nothing. The words are still read, because they say best
 
   import_guards.py ROOTFS COMMIT SHA256-OF-OSI-EDGE
 """
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -61,6 +62,13 @@ def body(script, name):
     return match[1] if match else ''
 
 
+def named(script):
+    """The script with its plain variables filled in: the packages start /usr/bin/$PACKAGE_NAME."""
+    for name, value in re.findall(r'''^\s*(\w+)=["']?([\w./-]+)["']?\s*$''', script, re.M):
+        script = re.sub(rf'\$({name}\b|\{{{name}\}})', value, script)
+    return script
+
+
 def asks_first(script, wanted):
     """start_service (or start) asks for its class and leaves on a refusal, before it opens an instance."""
     start = body(script, 'start_service') or body(script, 'start')
@@ -69,8 +77,10 @@ def asks_first(script, wanted):
     return bool(call) and LIBRARY in script and (opened < 0 or call.start() < opened)
 
 
-def missing(rootfs, commit=START_UP, edge=None):
+def missing(rootfs, commit=None, edge=None):
     """What the image lacks or does not prove, [] when it obeys the holds. The slowest proof comes last."""
+    if not commit:
+        return ['the commit the image was built from (--start-up)']
     return (words_missing(rootfs) or foreign(rootfs, commit) or wrong_answers(rootfs)
             or import_go_guards.missing(rootfs, edge))
 
@@ -95,9 +105,13 @@ def words_missing(rootfs):
     known = {name for name, _ in CLASSES}
     for path in sorted((rootfs/'etc/init.d').iterdir()) if (rootfs/'etc/init.d').is_dir() else ():
         if path.is_file() and path.name not in known and re.search(
-                r'/usr/bin/(chirpstack-(concentratord|mqtt-forwarder|udp-forwarder|gateway-mesh)|osi-edge\b)|import-device-profiles', code(path)) \
+                r'/usr/bin/(chirpstack-(concentratord|mqtt-forwarder|udp-forwarder|gateway-mesh)|(osi-edge|chirpstack)(?![\w-]))'
+                r'|(^|[\s;&|])chirpstack\s+-c|/osi-identityd\.sh|import-device-profiles', named(code(path)), re.M) \
                 and path.name != 'osi-bootstrap':
             out.append(f'a guard in /etc/init.d/{path.name}, which nobody listed')
+    for link in sorted((rootfs/'etc/rc.d').glob('S*')):
+        if not link.is_symlink() or not re.fullmatch(r'\.\./init\.d/[^/]+', os.readlink(link)):
+            out.append(f'a link into ../init.d at /etc/rc.d/{link.name}')
     return out
 
 
@@ -160,10 +174,12 @@ def foreign(rootfs, commit):
     out = [f'/{place} in {commit}' for place in (LIBRARY, FIRST_CHECK, BOOTSTRAP, CONCENTRATORD) if place not in files]
     for place, names in sorted(files.items()):
         path = Path(rootfs)/place
-        if '-slot' in place and not path.exists():
+        if '-slot' in place and not path.exists() and not path.is_symlink():
             continue            # for boards with two radio cards; no Raspberry Pi image has it
         if path.is_symlink() or not path.is_file() or path.read_bytes() not in [git('show', f'{commit}:{n}').stdout for n in names]:
             out.append(f'/{place} as in {commit}')
+        elif place.startswith('etc/init.d/') and not path.stat().st_mode & 0o100:
+            out.append(f'/{place} as a program: it is not executable')
     return out
 
 

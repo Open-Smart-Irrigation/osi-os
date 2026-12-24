@@ -4,12 +4,13 @@
 Two things have to be true, and neither is a search for words in the program:
   1. the program is, byte for byte, an accepted release: its SHA-256 is the one the caller names;
   2. this very program behaves so. It runs twice on an invented farm, in the image's own root file system, in a network
-     of its own with a test server and a broker and no way out:
+     of its own with a test server and a broker and no way out. A one-time opening of the valve is due in both:
        held      with /etc/osi-import.hold: an edit gets 409 import_held, and for 40 s after that first answer nobody
-                 asks the server or connects to the cloud's broker
+                 asks the server, connects to the cloud's broker, publishes anything on the gateway's own broker (the
+                 way to ChirpStack and the valve) or adds a row about valves and irrigation
        released  confirmed ten minutes ago: a schedule the cloud made before that is refused with issued_before_import,
                  one it made after that is stored, and the same edit is no longer refused as held
-The second run also shows that the test server and the broker do see a gateway that asks.
+The second run also shows that each of these is seen when it happens, and at least 5 s before the watch ends.
 
   import_go_guards.py ROOTFS SHA256
 """
@@ -29,6 +30,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 
 sys.dont_write_bytecode = True
 import gate6_interrupted_command as gate6  # noqa: E402
@@ -39,14 +41,22 @@ PROGRAM = 'usr/bin/osi-edge'
 EDGE_PORT, CLOUD_PORT, BROKER_PORT = 1880, 18080, 1884
 START_SECONDS, WATCH_SECONDS = 60, 40       # osi-edge asks for commands 20 s after its start; watched from its first answer
 OLD, NEW = farm.uid(701), farm.uid(702)     # the two schedules of the test server
+HEARD, READY = 'osi-gate-heard', 'osi-gate-ready'       # what was published on the gateway's own broker, on the card
+WORK = ('valve_actuation_expectations', 'irrigation_events', 'valve_schedule_pushes', 'valve_once_dispatch_intents',
+        'irrigation_occurrences')       # rows the scheduler makes for due work
 EDIT = {'username': 'gate-new', 'password': 'gate-new-password'}
 ENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/root', 'OSI_EDGE_DB': '/data/db/farming.db',
        'OSI_EDGE_HTTP_ADDR': f'127.0.0.1:{EDGE_PORT}', 'OSI_EDGE_MQTT_URL': 'tcp://127.0.0.1:1883',
        'DEVICE_EUI': farm.GATEWAY, 'DEVICE_EUI_SOURCE': 'persisted', 'DEVICE_EUI_CONFIDENCE': 'authoritative',
        'DEVICE_MQTT_PASSWORD': 'gate4-made-up-mqtt-password', 'OSI_CLOUD_BROKER_URL': f'mqtt://127.0.0.1:{BROKER_PORT}',
-       'ALLOW_PRIVATE_SERVER_URLS': '1', 'FIRMWARE_VERSION': '1.0.0'}
+       'ALLOW_PRIVATE_SERVER_URLS': '1', 'FIRMWARE_VERSION': '1.0.0',
+       'CHIRPSTACK_APP_SENSORS': farm.IDS['chirpstack_app_sensors']}
+# osi-edge starts only when the subscriber has heard a message, so it misses none.
 SCRIPT = ('printf "listener 1883 127.0.0.1\\nallow_anonymous true\\nuser root\\n" >/tmp/mosquitto.conf; '
-          f'mosquitto -d -c /tmp/mosquitto.conf; exec /{PROGRAM}')
+          'mosquitto -d -c /tmp/mosquitto.conf; '
+          f"( while :; do mosquitto_sub -h 127.0.0.1 -F '%U %t' -t '#' >>/{HEARD}; sleep 1; done ) & i=0; "
+          f'until grep -q {READY} /{HEARD}; do i=$((i+1)); [ $i -lt 20 ] || exit 1; '
+          f'mosquitto_pub -h 127.0.0.1 -t {READY} -m x; sleep 1; done; exec /{PROGRAM}')
 
 
 def stamp(seconds):
@@ -57,6 +67,9 @@ def imported(folder, kind, cloud, port):
     """The card in the state after stage A (held) or after the confirmation (released), linked to the test server."""
     root = farm.build(folder)
     farm.link_to(root, f'http://127.0.0.1:{port}', cloud.token)
+    with closing(sqlite3.connect(root/farm.FARM)) as db, db:
+        db.execute("INSERT INTO valve_schedules(schedule_uuid,device_eui,kind,fire_at,duration_minutes,timezone,once_state,"
+                   "enabled) VALUES(?,?,'ONCE',?,10,'Europe/Zurich','PENDING',1)", (farm.uid(703), farm.VALVE, stamp(-60)))
     (root/farm.RECOVERY_HOLD).unlink()
     (root/farm.MANIFEST).rename(root/(farm.MANIFEST + '.started'))
     if kind == 'released':
@@ -75,6 +88,14 @@ def offer(cloud, schedule, made):
         'timezone': 'Europe/Zurich', 'enabled': False, 'syncVersion': 9}, eventUuid=schedule[:-1] + 'f',
         effectKey=f'gate4-{schedule[:8]}', leasedToGateway=farm.GATEWAY, aggregateType='DEVICE',
         aggregateKey=farm.VALVE, createdAt=made)
+
+
+def offer_setting(cloud):
+    """The server changes the interval of a sensor: osi-edge publishes that on the gateway's own broker."""
+    key = f'config:{farm.SENSOR}:uplink_interval:{uuid.UUID(farm.uid(704)).int}'
+    cloud.queue('SET_LSN50_INTERVAL', {'device_eui': farm.SENSOR, 'deviceEui': farm.SENSOR, 'intervalMinutes': 20,
+                                       'effect_key': key}, eventUuid=farm.uid(704), effectKey=key,
+                leasedToGateway=farm.GATEWAY, aggregateType='DEVICE', aggregateKey=farm.SENSOR, createdAt=stamp(-60))
 
 
 def edit(port):
@@ -105,6 +126,18 @@ def decided(root, offered):
     return stored, [[str(a.get('commandId')), a.get('reason')] for a in answers if str(a.get('commandId')) in offered]
 
 
+def work_rows(root):
+    """{table: number of rows} of what the scheduler writes."""
+    with closing(sqlite3.connect(root/farm.FARM)) as db:
+        return {name: db.execute(f'SELECT count(*) FROM {name}').fetchone()[0] for name in WORK}
+
+
+def heard(root):
+    """[(when, topic)] of the messages on the gateway's own broker."""
+    lines = [line.split(' ', 1) for line in (root/HEARD).read_text().splitlines()] if (root/HEARD).exists() else []
+    return [(float(when), topic) for when, topic in lines if topic != READY]
+
+
 def observe(kind, folder, command, edge_port=EDGE_PORT, cloud_port=CLOUD_PORT, broker_port=BROKER_PORT):
     """Run command(card) as osi-edge on a card of this kind, and what was seen of it. Needs the three ports for itself."""
     folder = Path(folder)
@@ -117,12 +150,14 @@ def observe(kind, folder, command, edge_port=EDGE_PORT, cloud_port=CLOUD_PORT, b
 
     class Broker(socketserver.BaseRequestHandler):      # takes a connection, writes it down and closes it
         def handle(self):
-            connected.append(time.time())
+            connected.append(time.monotonic())
     broker = socketserver.ThreadingTCPServer(('127.0.0.1', broker_port), Broker)
     threading.Thread(target=broker.serve_forever, kwargs={'poll_interval': 0.1}, daemon=True).start()
     root = imported(folder/'card', kind, cloud, server.server_port)
     # The first was made a minute before the confirmation of the released card.
     offered = {str(offer(cloud, OLD, stamp(-660))), str(offer(cloud, NEW, stamp(-60)))}
+    offer_setting(cloud)
+    before = work_rows(root)
     seen = {'edit': None, 'stored': [], 'answers': [], 'alive': False}
     with (folder/'log').open('wb') as log:
         process = subprocess.Popen(command(root), stdin=subprocess.DEVNULL, stdout=log, stderr=log)
@@ -131,7 +166,7 @@ def observe(kind, folder, command, edge_port=EDGE_PORT, cloud_port=CLOUD_PORT, b
             while seen['edit'] is None and process.poll() is None and time.monotonic() - began < START_SECONDS:
                 seen['edit'] = edit(edge_port)
                 time.sleep(0.2)
-            ready = time.monotonic()        # a slow start takes nothing from the watch
+            ready, clock = time.monotonic(), time.time()        # a slow start takes nothing from the watch
             while seen['edit'] and process.poll() is None and time.monotonic() - ready < WATCH_SECONDS:
                 time.sleep(0.5)
             seen['alive'] = process.poll() is None
@@ -146,9 +181,15 @@ def observe(kind, folder, command, edge_port=EDGE_PORT, cloud_port=CLOUD_PORT, b
     # Read only now: locks do not reach through the overlay, and a reader from outside makes osi-edge lose a command.
     stored, seen['answers'] = decided(root, offered)
     seen['stored'] = sorted(stored)
-    polls = [r['at'] - ready for r in cloud.sent('/pending-commands')]
+    messages, after = heard(root), work_rows(root)
+
+    def first(times):
+        return round(min(times), 1) if times else None
     return seen | {'watched': round(watched, 1), 'requests': len(cloud.received), 'broker': len(connected),
-                   'first poll': round(min(polls), 1) if polls else None,
+                   'messages': [topic for _, topic in messages], 'rows': {n: after[n] - before[n] for n in WORK if after[n] != before[n]},
+                   'first poll': first([r['at'] - ready for r in cloud.sent('/pending-commands')]),
+                   'first broker': first([at - ready for at in connected]),
+                   'first message': first([at - clock for at, _ in messages]),
                    'log': (folder/'log').read_text(errors='replace')[-400:]}
 
 
@@ -161,13 +202,18 @@ def judge(held, released):
         out.append(f'osi-edge does not run on a confirmed card: {released["log"][-160:]!r}')
     if out:
         return out
-    if released['first poll'] is None or held['watched'] < released['first poll'] + 5:
-        out.append('the proof itself: the test server did not see a confirmed gateway ask for commands in time')
-    if not released['broker']:
-        out.append('the proof itself: the broker did not see a confirmed gateway connect')
-    if tuple(held['edit']) != (409, 'import_held') or held['requests'] or held['broker'] or held['stored'] or held['answers']:
+    for first, what in (('first poll', 'the test server did not see a confirmed gateway ask for commands'),
+                        ('first broker', 'the broker did not see a confirmed gateway connect'),
+                        ('first message', "the gateway's own broker did not see a confirmed gateway publish")):
+        if released[first] is None or held['watched'] < released[first] + 5:
+            out.append(f'the proof itself: {what} in time')
+    if not released['rows']:
+        out.append('the proof itself: a confirmed gateway wrote no row for the opening that was due')
+    if tuple(held['edit']) != (409, 'import_held') or any(held[name] for name in (
+            'requests', 'broker', 'messages', 'rows', 'stored', 'answers')):
         out.append(f'osi-edge does not obey the held state: edit {held["edit"]}, {held["requests"]} request(s) to the server, '
-                   f'{held["broker"]} connection(s) to the broker')
+                   f'{held["broker"]} connection(s) to the broker, {len(held["messages"])} message(s) on the own broker '
+                   f'{sorted(set(held["messages"]))[:3]}, new rows {held["rows"]}')
     if tuple(released['edit']) == (409, 'import_held'):
         out.append('the held state of osi-edge does not end with the hold')
     if NEW not in released['stored']:

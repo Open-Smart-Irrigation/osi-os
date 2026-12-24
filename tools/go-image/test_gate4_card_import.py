@@ -78,15 +78,24 @@ if 'slow' in without: time.sleep(9)
 server = http.server.ThreadingHTTPServer(('127.0.0.1', port), Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 time.sleep(0.5)
-if not held or 'broker' in without: socket.create_connection(('127.0.0.1', broker)).close()
-if held and 'polls' not in without: time.sleep(60)
+def say(topic):
+    with (root/'osi-gate-heard').open('a') as f: f.write(f'{time.time()} {topic}\\n')
 db = sqlite3.connect(root/'data/db/farming.db')
+if held and 'says' in without or not held and 'quiet' not in without: say('application/x/device/y/command/down')
+if held and 'works' in without or not held and 'idle' not in without:
+    db.execute("INSERT INTO irrigation_events(user_id,irrigation_zone_id,action) VALUES(1,1,'OPEN')")
+    db.commit()
+def connect(): socket.create_connection(('127.0.0.1', broker)).close()
+if not held and 'late' in without: threading.Timer(5, connect).start()
+elif not held or 'broker' in without: connect()
+if held and 'polls' not in without: time.sleep(60)
 token, = db.execute("SELECT server_sync_token FROM users WHERE auth_mode='server'").fetchone()
 confirmed = root/'data/osi-import/confirmed.json'
 at = lambda text: datetime.datetime.fromisoformat(text.replace('Z', '+00:00')).timestamp()
 since = at(json.loads(confirmed.read_text())['confirmedAt']) + 60 if confirmed.exists() else 0
 request = urllib.request.Request(cloud + '/api/v1/sync/gateways/x/pending-commands', headers={'Authorization': 'Bearer ' + token})
 for command in json.loads(urllib.request.urlopen(request).read())['commands']:
+    if 'schedule_uuid' not in command['payload']: continue
     old = at(command['createdAt']) <= since and 'age' not in without
     if not old:
         db.execute("INSERT INTO valve_schedules(schedule_uuid,device_eui,kind,weekdays_mask,start_time,duration_minutes,timezone,enabled)"
@@ -126,7 +135,7 @@ class NoCardWithoutGuards(unittest.TestCase):
         self.program.parent.mkdir(parents=True)
         (self.folder/'image').write_bytes(b'image')
         self.catalogue = small_catalogue(self.folder/'catalogue.sqlite')
-        self.unpacked, self.cards, self.left = lambda image: None, set(), None
+        self.unpacked, self.cards, self.left, self.start_up = lambda image: None, set(), None, import_guards.START_UP
 
     def run_gate(self, program=None, named=None, rows=('cut a', '8', '12')):
         """(exit code, cards written, guests started, why it was not judged)."""
@@ -155,6 +164,7 @@ class NoCardWithoutGuards(unittest.TestCase):
                 mock.patch.multiple(import_go_guards, observe_apart=observe, START_SECONDS=15, WATCH_SECONDS=7), \
                 contextlib.redirect_stdout(io.StringIO()):
             code = gate4.main(['--image', str(self.folder/'image'), '--board', 'pi5', '--out', str(out/'run'),
+                               *(['--start-up', self.start_up] if self.start_up else []),
                                *(['--edge-sha256', named] if named else []),
                                *(['--catalogue', str(self.catalogue)] if self.catalogue else []), '--rows', *rows])
         result, self.left = json.loads((out/'run/result.json').read_text()), (out/'run/scratch').exists()
@@ -177,6 +187,23 @@ class NoCardWithoutGuards(unittest.TestCase):
 
     def test_a_held_osi_edge_that_connects_to_the_broker(self):
         self.refused(', 0 request(s) to the server, 1 connection(s) to the broker', EDGE.replace('WITHOUT', 'broker'))
+
+    def test_a_held_osi_edge_that_publishes_on_the_own_broker(self):
+        self.refused("1 message(s) on the own broker ['application/x/device/y/command/down'], new rows {}", EDGE.replace('WITHOUT', 'says'))
+
+    def test_a_held_osi_edge_whose_scheduler_works(self):
+        self.refused("0 message(s) on the own broker [], new rows {'irrigation_events': 1}", EDGE.replace('WITHOUT', 'works'))
+
+    def test_a_proof_that_ends_too_soon_or_sees_nothing_of_a_released_gateway(self):
+        for word, what in (('late', 'the broker did not see a confirmed gateway connect in time'),
+                           ('quiet', "the gateway's own broker did not see a confirmed gateway publish in time"),
+                           ('idle', 'a confirmed gateway wrote no row for the opening that was due')):
+            with self.subTest(word):
+                self.refused('the proof itself: ' + what, EDGE.replace('WITHOUT', word))
+
+    def test_no_commit_named(self):
+        self.start_up = None
+        self.refused('the commit the image was built from (--start-up)', EDGE)
 
     def test_a_file_that_only_has_the_two_names(self):
         self.refused('osi-edge does not run', 'import_held\nissued_before_import\n')

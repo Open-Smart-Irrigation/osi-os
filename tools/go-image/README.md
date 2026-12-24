@@ -67,10 +67,10 @@ cd tools/go-image && nice python3 -m unittest test_offline test_guest_gates test
 
 Gate 4 needs the ChirpStack profile catalogue of a 0.9 gateway, which is not in the repository (56 MB). Make it once from an unpacked 0.9 image with `make_catalogue.py --rootfs UNPACKED-0.9-ROOT --out FILE` and pass it as `--catalogue FILE`. Without it the gate ends as "could not judge". The row `catalogue` also needs `/opt/chirpstack-device-profiles` of the 1.0 image; in a stand-in run it belongs in the folder given with `--files`.
 
-In a whole run, `run_gates.py` hands gate 4 its options. The SHA-256 is that of the accepted `osi-edge` program, not of the image:
+In a whole run, `run_gates.py` hands gate 4 its options. `--start-up` names the commit the image was built from, whose start-up files the image has to carry; there is no default. The SHA-256 is that of the accepted `osi-edge` program, not of the image. Without any of the three nothing is judged:
 
 ```bash
-python3 run_gates.py --image IMAGE.img.gz --board pi5 --out FOLDER --gate-args '4:--edge-sha256 SHA256-OF-OSI-EDGE --catalogue /absolute/path/catalogue.sqlite'
+python3 run_gates.py --image IMAGE.img.gz --board pi5 --out FOLDER --gate-args '4:--start-up COMMIT --edge-sha256 SHA256-OF-OSI-EDGE --catalogue /absolute/path/catalogue.sqlite'
 ```
 
 Add `--old-image`, `--source` or `--host-tool` in the same quotes for the rows that need them. Before any row, gate 4 makes one private copy of the raw image in its output folder, checks the guards in it and writes every card from it. The copy needs the space of the raw image and is deleted at the end.

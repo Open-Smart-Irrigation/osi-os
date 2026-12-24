@@ -540,8 +540,8 @@ def main(argv=None):
                    'has (make_catalogue.py); without it nothing is judged')
     p.add_argument('--old-image', type=Path, help='the 0.9 factory image, for rows 33 to 35')
     p.add_argument('--rootfs', type=Path, help='with --stand-in: the unpacked root of 0.9')
-    p.add_argument('--start-up', default=import_guards.START_UP, metavar='COMMIT',
-                   help='the commit whose start-up files the image has to carry, byte for byte')
+    p.add_argument('--start-up', metavar='COMMIT',
+                   help='the commit the image was built from: the image has to carry its start-up files, byte for byte')
     p.add_argument('--edge-sha256', metavar='SHA256',
                    help='the accepted osi-edge release that has to be in the image; without it nothing is written or booted')
     p.add_argument('--stand-in', action='store_true', help='test the checks in a sandbox; boots nothing')

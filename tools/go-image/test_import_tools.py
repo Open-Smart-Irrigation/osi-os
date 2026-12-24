@@ -99,6 +99,7 @@ class WayOut(Folder):
         super().setUp()
         self.cloud = types.SimpleNamespace(received=[], tls_failures=0)
         self.vm = types.SimpleNamespace(boots=1, net_capture=lambda boot=None: self.folder/'net', command=self.command)
+        self.listed = True
         self.lines, self.route, self.works = [], 'default via 192.0.2.2', {'http', 'tls', 'tcp', 'dns', 'mqtt'}
         (self.folder/'net').write_bytes(struct.pack('<IHHiIII', 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1))
         self.gate = gatelib.Gate('x', gatelib.BOARDS['pi5'], self.folder/'image', self.folder/'out')
@@ -129,7 +130,7 @@ class WayOut(Folder):
                 self.lookup(re.search(r'http://([a-z0-9-]+\.example)/', script)[1])
         if label == 'forget messages':
             self.lines = []
-        return 0, {'time servers': '', 'default route': self.route, 'messages': '\n'.join(self.lines),
+        return 0, {'time servers': '', 'default route': self.route, 'messages': '\n'.join(['there', *self.lines] if self.listed else []),
                    'probe message': str(int('mqtt' in self.works))}.get(label, '')
 
     def judged(self):
@@ -188,6 +189,16 @@ class WayOut(Folder):
         self.vm.boots, self.lines = 2, []
         self.assertEqual(self.judged(), ([True], 1))
         self.assertIn('boot [1]', str(self.gate.unjudged[-1]))
+
+    def test_a_boot_without_a_way_out_or_without_the_list_is_not_silent(self):
+        self.listed = False
+        with self.assertRaises(gatelib.NotJudged):
+            self.outside.keep()
+        self.listed, self.route = True, ''
+        with self.assertRaises(gatelib.NotJudged):
+            self.outside.keep()
+        self.vm.boots, self.route = 2, 'default via 192.0.2.2'          # the next boot is good, this one stays unread
+        self.assertEqual(self.judged(), ([True], 1))
 
     def test_what_happened_before_the_observer_counts(self):
         self.cloud.received.append({'path': '/x'})
@@ -372,6 +383,7 @@ class StartUpFiles(Folder):
             if '-slot' not in place:
                 (self.root/place).parent.mkdir(parents=True, exist_ok=True)
                 (self.root/place).write_bytes(git(import_guards.REPO, 'show', f'{commit}:{names[0]}'))
+                (self.root/place).chmod(0o755 if place.startswith('etc/init.d/') else 0o644)
 
     def foreign(self):
         return import_guards.foreign(self.root, self.pin)
@@ -397,9 +409,15 @@ class StartUpFiles(Folder):
                 self.assertEqual(self.foreign(), [f'/{place} as in {self.pin}'])
             path.unlink()
             path.write_bytes(text)
+            if place.startswith('etc/init.d/'):
+                self.assertEqual(self.foreign(), [f'/{place} as a program: it is not executable'])
+                path.chmod(0o755)
 
     def test_a_slot_file_may_be_absent_but_not_other(self):
         (self.root/'etc/init.d/x-slot1').write_text('start() { :; }\n')
+        self.assertEqual(self.foreign(), [f'/etc/init.d/x-slot1 as in {self.pin}'])
+        (self.root/'etc/init.d/x-slot1').unlink()
+        (self.root/'etc/init.d/x-slot1').symlink_to('nowhere')
         self.assertEqual(self.foreign(), [f'/etc/init.d/x-slot1 as in {self.pin}'])
 
     def test_the_start_up_before_the_pin(self):
@@ -432,6 +450,7 @@ class PinnedStartUp(Folder):
         for place, names in files.items():
             (self.folder/place).parent.mkdir(parents=True, exist_ok=True)
             (self.folder/place).write_bytes(git(import_guards.REPO, 'show', f'{pin}:{names[0]}'))
+            (self.folder/place).chmod(0o755)
         self.assertEqual(import_guards.foreign(self.folder, pin), [])
         for place, text in ((import_guards.CONCENTRATORD, git(import_guards.REPO, 'show', f'{self.BEFORE}:{files[import_guards.CONCENTRATORD][0]}')),
                             ('etc/uci-defaults/96_osi_server_config', b'#!/bin/sh\nexit 0\n')):
@@ -461,11 +480,11 @@ class Guards(Folder):
         (self.folder/name).write_text(text)
 
     def test_words_alone_are_no_guard(self):
-        self.assertEqual(import_guards.missing(self.folder), [])
+        self.assertEqual(import_guards.missing(self.folder, 'x'), [])
         for name, proof in self.proofs.items():
             with self.subTest(name):
                 proof.return_value = ['the proof']
-                self.assertEqual(import_guards.missing(self.folder), ['the proof'])
+                self.assertEqual(import_guards.missing(self.folder, 'x'), ['the proof'])
                 proof.return_value = []
 
     def test_each_missing_file_is_named(self):
@@ -474,7 +493,7 @@ class Guards(Folder):
             text = (self.folder/name).read_text()
             (self.folder/name).unlink()
             with self.subTest(name):
-                self.assertTrue(any(name in item for item in import_guards.missing(self.folder)))
+                self.assertTrue(any(name in item for item in import_guards.missing(self.folder, 'x')))
             self.put(name, text)
 
     def test_a_guard_that_does_nothing_is_none(self):
@@ -485,18 +504,37 @@ class Guards(Folder):
                      good.replace('transmit', 'chirpstack', 1), good.replace(call, '').replace('}\n', call + '}\n')):
             self.put(f'etc/init.d/{name}', text)
             with self.subTest(text):
-                self.assertEqual(import_guards.missing(self.folder), [f'the guard in /etc/init.d/{name}'])
+                self.assertEqual(import_guards.missing(self.folder, 'x'), [f'the guard in /etc/init.d/{name}'])
 
     def test_an_unguarded_script_nobody_listed(self):
-        self.put('etc/init.d/other', 'start() {\n\t/usr/bin/chirpstack-mqtt-forwarder &\n}\n')
-        self.assertEqual(import_guards.missing(self.folder), ['a guard in /etc/init.d/other, which nobody listed'])
+        for line in ('/usr/bin/chirpstack-mqtt-forwarder &', '/usr/bin/chirpstack -c /var/etc/chirpstack &', 'chirpstack -c /x &',
+                     '/usr/libexec/osi-identityd.sh start &', 'procd_set_param command /usr/bin/$NAME -c /x'):
+            with self.subTest(line):
+                self.put('etc/init.d/other', f'NAME=chirpstack\nstart() {{\n\t{line}\n}}\n')
+                self.assertEqual(import_guards.missing(self.folder, 'x'), ['a guard in /etc/init.d/other, which nobody listed'])
+        self.put('etc/init.d/other', 'start() {\n\tcat /etc/chirpstack/x; /usr/bin/chirpstack-tool\n}\n')
+        self.assertEqual(import_guards.missing(self.folder, 'x'), [])
+
+    def test_a_start_that_is_no_link_to_an_init_script(self):
+        links = self.folder/'etc/rc.d'
+        links.mkdir()
+        (links/'S99osi-edge').symlink_to('../init.d/osi-edge')
+        (links/'K10osi-edge').write_text('not a start')
+        self.assertEqual(import_guards.missing(self.folder, 'x'), [])
+        (links/'S99a').write_text('#!/bin/sh\n')
+        for name, target in (('S99b', '/usr/bin/chirpstack'), ('S99c', '../init.d/../../usr/bin/x')):
+            (links/name).symlink_to(target)
+        self.assertEqual(import_guards.missing(self.folder, 'x'), [f'a link into ../init.d at /etc/rc.d/S99{n}' for n in 'abc'])
+
+    def test_without_the_commit_nothing_is_proven(self):
+        self.assertEqual(import_guards.missing(self.folder), ['the commit the image was built from (--start-up)'])
 
     def test_the_profile_importer_under_another_name(self):
         text = 'start() {\n\t/usr/bin/chirpstack -c /etc/chirpstack import-device-profiles -d /opt/x\n}\n'
         self.put('etc/init.d/zzz-chirpstack-device-profiles', text)
-        self.assertEqual(import_guards.missing(self.folder), ['the guard in /etc/init.d/zzz-chirpstack-device-profiles'])
+        self.assertEqual(import_guards.missing(self.folder, 'x'), ['the guard in /etc/init.d/zzz-chirpstack-device-profiles'])
         (self.folder/'etc/init.d/zzz-chirpstack-device-profiles').rename(self.folder/'etc/init.d/profiles')
-        self.assertEqual(import_guards.missing(self.folder), ['a guard in /etc/init.d/profiles, which nobody listed'])
+        self.assertEqual(import_guards.missing(self.folder, 'x'), ['a guard in /etc/init.d/profiles, which nobody listed'])
 
 
 @tools('fuse2fs', 'mtype', 'unshare')

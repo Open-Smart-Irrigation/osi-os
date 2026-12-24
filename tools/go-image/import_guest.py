@@ -249,12 +249,17 @@ class Outside:
                 self.cloud.tls_failures, 'connection to the way to the server': getattr(self.vm, 'carried', 0)}
 
     def keep(self):
-        """Right before a restart or a cut, which ends the boot as suddenly as without it."""
+        """Right before a restart or a cut, which ends the boot as suddenly as without it. A boot without a way out or
+        without the list of messages is not judged."""
+        self.ready()
         self.kept[self.vm.boots] = self.messages()
 
     def messages(self):
         """The messages of this boot since the last mark."""
-        return must(self.vm, 'messages', f"grep -v '^devices/{PROBE} ' {MQTT} || true").splitlines()
+        said = must(self.vm, 'messages', f"[ -f {MQTT} ] && echo there; grep -v '^devices/{PROBE} ' {MQTT} || true").splitlines()
+        if said[:1] != ['there']:
+            raise NotJudged('the messages on the own broker were not written down in this boot')
+        return said[1:]
 
     def tries(self):
         """{what: how often} since the last mark; every boot since then counts from its first frame."""
