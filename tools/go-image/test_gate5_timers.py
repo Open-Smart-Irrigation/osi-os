@@ -297,6 +297,19 @@ class Interval(GateCase):
             self.vm.answers[label] = before
         self.assertEqual(self.red(), ['the test hooks are off (service environment)', 'the test hooks are off (test route)'])
 
+    def test_the_environment_is_that_of_the_main_process(self):
+        root = self.vm.root
+        self.vm.tool('pidof', 'echo 4712 4711')        # the first is a helper that osi-edge has just started
+        for pid, over, names in ((4711, 1, 'OSI_EDGE_DB=x\0OSI_EDGE_TEST_HOOKS=1\0'), (4712, 4711, 'OSI_EDGE_DB=x\0')):
+            (root/f'proc/{pid}').mkdir(parents=True)
+            (root/f'proc/{pid}/status').write_text(f'PPid:\t{over}\n')
+            (root/f'proc/{pid}/environ').write_text(names)
+        del self.vm.answers['service environment']
+        run = self.vm.command
+        self.vm.command = lambda shell, *a, **k: run(shell.replace('/proc/', f'{root}/proc/'), *a, **k)
+        gate5.hooks_off(self.gate, self.vm, 'x')
+        self.assertEqual(self.red(), ['the test hooks are off (x)'])
+
     def test_unreadable_environment_is_not_judged(self):
         self.vm.answers['service environment'] = (0, '')
         with self.assertRaises(NotJudged):

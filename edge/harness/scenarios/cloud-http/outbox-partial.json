@@ -71,6 +71,9 @@
         "rejectionCode": null,
         "rejectionClass": null
        }
+      ],
+      "supportedSyncCapabilities": [
+       "conditional_irrigation_v1"
       ]
      }
     }
@@ -89,7 +92,7 @@
    "timer": "sync-outbox-flush",
    "cloudHttp": [
     {
-     "route": "events",
+     "route": "conditional",
      "status": 200,
      "body": {
       "results": [
@@ -104,6 +107,9 @@
         "rejectionCode": null,
         "rejectionClass": null
        }
+      ],
+      "supportedSyncCapabilities": [
+       "conditional_irrigation_v1"
       ]
      }
     }

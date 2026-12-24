@@ -51,7 +51,7 @@
        }
       ]
      },
-     "hypothetical": "server after the repair: it accepts the guarded batch and lists no capability. 44d39fd2 sends no supportedSyncCapabilities here and answers 503 to a guarded batch without `capabilities` in its request"
+     "hypothetical": "simulated withdrawal on a 200 flush answer that also rejects an event; osi-server 059232c7 hardcodes implemented()=true and always returns [conditional_irrigation_v1] on protocol-2 200 replies"
     }
    ]
   },
@@ -79,9 +79,10 @@
         "rejectionCode": null,
         "rejectionClass": null
        }
-      ]
+      ],
+      "supportedSyncCapabilities": []
      },
-     "hypothetical": "server after the repair: it still lists no capability. 44d39fd2 sends no supportedSyncCapabilities here and answers 503 to a guarded batch without `capabilities` in its request"
+     "hypothetical": "simulated capability-off peer: osi-server 059232c7 hardcodes implemented()=true and returns [conditional_irrigation_v1] on protocol-2 events 200"
     }
    ]
   },

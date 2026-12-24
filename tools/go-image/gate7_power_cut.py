@@ -644,11 +644,13 @@ for i in $(seq 1 {KILLS}); do
     old=$new
 done""", 2*KILLS*RETURN_SECONDS + 100)
     kills = [line.split() for line in out.splitlines()]
-    if code or not kills:
-        raise NotJudged(f'osi-edge could not be killed {KILLS} times: exit {code} after {len(kills)} kill(s)')
     gate.fact(f'{name}: uptime of the kill, killed process, new process, uptime of its appearance', kills)
-    back = sum(new != '-' for _, _, new, _ in kills)
     try:
+        if odd := [k for k in kills if len(k) != 4]:
+            raise NotJudged(f'more than one process counts as osi-edge: {" ".join(odd[0])}')
+        if code or not kills:
+            raise NotJudged(f'osi-edge could not be killed {KILLS} times: exit {code} after {len(kills)} kill(s)')
+        back = sum(new != '-' for _, _, new, _ in kills)
         if not gate.check(f'{name}: osi-edge comes back after every kill', back == KILLS,
                           f'{back} time(s) after {len(kills)} kill(s)'):
             return

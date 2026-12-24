@@ -126,16 +126,20 @@ const COMMAND = { commandId: 1, eventUuid: 'u', commandType: 'OPEN_FOR_DURATION'
   payload: { commandType: 'OPEN_FOR_DURATION', expires_at: at(5) }, effectKey: 'e', expiresAt: at(5), createdAt: at(0), leaseGrantedAt: at(4), leaseExpiresAt: at(9), leasedToGateway: EUI, status: 'LEASED' };
 const EVENT = { eventUuid: 'e', status: 'APPLIED', retryable: false, reason: null, resourceType: 'ZONE', resourceId: 'z', appliedSyncVersion: 1, rejectionCode: null, rejectionClass: null };
 const pending = (edit) => ({ route: 'pending', status: 200, body: { protocol: '2', commands: [{ ...COMMAND, ...edit }] } });
-const events = (edit, route = 'events') => ({ route, status: 200, body: { results: [{ ...EVENT, ...edit }] } });
+const events = (edit, route = 'events', caps = ['conditional_irrigation_v1']) =>
+  ({ route, status: 200, body: { results: [{ ...EVENT, ...edit }], supportedSyncCapabilities: caps } });
 const acks = (result, counts) => ({ route: 'acks', status: 200, body: { ...ACKED.body, ...counts, results: [{ ...ACKED.body.results[0], ...result }] } });
 const NONE = { resourceType: null, resourceId: null, appliedSyncVersion: null };
 
 test('refuses answers osi-server cannot give', () => {
-  const listed = { ...events({}).body, supportedSyncCapabilities: [] };
+  const bare = { results: [{ ...EVENT }] };
   const good = [EMPTY_POLL, ACKED, { route: 'pending', status: 403 }, { route: 'acks', status: 503 }, pending(), events(), events({}, 'conditional'),
     events({ ...NONE, status: 'RETRYABLE_ERROR', retryable: true, reason: 'x' }), events({ ...NONE, status: 'REJECTED', reason: 'stale_sync_version', rejectionCode: 'stale_sync_version', rejectionClass: 'PERMANENT' }),
     acks({ status: 'STALE', error: 'x', terminal: false }, { succeeded: 0 }), { route: 'conditional', status: 503, body: { error: 'CONDITIONAL_IRRIGATION_UNSUPPORTED' } },
-    { route: 'events', status: 200, body: listed, hypothetical: 'a test' }, { ...events({}, 'conditional'), hypothetical: 'a test' }, { ...ACKED, delayMs: 0 }, { ...ACKED, delayMs: 60000 },
+    { route: 'conditional', status: 503, body: { error: 'CONDITIONAL_IRRIGATION_UNSUPPORTED' }, hypothetical: 'simulated capability-off' },
+    { route: 'conditional', status: 429, body: { error: 'Too many requests. Please try again later.' } },
+    { ...events({}, 'events', []), hypothetical: 'simulated capability-off' },
+    { route: 'events', status: 200, body: bare, hypothetical: 'pre-#525 44d39fd2' }, { route: 'conditional', status: 200, body: bare, hypothetical: '200 withdrawal test' }, { ...ACKED, delayMs: 0 }, { ...ACKED, delayMs: 60000 },
     { route: 'acks', status: 400, body: { type: 'about:blank', title: 'Bad Request', status: 400, detail: 'Malformed JSON request', instance: '/x' } }];
   const { reason, ...short } = EVENT;
   const bad = {
@@ -143,11 +147,14 @@ test('refuses answers osi-server cannot give', () => {
     'pending body': { route: 'pending', status: 200, body: [] }, '403 body': { route: 'pending', status: 403, body: { error: 'x' } }, 'rate limit on pending': { route: 'pending', status: 429, body: { error: 'Too many requests. Please try again later.' } },
     'granted after expiry': pending({ leaseGrantedAt: at(6), leaseExpiresAt: at(11) }), 'one hour lease': pending({ leaseExpiresAt: at(64) }), 'granted before created': pending({ leaseGrantedAt: at(-1), leaseExpiresAt: at(4) }),
     'one hour to live': pending({ expiresAt: at(60), payload: { commandType: 'OPEN_FOR_DURATION', expires_at: at(60) } }), 'not leased': pending({ status: 'PENDING' }), 'other commandType': pending({ commandType: 'CLOSE' }),
-    'field missing': { route: 'events', status: 200, body: { results: [short] } }, 'unknown event status': events({ status: 'OK' }), 'retryable flag': events({ retryable: true }), 'rejection without code': events({ ...NONE, status: 'REJECTED', reason: 'x' }),
+    'field missing': { route: 'events', status: 200, body: { results: [short], supportedSyncCapabilities: ['conditional_irrigation_v1'] } }, 'unknown event status': events({ status: 'OK' }), 'retryable flag': events({ retryable: true }), 'rejection without code': events({ ...NONE, status: 'REJECTED', reason: 'x' }),
     'wrong rejection class': events({ ...NONE, status: 'REJECTED', reason: 'x', rejectionCode: 'parent_missing', rejectionClass: 'PERMANENT' }), 'conditional 503 on events': { route: 'events', status: 503, body: { error: 'CONDITIONAL_IRRIGATION_UNSUPPORTED' } },
-    'capabilities unmarked': { route: 'events', status: 200, body: listed }, 'hypothetical elsewhere': { ...EMPTY_POLL, hypothetical: 'x' },
-    'hypothetical 503': { route: 'conditional', status: 503, body: { error: 'CONDITIONAL_IRRIGATION_UNSUPPORTED' }, hypothetical: 'x' }, 'hypothetical true': { ...events(), hypothetical: true },
-    'hypothetical an object': { ...events(), hypothetical: {} }, 'hypothetical blank': { ...events(), hypothetical: ' ' }, 'hypothetical list a string': { ...events(), body: { ...listed, supportedSyncCapabilities: 'x' }, hypothetical: 'x' },
+    'events missing capabilities unmarked': { route: 'events', status: 200, body: bare }, 'events empty capabilities unmarked': events({}, 'events', []),
+    'events unknown capability': events({}, 'events', ['other']), 'conditional empty capabilities': events({}, 'conditional', []),
+    'conditional empty capabilities hypothetical': { ...events({}, 'conditional', []), hypothetical: 'x' },
+    'hypothetical elsewhere': { ...EMPTY_POLL, hypothetical: 'x' }, 'hypothetical with singleton capabilities': { ...events(), hypothetical: 'x' },
+    'hypothetical 403': { route: 'conditional', status: 403, hypothetical: 'x' }, 'hypothetical true': { route: 'events', status: 200, body: bare, hypothetical: true },
+    'hypothetical an object': { route: 'events', status: 200, body: bare, hypothetical: {} }, 'hypothetical blank': { route: 'events', status: 200, body: bare, hypothetical: ' ' },
     'status toString': { route: 'events', status: 'toString', body: {} }, 'status "429"': { route: 'events', status: '429', body: { error: 'Too many requests. Please try again later.' } },
     'status "200"': { ...EMPTY_POLL, status: '200' }, 'status missing': { route: 'events', body: events().body }, 'status 200.5': { ...EMPTY_POLL, status: 200.5 },
     'delay true': { ...ACKED, delayMs: true }, 'delay a string': { ...ACKED, delayMs: '5' }, 'delay negative': { ...ACKED, delayMs: -1 }, 'delay fraction': { ...ACKED, delayMs: 1.5 }, 'delay too long': { ...ACKED, delayMs: 60001 }, 'delay null': { ...ACKED, delayMs: null },
@@ -158,20 +165,35 @@ test('refuses answers osi-server cannot give', () => {
   for (const [name, a] of Object.entries(bad)) assert.throws(() => cloudHttp.checkAnswer(a), /cloudHttp/, name);
 });
 
-test('a guarded answer must fit the capability in its request, unless a 200 is marked hypothetical', async () => {
+test('a guarded events answer matches osi-server 059232c7 capability rules', async () => {
   const refusal = { route: 'conditional', status: 503, body: { error: 'CONDITIONAL_IRRIGATION_UNSUPPORTED' } }, accepted = events({}, 'conditional');
+  const markedRefusal = { ...refusal, hypothetical: 'simulated capability-off' };
+  const markedWithdrawal = { route: 'conditional', status: 200, body: { results: [{ ...EVENT }] }, hypothetical: '200 withdrawal test' };
+  const rateLimit = { route: 'conditional', status: 429, body: { error: 'Too many requests. Please try again later.' } };
+  const tooLarge = { route: 'conditional', status: 400, body: { error: 'batch_too_large', maxEvents: 100, receivedEvents: 101 } };
   const outcome = async (answer, body) => (await problemsOf(async (s) => {
     s.arm('s1', [answer]);
     await send(s.port, 'POST', '/api/v1/sync/edge/events/conditional-irrigation-v1', { body: JSON.stringify(body) });
     await s.drain(); s.take();
   })).join();
   const listed = { events: [], capabilities: ['conditional_irrigation_v1'] };
-  assert.strictEqual(await outcome(refusal, { events: [] }), '');
+  assert.strictEqual(await outcome(accepted, { events: [] }), '');
+  assert.strictEqual(await outcome(accepted, { events: [], capabilities: null }), '');
   assert.strictEqual(await outcome(accepted, listed), '');
-  assert.strictEqual(await outcome({ ...accepted, hypothetical: 'server after the repair: a test' }, { events: [] }), '');
-  assert.match(await outcome(accepted, { events: [] }), /^s1: osi-server would not answer 200 to a guarded request without the capability/);
+  assert.strictEqual(await outcome(markedWithdrawal, { events: [] }), '');
+  assert.strictEqual(await outcome(refusal, { events: [], capabilities: [] }), '');
+  assert.strictEqual(await outcome(markedRefusal, { events: [] }), '');
+  assert.strictEqual(await outcome(markedRefusal, { events: [], capabilities: null }), '');
+  assert.strictEqual(await outcome(rateLimit, { events: [], capabilities: [] }), '');
+  assert.match(await outcome(refusal, { events: [] }), /^s1: osi-server would not answer 503 to a guarded request without capabilities/);
+  assert.match(await outcome(accepted, { events: [], capabilities: [] }), /^s1: osi-server would not answer 200 to a guarded request whose capabilities list omits the capability/);
   assert.match(await outcome(accepted, { events: [], capabilities: ['other'] }), /^s1: osi-server would not answer 200/);
+  assert.match(await outcome(markedWithdrawal, { events: [], capabilities: [] }), /^s1: osi-server would not answer 200 to a guarded request whose capabilities list omits the capability/);
+  assert.match(await outcome(markedWithdrawal, { events: [], capabilities: ['other'] }), /^s1: osi-server would not answer 200/);
+  assert.match(await outcome({ route: 'conditional', status: 403 }, { events: [], capabilities: [] }), /^s1: osi-server would not answer 403 to a guarded request whose capabilities list omits the capability/);
+  assert.match(await outcome(tooLarge, { events: [], capabilities: [] }), /^s1: osi-server would not answer 400 to a guarded request whose capabilities list omits the capability/);
   assert.match(await outcome(refusal, listed), /^s1: osi-server would not answer 503 to a guarded request with the capability/);
+  assert.match(await outcome(markedRefusal, listed), /^s1: osi-server would not answer 503 to a guarded request with the capability/);
 });
 
 // ---- Bootstrap, history, token refresh and support requests
@@ -214,7 +236,6 @@ test('refuses bootstrap, history, refresh and support answers osi-server cannot 
     'token of another gateway': bootstrap({ token: syncToken({ gateway_device_eui: '0016C001F1000002' }) }), 'skipped miscounted': bootstrap({ skipped: 1 }), 'no capability': bootstrap({ supportedSyncCapabilities: [] }),
     'migrated from nowhere': bootstrap({ gatewayMigration: { ...MIGRATION, migrated: true } }), 'coded reason without class': bootstrap({ skipped: 1, rejected: [{ ...REFUSED_ITEM, reason: 'ownership_mismatch' }] }), 'not a success': bootstrap({ success: false }),
     'plain bootstrap 503 body': { route: 'bootstrap', status: 503, body: { error: 'CONDITIONAL_IRRIGATION_UNSUPPORTED' } }, 'rate limit on bootstrap': { route: 'bootstrap', status: 429, body: { error: 'Too many requests. Please try again later.' } },
-    'rate limit on the guarded events route': { route: 'conditional', status: 429, body: { error: 'Too many requests. Please try again later.' } },
     'literal batch id': batch([result(2)], { batchId: 'x' }), 'row after a stop': batch([result(1, 'REJECTED_PERMANENT', 'hash_mismatch'), result(2)]), 'acked a refused row': batch([result(2, 'RETRYABLE_ERROR', 'CannotAcquireLockException')]),
     'made-up quarantine': batch([result(2, 'QUARANTINED', 'payload is invalid')]), 'made-up refusal': batch([result(1, 'REJECTED_PERMANENT', 'x')], { ackedThroughId: null, ackedThroughKey: null }), 'retry without a class name': batch([result(1), result(2), result(3, 'RETRYABLE_ERROR', 'try again')]),
     'acked too little': batch([result(1), result(2), result(3)]), 'id not of the key': batch([result(2)], { ackedThroughId: 1 }), 'quarantine without reason': batch([result(2, 'QUARANTINED')]), 'duplicate in shadow': batch([result(2, 'DUPLICATE')], { phase: 'shadow' }),

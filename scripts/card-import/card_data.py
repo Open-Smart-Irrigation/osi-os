@@ -720,6 +720,11 @@ def build_stage(source, old_image, new_image, stage, scratch, options, report):
     stage.add(MANIFEST, json.dumps(manifest, ensure_ascii=False, indent=1).encode())
 
 
+# SX1302 boards whose GPS setting Concentratord 4.4.8 of 0.9 ignored. The one of 1.0, 4.7.2, opens /dev/ttyAMA0 for them:
+# it stops when that fails, and sends beacons when there is a GPS.
+GPS_IGNORED = {'dragino_pg1302', 'seeed_wm1302', 'waveshare_sx1302_lorawan_gateway_hat'}
+
+
 def _add_files(source, new_image, stage, cloud, report):
     if not stage.add_from(source, '/srv/redis/dump.rdb'):
         report('Redis: no dump.rdb on the old card')
@@ -734,8 +739,17 @@ def _add_files(source, new_image, stage, cloud, report):
         report('Login secret: not on the old card. Everyone logs in again.')
     stage.add_from(source, '/data/db/osi_session_refresh_v1', mode=0o600)
 
-    for name in ('osi-server', 'chirpstack-concentratord', 'chirpstack-mqtt-forwarder'):
+    for name in ('osi-server', 'chirpstack-mqtt-forwarder'):
         stage.add_from(source, f'/etc/config/{name}', required=True)
+    sections = source.uci('chirpstack-concentratord')
+    ignored = [s for s in sections if s.kind == 'sx1302' and s.options.get('model') in GPS_IGNORED and s.options.get('gnss') == '1']
+    for section in ignored:
+        section.options['gnss'] = '0'
+        report(f'Radio: GPS was set for {section.options["model"]}, where 0.9 ignored it. It is switched off on the new card.')
+    if ignored:
+        stage.add('/etc/config/chirpstack-concentratord', format_uci(sections).encode())
+    else:
+        stage.add_from(source, '/etc/config/chirpstack-concentratord', required=True)
     sections = source.uci('chirpstack')
     removed = False
     for section in sections:

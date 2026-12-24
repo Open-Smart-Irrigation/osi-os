@@ -1192,9 +1192,16 @@ class FiveKills(FaultCase):
         with self.assertRaises(NotJudged):
             gate7.five_kills(self.bench)
         self.procd()
-        self.patch(gate7, 'KILL_SECONDS', 0)
-        with self.assertRaises(NotJudged):
+        self.patch(gate7, 'KILL_SECONDS', 0.01)
+        with self.assertRaisesRegex(NotJudged, 'more than 0.01 s'):
             gate7.five_kills(self.bench)
+
+    def test_two_main_processes_are_not_judged_and_the_kills_are_kept(self):
+        self.vm.answers['five kills'] = (0, '10.0 41 42 11.0\n12.0 42 43 44 13.0')
+        with self.assertRaisesRegex(NotJudged, 'more than one process counts as osi-edge: 12.0 42 43 44 13.0'):
+            gate7.five_kills(self.bench)
+        self.assertEqual(len(next(v for k, v in self.gate.facts.items() if k.startswith('five kills: uptime'))), 2)
+        self.assertTrue((self.gate.out/'five-kills.log').is_file())
 
 
 class LateBroker(FaultCase):
