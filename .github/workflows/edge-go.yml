@@ -54,7 +54,8 @@ jobs:
           cat /proc/net/dev
           awk 'NR>2 {if ($1!="lo:") exit 1; n++} END {if(n!=1) exit 1}' /proc/net/dev
           go vet -mod=readonly ./...
-          go test -buildvcs=false -mod=readonly -count=1 -p=1 -timeout=20m -v ./... | tee "$RUNNER_TEMP/suite.log"
+          node --test /repo/edge/harness/test/split-go-tests.test.js
+          go test -exec "node /repo/edge/package/test/split-go-tests.js" -buildvcs=false -mod=readonly -count=1 -p=1 -timeout=20m -v ./... | tee "$RUNNER_TEMP/suite.log"
           if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$RUNNER_TEMP/suite.log"; then exit 1; fi
           for name in TestProductionUsesJavaScriptConversions TestRootsMatchNode TestSettingsPairedCollect; do
             grep -F -- "--- PASS: $name (" "$RUNNER_TEMP/suite.log"
@@ -116,7 +117,8 @@ jobs:
           cat /proc/net/dev
           awk 'NR>2 {if ($1!="lo:") exit 1; n++} END {if(n!=1) exit 1}' /proc/net/dev
           go vet -mod=readonly ./...
-          go test -buildvcs=false -mod=readonly -count=1 -p=1 -timeout=30m -v ./... | tee "$RUNNER_TEMP/suite.log"
+          node --test /repo/edge/harness/test/split-go-tests.test.js
+          go test -exec "node /repo/edge/package/test/split-go-tests.js" -buildvcs=false -mod=readonly -count=1 -p=1 -timeout=30m -v ./... | tee "$RUNNER_TEMP/suite.log"
           if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$RUNNER_TEMP/suite.log"; then exit 1; fi
           for name in TestProductionUsesJavaScriptConversions TestRootsMatchNode TestSettingsPairedCollect; do
             grep -F -- "--- PASS: $name (" "$RUNNER_TEMP/suite.log"
