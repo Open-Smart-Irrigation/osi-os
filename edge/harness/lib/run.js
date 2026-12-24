@@ -185,7 +185,9 @@ async function runScenario(backend, scenario, { onStep, cloudSeen = 0, anchorMs 
         else fs.unlinkSync(journal);
       } else if (step.timer) {
         rec.kind = 'timer'; rec.request = { timer: step.timer };
-        await backend.control.timer(step.timer);
+        const fired = await backend.control.timer(step.timer);
+        // Oracle-only evidence for lib/daily-guard.js; compare.js does not read it.
+        if (fired?.dailyEval) rec.dailyEval = fired.dailyEval;
         await backend.control.settle();
       } else if (step.sql) {
         rec.kind = 'sql'; rec.request = { sql: step.sql };

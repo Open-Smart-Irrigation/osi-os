@@ -17,7 +17,7 @@ const READY = process.env.OSI_ORACLE_READY_FILE;
 if (!READY) throw new Error('OSI_ORACLE_READY_FILE is required');
 const { startCloud } = require('./lib/cloud');
 const { applyCloudBrokerConnectRule, assertNoCloudDial } = require('./lib/cloud-unlinked');
-const { injectNodeRedTimer } = require('./lib/daily-guard');
+const { DAILY_SCHEDULE_INJECT_ID, injectNodeRedTimer, dailyObserver } = require('./lib/daily-guard');
 const runtime = require('../../scripts/fixtures/release-smoke/runtime');
 const fixtureLoad = Module.createRequire(path.resolve(__dirname, '../../scripts/fixtures/release-smoke/package.json'));
 
@@ -73,6 +73,7 @@ let cloud;
     return result;
   };
   const h = await runtime.start();
+  const observeDaily = dailyObserver(h);
   // The fuller ChirpStack stand-in on the same state object. The helper reads
   // CHIRPSTACK_API_URL per call through env.get, so repointing it after
   // runtime.start() replaces the release-smoke radio.js boundary (still
@@ -101,8 +102,9 @@ let cloud;
       const url = new URL(req.url, 'http://x');
       if (url.pathname === '/settle') { await h.settle(); return json(res, 200, { ok: true }); }
       if (url.pathname === '/inject') {
-        injectNodeRedTimer(h, input.id, input.msg);
-        await h.settle();
+        const run = async () => { injectNodeRedTimer(h, input.id, input.msg); await h.settle(); };
+        if (input.id === DAILY_SCHEDULE_INJECT_ID) return json(res, 200, { ok: true, dailyEval: await observeDaily(run) });
+        await run();
         return json(res, 200, { ok: true });
       }
       if (url.pathname === '/radio') return json(res, 200, h.state.cs.calls);
