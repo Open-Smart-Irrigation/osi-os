@@ -14,6 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0       # a test of gate 4 reads the start-up scripts of two older commits
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -21,7 +22,10 @@ jobs:
       - name: Tools the tests call
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends busybox-static openssl qemu-system-x86 sqlite3 squashfs-tools
+          sudo apt-get install -y --no-install-recommends busybox-static e2fsprogs mtools openssl qemu-system-x86 sqlite3 squashfs-tools uidmap
+          # Gate 4 gives files of a card to other owners in a user namespace, which Ubuntu 24.04 forbids by default.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          unshare --map-root-user --map-auto true
           mkdir "$RUNNER_TEMP/scratch"
           echo "OSI_TEST_SCRATCH=$RUNNER_TEMP/scratch" >>"$GITHUB_ENV"
       - name: Gates 1 to 7, without the card import
