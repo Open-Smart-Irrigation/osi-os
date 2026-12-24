@@ -61,6 +61,9 @@ const dailyZonesQuery = `SELECT
 
   ORDER BY iz.id ASC;`
 
+// dailySWTQuery takes the zone, the oldest and the newest recorded_at that may
+// count. Later eligible values are only reported, as future_points and
+// future_max_recorded_at (#890).
 func dailySWTQuery(metric string) string {
 	rowValue := "v1"
 	switch metric {
@@ -76,10 +79,12 @@ func dailySWTQuery(metric string) string {
 	// The durable reading link and WATERMARK exclusion stay in the SQL so
 	// inclusion does not depend on a timestamp match or a legacy device flag.
 	return fmt.Sprintf(`SELECT
-    AVG(row_value) AS mean_kpa,
-    COUNT(row_value) AS n_points,
-    MIN(CASE WHEN row_value IS NOT NULL THEN recorded_at END) AS min_recorded_at,
-    MAX(CASE WHEN row_value IS NOT NULL THEN recorded_at END) AS max_recorded_at
+    AVG(CASE WHEN recorded_at <= ?3 THEN row_value END) AS mean_kpa,
+    COUNT(CASE WHEN recorded_at <= ?3 THEN row_value END) AS n_points,
+    MIN(CASE WHEN row_value IS NOT NULL AND recorded_at <= ?3 THEN recorded_at END) AS min_recorded_at,
+    MAX(CASE WHEN row_value IS NOT NULL AND recorded_at <= ?3 THEN recorded_at END) AS max_recorded_at,
+    COUNT(CASE WHEN recorded_at > ?3 THEN row_value END) AS future_points,
+    MAX(CASE WHEN row_value IS NOT NULL AND recorded_at > ?3 THEN recorded_at END) AS future_max_recorded_at
   FROM (
     SELECT recorded_at, %s AS row_value
     FROM (
@@ -112,13 +117,13 @@ func dailySWTQuery(metric string) string {
         LEFT JOIN chameleon_readings cr
           ON cr.id = crl.chameleon_reading_id AND cr.deveui = dd.deveui
 
-        WHERE ds.irrigation_zone_id = ?
+        WHERE ds.irrigation_zone_id = ?1
           AND (
             ds.type_id IN ('KIWI_SENSOR', 'TEKTELIC_CLOVER', 'DRAGINO_SDI12')
             OR (ds.type_id = 'DRAGINO_LSN50' AND COALESCE(ds.chameleon_enabled,0) = 1)
           )
           AND NOT EXISTS (SELECT 1 FROM watermark_readings wr WHERE wr.device_data_id = dd.id)
-          AND dd.recorded_at >= ?
+          AND dd.recorded_at >= ?2
       ) AS candidate
     ) AS eligible
   ) AS row_values;`, rowValue)

@@ -202,17 +202,45 @@ func TestDailyGatewayLateStartup(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			b := dailyFarm(t, "Asia/Kolkata", `{"v":1,"zone":"Asia/Kolkata","firstAt":"`+tc.firstAt+`"}`)
 			c := dailyArm(t, b, tc.base)
-			c.next(dailyInstant(tc.start))
-			select {
-			case <-c.started:
-			default:
-				t.Fatal("start not reported")
-			}
-			next, late, flag := c.armed()
+			next := c.next(dailyInstant(tc.start))
+			outcome := c.finishArm(next)
+			late := outcome == dailyArmLate
+			flag := late && c.flagged()
 			if !next.Equal(dailyInstant(tc.next)) || late != tc.late || flag != tc.flag {
-				t.Fatalf("armed = %s late=%t flag=%t", next.UTC().Format(time.RFC3339), late, flag)
+				t.Fatalf("finishArm = %s outcome=%d flag=%t", next.UTC().Format(time.RFC3339), outcome, flag)
 			}
 		})
+	}
+}
+
+// #890: the clock is corrected after the start has found the missed 06:00 and
+// before the late run is sent. finishArm accepts the correction immediately,
+// drops the late run, and passes its place as the first check in a new zone on.
+func TestDailyGatewayLateRunDroppedByCorrection(t *testing.T) {
+	withProcessZone(t, time.UTC)
+	b := dailyFarm(t, "Asia/Kolkata", `{"v":1,"zone":"Asia/Kolkata","firstAt":"2026-07-01T00:30:00.000Z"}`)
+	clock := newVirtualLoopClock(nil)
+	clock.step(time.Duration(dailyInstant("2026-07-01T00:29:50Z").UnixNano()))
+	c := newDailyZone()
+	c.clock, c.since = clock, readClockPair(clock)
+	if !b.armDailyCheck(t.Context(), c, clock.Now(), func() bool { return false }) {
+		t.Fatal("not armed")
+	}
+	clock.mono += 30 * time.Second
+	initial := c.next(clock.Now())
+	if c.late.IsZero() {
+		t.Fatal("the slow start did not miss its check")
+	}
+	clock.step(time.Duration(dailyInstant("2026-07-01T04:00:00Z").UnixNano()))
+	if outcome := c.finishArm(initial); outcome != dailyArmReplaced {
+		t.Fatalf("finishArm outcome = %d, want dailyArmReplaced", outcome)
+	}
+	next := c.next(clock.Now())
+	if want := dailyInstant("2026-07-02T00:30:00Z"); !next.Equal(want) || !c.firstAt.Equal(want) || !c.first || !c.pending {
+		t.Fatalf("next %s, firstAt %s, first=%t pending=%t", next, c.firstAt, c.first, c.pending)
+	}
+	if outcome := c.finishArm(next); outcome != dailyArmDone {
+		t.Fatalf("finishArm after re-arm = %d, want dailyArmDone", outcome)
 	}
 }
 
