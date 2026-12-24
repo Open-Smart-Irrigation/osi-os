@@ -579,3 +579,10 @@ are ready, enable them for `lg` in `web/react-gui/src/analysis/quantityNames.ts`
 | `deviceCard.advancedSettings` | The disclosure button in the LSN50 device settings. No human Luganda pass yet, so `lg` ships the English source text. |
 | `deviceCard.chameleonNoValidSample` | The LSN50 card's invalid-sample notice. No human Luganda pass yet, so `lg` ships the English source text. |
 | `deviceCard.tapToMonitorStemChange` | The hint under the LSN50 card's stem change value. No human Luganda pass yet, so `lg` ships the English source text. |
+
+## STREGA timed opening
+
+In `devices.json`, `stregaValve.quickActionNote` explains how to open the valve
+for a set time and where to close it. Both controls use English until a human
+Luganda translation is ready. Keep `{{closeButton}}` so the text names
+the actual button in valve settings.
