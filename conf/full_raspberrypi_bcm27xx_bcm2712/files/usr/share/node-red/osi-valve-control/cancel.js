@@ -506,10 +506,10 @@ async function cancelActuationLocked({ db, deviceEui, expectationId, all, reason
 
   // v0.8.2 fix, stage 1 (CTO ruling of 2026-11-12): the whole-queue flush of owner decision
   // D19/Q01 holds where conditional irrigation is involved, and for a valve that leaves the
-  // gateway. The cancel of an ordinary open behaves as in v0.8.1: the open is taken out, plan
-  // pushes, settings and a CLOSE are queued again, and the actuation is marked CANCELLED. Its
-  // known weakness is v0.8.1's: an item ChirpStack sent between the read and the flush is sent
-  // twice, and a CLOSE queued again can reach the valve after a later open.
+  // gateway. Ordinary cancel marks the actuation CANCELLED. A selective refill keeps
+  // plan pushes, settings and plain CLOSE commands. It drops opens and timed closes.
+  // ChirpStack can deliver an item between the read and the flush. A retained item can
+  // then run twice, and a plain CLOSE can reach the valve after a later open.
   if (transport && !(all === true || wholeQueue === true || await involvesConditional(db, eui, active))) {
     const client = transport;
     if (typeof flushQueue !== 'function') flushQueue = (target) => client.flushDeviceQueue(target);

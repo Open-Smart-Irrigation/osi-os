@@ -10,13 +10,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Changed
 - Quick timed action now only opens the valve for a set time. We removed
   timed close because the valve could reopen when the timer ended. Use
-  **Close valve** in valve settings for a plain close. Older clients get
+  **Close valve now** in valve settings for a plain close. Older clients get
   a refusal if they ask the gateway for a timed close.
-- **Before updating**, check that no timed close is waiting for delivery.
-  If one is waiting, postpone the update. A command queued before the update
-  can still run afterwards. An ordinary cancel drops and counts timed closes
-  when it clears the queue. If the open has already left the queue, cancel
-  leaves the remaining commands in place.
 - On bcm2712 and bcm2709 the 06:00 irrigation check follows the saved gateway time zone (F-TZ-1).
   With no saved zone it stays at 06:00 in the process time zone. A zone change
   takes effect after one more check at the old time, and at the first new-zone
@@ -25,6 +20,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   with `Antarctica/Troll`).
 
 ### Upgrade notes
+- **Before updating**, check each STREGA valve's device queue in ChirpStack.
+  If a timed close is waiting, postpone the update. It can still run after
+  the update and reopen the valve.
+- When a cancel clears the queue, it counts the timed closes it drops.
+  An open or timed close can still run if it leaves the queue between the
+  read and the clearing, even if counted as dropped. If the gateway does
+  not clear the queue, a waiting timed close stays there.
 - **Before the first bcm2712 or bcm2709 upgrade, read each gateway's saved and process time
   zones.** A saved `UTC` on a process zone that is not UTC blocks the upgrade
   until the owner's zone is confirmed. Upgrade and rollback stay outside 02:30
