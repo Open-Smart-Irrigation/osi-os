@@ -1176,11 +1176,42 @@ CREATE TEMP VIEW was AS SELECT id,name,vendor,region,supports_class_c,payload_co
 SELECT (SELECT count(*) FROM (SELECT * FROM now EXCEPT SELECT * FROM was))+(SELECT count(*) FROM (SELECT * FROM was EXCEPT SELECT * FROM now));
 SELECT count(*) FROM (SELECT id,region||'x' FROM now EXCEPT SELECT id,region FROM was)"""
 
+PROFILE_FILES = 'opt/chirpstack-device-profiles'
+IMPORTED_PROFILES = {'e526b617e4d6b25a8b5a7593d3d7143b4069484e': 1114}     # by SRCREV: what its importer makes on an empty database
+IMPORT_MARK = f"""cd /{PROFILE_FILES} && cat SRCREV && if cmp -s SRCREV SRCREV.lastimport; then echo done; else echo open; fi"""
+# Everything about the farm that ChirpStack holds and that no uplink is needed to compare.
+OWN_IN_CHIRPSTACK = """SELECT * FROM device_profile WHERE tenant_id IS NOT NULL ORDER BY id;
+SELECT dev_eui,application_id,device_profile_id,name,enabled_class,is_disabled,join_eui,dev_addr,device_session,f_cnt_up FROM device ORDER BY 1;
+SELECT * FROM device_keys ORDER BY 1"""
+LISTS = {'/api/devices': ('deveui', 'name', 'type_id', 'irrigation_zone_id'),
+         '/api/valves': ('device_eui', 'name', 'zone_id', 'strega_generation', 'schedule_count')}
+
+
+def own_in_chirpstack(vm):
+    return must(vm, 'own rows', f"sqlite3 -readonly -cmd '.timeout 20000' -cmd '.mode quote' {CHIRPSTACK_DB} {shlex.quote(OWN_IN_CHIRPSTACK)}").splitlines()
+
+
+def listed_farm(b, vm):
+    """What osi-edge lists of the farm, without the values that move with time."""
+    signed_in(b, vm)
+    found = {}
+    for path, keys in LISTS.items():
+        text = must(vm, f'list {path}', "curl -sk --max-time 60 -w '\\n%{http_code}' -H \"Authorization: Bearer $(cat /tmp/osi-gate-token)\" "
+                    f'https://127.0.0.1{path}', 90)
+        body, _, status = text.strip().rpartition('\n')
+        rows = json.loads(body) if status == '200' else []
+        rows = rows if isinstance(rows, list) else next((v for v in rows.values() if isinstance(v, list)), [])
+        found[path] = sorted(([str(r[k]) for k in keys] for r in rows))
+    return found
+
 
 @row('catalogue')
 def catalogue(b):
-    """The templates of 0.9 pass the import unchanged and become no profiles, and no later boot checks or migrates again."""
+    """The templates of 0.9 pass the import unchanged and become no profiles, no later boot checks or migrates again, and
+    the importer of 1.0 adds its profiles to the confirmed card without a change of the farm."""
     b.need_start_up()
+    if not b.has_file(f'{PROFILE_FILES}/SRCREV'):
+        raise NotJudged(f'the image has no /{PROFILE_FILES}: its importer has nothing to import')
 
     def in_chirpstack(name):
         if 'stray-profile' in b.breaks:         # a control: a template that became a profile
@@ -1192,12 +1223,38 @@ def catalogue(b):
     def called(name, *want):
         found = must(vm, 'provision calls', 'cat /srv/osi-gate-calls').split()
         b.gate.check(f'{name}: osi-edge provision was called for {", ".join(want)}', found == list(want), found)
+
+    def imported(when):
+        """The importer runs in the boot after the confirmation, late in the list of start links."""
+        if not gatelib.poll(lambda: guest.look(vm).values['done'] == '1', guest.BOOT_SECONDS, b.STEP):
+            raise NotJudged(f'{when}: the gateway does not finish its start')
+        b.gate.check(f'{when}: the importer of 1.0 ended without an error', must(vm, 'mark of the importer', IMPORT_MARK).split()[1] == 'done')
+        found = in_chirpstack(when)
+        b.gate.check(f'{when}: its profiles are there beside the ten own ones and the templates',
+                     {k: found[k] for k in IN_CHIRPSTACK if k not in ('profiles not EU868', 'profiles of Class C')} == {
+                         'migrations': MIGRATIONS, 'profiles without a tenant': IMPORTED_PROFILES[revision],
+                         'own profiles': len(farm.PROFILES), 'templates': farm.TEMPLATES}, found)
+        now = own_in_chirpstack(vm)
+        b.gate.check(f'{when}: the ten profiles, the devices, keys and sessions are unchanged', now == own,
+                     f'{len(set(now) ^ set(own))} rows differ')
+        guest.judge_same(b.gate, when, before, guest.lasting(vm, guest.look(vm)))
+        called(when, *once)
+        if lists:
+            again_ = listed_farm(b, vm)
+            b.gate.check(f'{when}: osi-edge lists the devices and the valve as before', again_ == lists, again_)
+        looked = guest.look(vm)
+        b.gate.check(f'{when}: the card stays confirmed', looked.state == CONFIRMED_STATE, looked.state)
     once = ('check-copy', 'import-key-only')
     want = dict(zip(IN_CHIRPSTACK, (MIGRATIONS, 0, len(farm.PROFILES), 0, 0, farm.TEMPLATES)))
     b.gate.deviation('catalogue: osi-edge is started by a script that writes its provision calls down')
 
     name = 'whole way'
-    with b.guest(name, b.root(name, cases.put('usr/bin/osi-edge', COUNTED_EDGE.replace('WAIT', '0'), 0o755))) as vm:
+    change = [cases.put('usr/bin/osi-edge', COUNTED_EDGE.replace('WAIT', '0'), 0o755)]
+    if 'import-skipped' in b.breaks:            # a control: a mark that says that all is imported already
+        change.append(cases.put(f'{PROFILE_FILES}/SRCREV.lastimport', b.image_text(f'{PROFILE_FILES}/SRCREV').encode()))
+    if 'import-fails' in b.breaks:              # a control: a file that the importer cannot read
+        change.append(cases.put(f'{PROFILE_FILES}/vendors/gate-4/vendor.toml', b'not a vendor file\n'))
+    with b.guest(name, b.root(name, cases.both(*change))) as vm:
         before = guest.lasting(vm, held(b, vm, name))
         found = in_chirpstack(name)
         b.gate.check(f'{name}: all templates are there and none became a profile', found == want, found)
@@ -1205,11 +1262,28 @@ def catalogue(b):
             again(b, vm, cut=cut)
             guest.judge_same(b.gate, when, before, guest.lasting(vm, boot(b, vm, when, (HELD,), HELD_STATE)))
             called(when, *once)
+        revision, mark = must(vm, 'mark of the importer', IMPORT_MARK).split()
+        if revision not in IMPORTED_PROFILES:
+            raise NotJudged(f'no count is known for the profile files {revision}')
+        b.gate.check('before the confirmation: the importer has not run', mark == 'open', mark)
+        own = own_in_chirpstack(vm)
+        lists = listed_farm(b, vm) if b.real_service else None
+        if lists:
+            b.gate.fact('osi-edge lists', lists)
+            b.gate.check('before the confirmation: osi-edge lists the devices and the valve', all(lists.values()))
+        else:
+            b.gate.fact('osi-edge lists', 'not asked: the stand-in for osi-edge has none')
         confirm(b, vm, name)
-        called('after the confirmation', *once)
-        found = in_chirpstack('after the confirmation')
-        b.gate.check('after the confirmation: the own profiles are the same ten, for EU868', (
-            found['own profiles'], found['migrations']) == (len(farm.PROFILES), MIGRATIONS), found)
+        for when in ('after the confirmation', 'one more restart'):
+            if when == 'one more restart':
+                again(b, vm)
+                boot(b, vm, when, (), CONFIRMED_STATE)
+            imported(when)
+        exchange(b, vm, 'after the importer')
+        write_sql(vm, 'change one own profile', "UPDATE device_profile SET uplink_interval=uplink_interval+1 WHERE "
+                  "name='chirpstack_profile_kiwi'", CHIRPSTACK_DB)
+        changed = sum(a != b_ for a, b_ in zip(own[:len(farm.PROFILES)], own_in_chirpstack(vm)))
+        b.gate.check('control: one changed own profile is seen', changed == 1, changed)
 
     name = 'cut between the migration and the key change'
     with b.guest(name, b.root(name, cases.put('usr/bin/osi-edge', COUNTED_EDGE.replace('WAIT', '1'), 0o755))) as vm:

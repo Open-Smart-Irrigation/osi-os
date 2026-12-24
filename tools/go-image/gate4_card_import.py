@@ -219,6 +219,9 @@ class Bench:
         """Whether the image has a file."""
         return any((Path(folder)/name).is_file() for folder in self.image_files if folder)
 
+    def image_text(self, name):
+        return next((Path(folder)/name).read_text() for folder in self.image_files if folder and (Path(folder)/name).is_file())
+
     def use_logger(self, root):
         name = 'etc/uci-defaults/00_osi_import_check'
         script = (self.image_root/name).read_text() if (self.image_root/name).is_file() else ''

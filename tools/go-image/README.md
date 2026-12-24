@@ -64,3 +64,5 @@ cd tools/go-image && nice python3 -m unittest test_offline test_guest_gates test
 ```
 
 `test_network` needs the Pi 5 emulator binary, which it starts without a machine. The last three files belong to gate 4. `test_import_tools` tries one fault per row, code and check, four at a time; with `GATE4_ALL_CASES=1` it tries the whole fault table.
+
+Gate 4 needs the ChirpStack profile catalogue of a 0.9 gateway, which is not in the repository (56 MB). Make it once from an unpacked 0.9 image with `make_catalogue.py --rootfs UNPACKED-0.9-ROOT --out FILE` and pass it as `--catalogue FILE`. Without it the gate ends as "could not judge". The row `catalogue` also needs `/opt/chirpstack-device-profiles` of the 1.0 image; in a stand-in run it belongs in the folder given with `--files`.
