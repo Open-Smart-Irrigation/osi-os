@@ -30,6 +30,19 @@ func linkRefusal(w http.ResponseWriter, status int, text, reason string) {
 	respond(w, status, jsvalue.Property("message", jsvalue.Str(text)), jsvalue.Property("reason", jsvalue.Str(reason)))
 }
 
+func isBrokerURLScheme(s string) bool {
+	if len(s) == 0 || s[0] < 'a' || s[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '+' && c != '-' && c != '.' {
+			return false
+		}
+	}
+	return true
+}
+
 func (x *accountLinkAttempt) response(w http.ResponseWriter, status int, data jsvalue.Value) *accountLinkResponse {
 	first := func(keys ...string) jsvalue.Value {
 		for _, key := range keys {
@@ -108,6 +121,12 @@ func (x *accountLinkAttempt) response(w http.ResponseWriter, status int, data js
 		linkRefusal(w, 502, "Server authentication returned an invalid MQTT broker URL", "invalid_mqtt_broker_url")
 		return nil
 	}
+	if strings.Contains(broker, "\\") {
+		if scheme, rest, ok := strings.Cut(jsvalue.Lower(broker), "://"); ok && isBrokerURLScheme(scheme) && scheme != "wss" && scheme != "mqtts" && rest != "" && rest[0] != '/' && rest[0] != '?' && rest[0] != '#' {
+			linkRefusal(w, 502, "The MQTT broker address returned by the cloud must use wss:// or mqtts:// outside loopback", "cloud_endpoint_scheme")
+			return nil
+		}
+	}
 	u, err := url.Parse(broker)
 	if err != nil || u.Hostname() == "" || u.Scheme == "" {
 		message(w, 502, "Server authentication returned an invalid MQTT broker URL")
@@ -115,6 +134,10 @@ func (x *accountLinkAttempt) response(w http.ResponseWriter, status int, data js
 	}
 	if u.Scheme != "mqtts" && u.Scheme != "wss" && !((u.Scheme == "mqtt" || u.Scheme == "ws") && zoneEnvCloudEndpoint(&url.URL{Scheme: "http", Host: u.Host})) {
 		linkRefusal(w, 502, "The MQTT broker address returned by the cloud must use wss:// or mqtts:// outside loopback", "cloud_endpoint_scheme")
+		return nil
+	}
+	if u.User != nil {
+		linkRefusal(w, 502, "Server authentication returned an invalid MQTT broker URL", "invalid_mqtt_broker_url")
 		return nil
 	}
 	if cloud > 9007199254740991 || math.Trunc(cloud) != cloud {
