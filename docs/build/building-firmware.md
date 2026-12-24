@@ -336,6 +336,12 @@ cat /data/log/osi-system.log* | grep -c 'Frame received, uplink_id'
 
 Record both numbers. One or more in the first is a finding to report before the image goes further.
 
+The Gateway Mesh of ChirpStack is off, and OSI OS does not test it. Version 4.1.4 reads the setting `root_key` and no longer `signing_key`. A mesh switched on without a `root_key` does not start, because the empty value is written into its configuration.
+
+Tailscale sends no logs to its maker (`TS_NO_LOGS_NO_SUPPORT=true` in `/etc/init.d/tailscale`). Its maker gives no support for a gateway without them. In a tailnet with network flow logs switched on, Tailscale can refuse to run on such a gateway. This has not been tried with a 1.0 board; the first permitted contact of one with the tailnet checks it.
+
+ChirpStack Gateway OS 4.13.0 shows statistics pages in LuCI (collectd). OSI OS leaves them out, as in every earlier version.
+
 ### The release smoke on foundation/1.0
 
 Both jobs must pass. Any failure blocks the release. There is no exceptions file.
