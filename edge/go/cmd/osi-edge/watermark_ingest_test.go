@@ -379,12 +379,12 @@ func TestWatermarkIngestSchedulerInterlock(t *testing.T) {
 	daStatements(t, r.b, `UPDATE devices SET type_id='KIWI_SENSOR'`)
 	since := "2026-10-28T09:05:00.000Z"
 	r.rows(`SELECT swt_1 FROM device_data`, `[{"swt_1":11.3}]`)
-	rows, err := queryZones(t.Context(), r.b.db, dailySWTQuery("SWT_1"), sqliteNumberLiteral(1.0), since)
+	rows, err := queryZones(t.Context(), r.b.db, dailySWTQuery("SWT_1"), sqliteNumberLiteral(1.0), since, "9999-12-31T23:59:59.999Z")
 	if err != nil || len(rows) != 1 || rows[0].Get("n_points").MustNumber() != 0 {
 		t.Fatalf("%v %v", rows, err)
 	}
 	daStatements(t, r.b, `DELETE FROM watermark_readings`)
-	rows, err = queryZones(t.Context(), r.b.db, dailySWTQuery("SWT_1"), sqliteNumberLiteral(1.0), since)
+	rows, err = queryZones(t.Context(), r.b.db, dailySWTQuery("SWT_1"), sqliteNumberLiteral(1.0), since, "9999-12-31T23:59:59.999Z")
 	if err != nil || len(rows) != 1 || rows[0].Get("n_points").MustNumber() != 1 {
 		t.Fatalf("control without the link: %v %v", rows, err)
 	}
