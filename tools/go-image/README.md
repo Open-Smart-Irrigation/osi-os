@@ -16,7 +16,7 @@ The exit status is 0 only when all seven gates passed on the unchanged image. It
 | 2 Fresh boot | `gate2_fresh_boot.py` | blank card up to one stored uplink; LuCI without its flash and reset page |
 | extra: card sizes | `check_card_sizes.py` | first and second boot on three sizes of card |
 | 3 Outbound connections and link | `gate3_outbound_and_link.py` | blank card, the state of Tailscale, then the test server |
-| 4 Card import | not written, waits for the import design | |
+| 4 Card import | `gate4_card_import.py` | imported 0.9 cards, one per row |
 | 5 to 7 | `gate5_timers.py`, `gate6_interrupted_command.py`, `gate7_power_cut.py` | |
 
 ## Interface of a gate
@@ -115,7 +115,7 @@ The first one needs the image calibration and eight channels of EU868 and of US9
 Each check has a case in which it must fail. The tests boot no guest: stand-ins answer for it, or the guest's scripts run in the host's shell.
 
 ```bash
-cd tools/go-image && nice python3 -m unittest test_offline test_guest_gates test_run_gates test_network test_gate4_card_import test_import_startup test_import_tools
+cd tools/go-image && nice python3 -m unittest test_offline test_guest_gates test_run_gates test_network test_gate5_timers test_gate6_interrupted_command test_gate7_power_cut test_gate4_card_import test_import_startup test_import_tools
 ```
 
 `test_network` needs the Pi 5 emulator binary, which it starts without a machine. The last three files belong to gate 4. `test_import_tools` tries one fault per row, code and check, four at a time; with `GATE4_ALL_CASES=1` it tries the whole fault table.

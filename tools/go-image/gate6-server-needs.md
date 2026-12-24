@@ -55,6 +55,10 @@ others on the air.
   expiry the case is not judged. Both answers must say that ChirpStack took the
   open (`APPLIED`, `transport_pending`, phase `ACCEPTED`) and name no valve state.
   The gate has no cloud broker, so it does not see the status message on MQTT.
+  The server offers both commands to the end of the run: osi-edge must answer
+  them again after the expiry, and a frame of theirs that comes after the check
+  is red as well. When the valve gets nothing and concentratord wrote that it
+  dropped a frame, the case is not judged.
 - Gate 6, answer pending: the server refuses answers with 503. When the first
   answer arrives, osi-edge is killed. Proof: the ledger row holds a final result
   and the answer still waits in `command_ack_outbox`.

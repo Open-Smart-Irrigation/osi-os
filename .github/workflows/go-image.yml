@@ -32,6 +32,8 @@ jobs:
         working-directory: tools/go-image
         run: |
           set -o pipefail
+          # The names below and in the next step must be all there are.
+          for f in test_*.py; do grep -qw "${f%.py}" ../../.github/workflows/go-image.yml || { echo "no step runs $f"; exit 1; }; done
           python3 --version
           python3 -m unittest -v test_offline test_guest_gates test_run_gates test_network \
             test_gate5_timers test_gate6_interrupted_command test_gate7_power_cut 2>&1 | tee "$OSI_TEST_SCRATCH/gates.log"
@@ -39,7 +41,7 @@ jobs:
           # tests run exits 0 too, so each step also asks for the number of tests it had when this was written.
           if grep -E '\.\.\. skipped|^Ran 0 tests' "$OSI_TEST_SCRATCH/gates.log"; then exit 1; fi
           grep -x OK "$OSI_TEST_SCRATCH/gates.log"
-          [ "$(sed -n 's/^Ran \([0-9]*\) tests in .*/\1/p' "$OSI_TEST_SCRATCH/gates.log")" -ge 259 ]
+          [ "$(sed -n 's/^Ran \([0-9]*\) tests in .*/\1/p' "$OSI_TEST_SCRATCH/gates.log")" -ge 267 ]
       - name: Gate 4, card import
         working-directory: tools/go-image
         run: |
@@ -47,7 +49,7 @@ jobs:
           log="$OSI_TEST_SCRATCH/gate4.log"
           GATE4_ALL_CASES=1 python3 -m unittest -v test_gate4_card_import test_import_startup test_import_tools 2>&1 | tee "$log"
           # HostTool needs an unpacked 0.9 image, which is not here. It is the only test that may be skipped.
-          if grep -E '\.\.\. skipped|^Ran 0 tests' "$log" | grep -v '^test_the_checks_of_the_tool (test_import_tools.HostTool'; then exit 1; fi
+          if grep -E '\.\.\. skipped|^Ran 0 tests' "$log" | grep -vF 'test_the_checks_of_the_tool (test_import_tools.HostTool.test_the_checks_of_the_tool) ... skipped '; then exit 1; fi
           grep -xE 'OK( \(skipped=1\))?' "$log"
           [ "$(sed -n 's/^Ran \([0-9]*\) tests in .*/\1/p' "$log")" -ge 75 ]
       - name: Emulator code the gates use
@@ -73,6 +75,8 @@ jobs:
           set -o pipefail
           node --test --test-skip-pattern='/^both profiles ship/' --test-skip-pattern='/^osi-bootstrap returns at once/' \
             scripts/test-tailscale-init.js 2>&1 | tee "$OSI_TEST_SCRATCH/tailscale.log"
+          grep -E '^(#|ℹ) skipped 0$' "$OSI_TEST_SCRATCH/tailscale.log"
+          grep -E '^(#|ℹ) cancelled 0$' "$OSI_TEST_SCRATCH/tailscale.log"
           [ "$(sed -nE 's/^(#|ℹ) pass ([0-9]+)$/\2/p' "$OSI_TEST_SCRATCH/tailscale.log")" -ge 10 ]
       - name: First-boot scripts, in dash
         run: |

@@ -239,10 +239,10 @@ def commission(gate, vm, password, cloud=None):
 class Device:
     """A simulated LoRaWAN device: session, frame counter and the command frames it accepted."""
 
-    def __init__(self, eui, key, fport, channel=CHANNELS['US915']):
+    def __init__(self, eui, key, fport, channel=CHANNELS['US915'], refused=None):
         self.session = LoRaWAN10(bytes(8), bytes.fromhex(eui), key, devnonce=1)
         self.eui, self.fport, self.channel, self.counter, self.air = eui, fport, channel, 0, None
-        self.refused = 0          # sends the concentrator did not take
+        self.refused = [] if refused is None else refused     # sends the concentrator did not take, one list per gate
         self.frames = []          # (FCnt, FPort, payload in hex), replays left out as a device does
 
     def join(self):
@@ -273,14 +273,16 @@ class Device:
 
     def transmit(self, packet):
         """Send, and again while the concentrator does not listen: before its start after a boot, and for about 4 s some
-        80 s later, when it restarts itself with the configuration ChirpStack sends after the first gateway statistics."""
+        80 s later, when it restarts itself with the configuration ChirpStack sends after the first gateway statistics.
+        A frame sent twice keeps its counter, so the network server takes it once. Every refusal is written down: one at
+        another time is a restart nobody asked for."""
         for left in reversed(range(SEND_TRIES)):
             try:
                 return self.air.send(packet, self.channel)
-            except RuntimeError:
+            except RuntimeError as error:
+                self.refused.append(f'{datetime.now(timezone.utc):%H:%M:%SZ} {self.eui}: {error}')
                 if not left:
                     raise
-                self.refused += 1
                 time.sleep(10)
 
 
@@ -304,7 +306,9 @@ def add_devices(gate, vm):
 sqlite3 {CHIRPSTACK_DB} "{REWRITE_REGION.format(region)}" && /etc/init.d/chirpstack start
 for i in $(seq 1 60); do curl -sf --max-time 3 -o /dev/null http://127.0.0.1:8080 && exit 0; sleep 2; done; exit 1""", 300)
     test_input(gate, 'a simulated valve and a simulated soil sensor, added through the dashboard')
-    devices = []
+    devices, refused = [], []
+    # The devices go on adding to this list, so the result holds every refusal of the run.
+    gate.fact('sends the concentrator did not take', refused)
     for eui, kind, port, extra in ((VALVE, 'STREGA_VALVE', 4, {'strega_generation': 'GEN1'}),
                                    (SENSOR, 'DRAGINO_LSN50', 11, {})):
         key = secrets.token_bytes(16)
@@ -313,11 +317,10 @@ for i in $(seq 1 60); do curl -sf --max-time 3 -o /dev/null http://127.0.0.1:808
                               auth=True)
         if status not in (200, 201):
             raise NotJudged(f'{kind} could not be added: HTTP {status} {answer[:300]}')
-        devices.append(Device(eui, key, port, CHANNELS[region]))
+        devices.append(Device(eui, key, port, CHANNELS[region], refused))
     tune_in(vm, devices)
     for device in devices:
         device.join()
-    gate.fact('sends before the join that the concentrator did not take', sum(device.refused for device in devices))
     valve, sensor = devices
     valve.send(STREGA)
     sensor.send(LSN50)
@@ -461,32 +464,51 @@ def waiting_open(vm, cloud, gateway, actor, name, minutes, seconds):
 
 # What osi-edge may say about an open ChirpStack took: handed over, the movement of the valve not confirmed
 # (sync_cloud_valve_expiry_test.go, "APPLIED transport_pending"). It never learns that ChirpStack drops an expired one.
-HANDED_OVER = {'status': 'ACKED', 'result': 'APPLIED', 'reason': 'transport_pending', 'transportPhase': 'ACCEPTED'}
+HANDED_OVER = {'commandType': 'OPEN_FOR_DURATION', 'status': 'ACKED', 'result': 'APPLIED', 'reason': 'transport_pending',
+               'transportPhase': 'ACCEPTED'}
+SYSTEM_LOG = '/data/log/osi-system.log'
+DROPPED = 'Scheduled packet is too old|Too late to enqueue'     # concentratord, for a frame it did not send
 
 
 def claims_more(answer):
-    """The answer says something else than HANDED_OVER, or names a state of the valve."""
-    return {k: answer.get(k) for k in HANDED_OVER} != HANDED_OVER or any('state' in k.lower() for k in answer)
+    """The answer says something else than HANDED_OVER, reports an error, or names a state of the valve anywhere."""
+    rest = json.dumps({k: v for k, v in answer.items() if k != 'commandType'})
+    return ({k: answer.get(k) for k in HANDED_OVER} != HANDED_OVER or bool(answer.get('error'))
+            or bool(re.search('state|open', rest, re.IGNORECASE)))
+
+
+def dropped(vm):
+    """How many downlinks concentratord did not send, by the system log on the card."""
+    return must(vm, 'dropped downlinks', f"""[ -s {SYSTEM_LOG} ] || exit 2
+cat {SYSTEM_LOG}* | grep -cE '{DROPPED}' || [ $? = 1 ]""")
 
 
 def judge_expiry(gate, vm, cloud, valve, gateway, actor):
-    """The valve is silent past the expiry of an open that ChirpStack already holds."""
+    """The valve is silent past the expiry of an open that ChirpStack already holds; the frames of both opens."""
+    seen = []
     test_input(gate, f'two timed opens with an expiry, {EXPIRES_SOON} s and {EXPIRES_LATE} s ahead')
     for name, minutes, seconds, frames in (('open that expires in ChirpStack', EXPIRED_MINUTES, EXPIRES_SOON, 0),
                                            ('open with time left', IN_TIME_MINUTES, EXPIRES_LATE, 1)):
         number, expiry = waiting_open(vm, cloud, gateway, actor, name, minutes, seconds)
         if not frames and not gatelib.poll(lambda: guest_time(vm) > expiry + 5, 2*seconds, 5):
             raise NotJudged(f'{name}: the clock of the guest does not reach the expiry')
+        lost_before, early = dropped(vm), len(cloud.command_answers(number))
         deliver_queue(vm, valve)
         valve.listen(JOIN_DRAIN_WINDOW)
-        answers = collect(cloud, number)
         got = opens(valve, minutes)
+        if not got and dropped(vm) != lost_before:
+            raise NotJudged(f'{name}: concentratord dropped a frame, so the silence of the valve says nothing about ChirpStack')
+        answers = collect(gate, name, cloud, number)
         gate.fact(f'{name}: answers', answers)
         gate.check(f'{name}: {frames} open frame(s)', len(got) == frames, got)
-        gate.check(f'{name}: one answer that never changes', answers and all(facts(a) == facts(answers[0]) for a in answers),
-                   answers)
-        gate.check(f'{name}: the answer says handed over, not opened', answers and not any(map(claims_more, answers)),
-                   answers)
+        gate.check(f'{name}: offered again, it gets an answer again', answers[early:], f'{early} answer(s), then '
+                   f'{len(answers) - early} more')
+        other = [a for a in answers if facts(a) != facts(answers[0])]
+        gate.check(f'{name}: one answer that never changes', answers and not other, other[:1] or '')
+        more = [a for a in answers if claims_more(a)]
+        gate.check(f'{name}: the answer says handed over, not opened', answers and not more, more[:1] or '')
+        seen += got
+    return seen
 
 
 # phase of the open | stored result | answers waiting
@@ -524,11 +546,12 @@ def restarted(gate, vm, name):
     ask(vm, 'settle', 'sleep 65', 180)
 
 
-def collect(cloud, number):
+def collect(gate, name, cloud, number):
     """Answers over several polls: until the first one, and three polls more."""
     gatelib.poll(lambda: cloud.command_answers(number), POLL_SECONDS)
     seen = len(cloud.sent('/pending-commands'))
-    gatelib.poll(lambda: len(cloud.sent('/pending-commands')) >= seen + 3, POLL_SECONDS)
+    gate.check(f'{name}: osi-edge goes on asking the server for commands',
+               gatelib.poll(lambda: len(cloud.sent('/pending-commands')) >= seen + 3, POLL_SECONDS))
     time.sleep(35)               # one round of command-ack-flush
     return cloud.command_answers(number)
 
@@ -539,7 +562,7 @@ def judge_guest(gate, vm, cloud, valve, rule=None):
     gateway = must(vm, 'gateway eui', 'uci get osi-server.cloud.device_eui').upper()
     actor = sql(vm, 'actor', f"SELECT user_uuid FROM users WHERE username='{USER}'")
     results = []
-    judge_expiry(gate, vm, cloud, valve, gateway, actor)
+    with_expiry = judge_expiry(gate, vm, cloud, valve, gateway, actor)
 
     name = 'answer pending'
     cloud.refuse_acks = True
@@ -555,7 +578,7 @@ def judge_guest(gate, vm, cloud, valve, rule=None):
     first = len(cloud.command_answers(number))
     cloud.refuse_acks = False
     restarted(gate, vm, name)
-    collect(cloud, number)
+    collect(gate, name, cloud, number)
     results.append((name, number, 2, stored, True, first))
     deliver_queue(vm, valve)
 
@@ -567,15 +590,15 @@ def judge_guest(gate, vm, cloud, valve, rule=None):
             raise NotJudged(f'{name}: the cut missed its moment: {state}')
         gate.fact(f'{name}: open, stored result and waiting answers at the cut', state)
         restarted(gate, vm, name)
-        collect(cloud, number)
+        collect(gate, name, cloud, number)
         results.append((name, number, minutes, None, who is not None, 0))
         deliver_queue(vm, valve)
 
     valve.listen(JOIN_DRAIN_WINDOW)     # the radio can send a frame this late
     deliver_queue(vm, valve)
     gate.fact('command frames the valve accepted', valve.frames)
-    judged = [EXPIRED_MINUTES, IN_TIME_MINUTES, *(minutes for _, _, minutes, *_ in results)]
-    expected = [f for minutes in judged for f in opens(valve, minutes)]
+    # The server offers the two opens with an expiry to the end. A frame of theirs after their check is one too many.
+    expected = with_expiry + [f for _, _, minutes, *_ in results for f in opens(valve, minutes)]
     others = [f for f in valve.frames if f[1] in COMMAND_PORTS and f not in expected]
     gate.check('the valve gets no other command', not others, others or '')
     for name, number, minutes, stored, owner, before in results:
