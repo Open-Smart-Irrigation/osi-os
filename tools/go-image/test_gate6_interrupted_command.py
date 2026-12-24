@@ -251,6 +251,21 @@ class Cuts(GateCase):
         self.assertEqual(self.flow(lambda cloud, command, cuts: put(cloud, answer('REJECTED_PERMANENT', status='NACKED',
                                    commandId=command['commandId'])), self.FRAMES)[:1], [agrees])
 
+    def test_control_a_lost_frame_excuses_nothing_else(self):
+        def silent(cloud, command, cuts):
+            if command['commandId'] != 1001 or not cuts:
+                self.good(cloud, command, cuts)
+        for edge, frames, red in (
+                (self.good, [*self.FRAMES, (4, 2, '4101')], 'transport open: at most one open frame'),
+                (self.good, [*self.FRAMES, (4, 2, '4105')], 'the valve gets no other command'),
+                (silent, self.FRAMES, 'answer pending: the command is answered')):
+            self.states, self.gate.checks = {'lost': 1}, []
+            self.assertEqual(self.flow(edge, frames), [red])
+        # "Sent, outcome unknown" fits a frame that was not heard, so this answer stays judged.
+        self.states, self.gate.checks, self.gate.unjudged = {'lost': 1}, [], []
+        self.assertEqual(self.flow(self.good, [f for f in self.FRAMES if f[2] != '4101']), [])
+        self.assertEqual([u['name'] for u in self.gate.unjudged], ['the valve hears every frame'])
+
     def test_control_osi_edge_stops_asking_after_the_restart(self):
         self.states = {'silent': True}
         self.assertEqual([name for name in self.flow(self.good, self.FRAMES) if 'goes on asking' in name],
