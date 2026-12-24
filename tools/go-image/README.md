@@ -89,7 +89,7 @@ Every frame that does not carry one of the emulator's own hardware addresses, un
 
 `osi-tailscale-login.sh` in the image waits for the bare word `NeedsLogin` from `tailscale status --json | jsonfilter -e '@.BackendState'`. Gate 3 runs the same line and accepts no other answer. Tailscale is off on a blank card, so the gate starts `tailscaled` itself, but only after it has judged the capture of the unlinked gateway, and stops it again. This is an agreed change too.
 
-The result lists the calls of that `tailscaled` as a fact. Only three kinds count as its own, all read in the source of 1.80.3: the lookup of `log.tailscale.com`, port 443 of the relay servers compiled into the program, and the port mapping request to the router. Any other call in that time is red, and so is one of these three before the start. An image that runs Tailscale from the start gets no allowance; the gate then asks for the state without starting anything.
+The result lists the calls of that `tailscaled` as a fact. Only three kinds count as its own, all read in the source of 1.104.6: port 443 of the relay servers compiled into the program, the port mapping request to the router, and the kernel's answer to the program's test of its own network device. The init script switches the log upload off with `TS_NO_LOGS_NO_SUPPORT=true`, so a lookup of `log.tailscale.com` is red. Any other call in that time is red, and so is one of these three before the start. An image that runs Tailscale from the start gets no allowance; the gate then asks for the state without starting anything.
 
 ## LuCI's flash page in gate 2
 

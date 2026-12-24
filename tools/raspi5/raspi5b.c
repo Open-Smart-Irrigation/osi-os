@@ -61,6 +61,19 @@ struct Pi5State {
 
 enum { CORES = 4, SPIS = 288 };
 
+/* A labelled node's path. Kernel 6.6 has /soc and /axi/pcie@120000/rp1; 6.12
+ * has /soc@107c000000 and /axi/pcie@1000120000/rp1. The labels did not change,
+ * and the shipped DTB carries them for its overlays. */
+static char *pi5_node(void *fdt, const char *label)
+{
+    const char *path = fdt_getprop(fdt, fdt_path_offset(fdt, "/__symbols__"), label, NULL);
+    if (!path || fdt_path_offset(fdt, path) < 0) {
+        error_report("raspi5b: the device tree has no node labelled %s", label);
+        exit(1);
+    }
+    return g_strdup(path);
+}
+
 /* Report only populated devices to the kernel. Keep the shipped DTB on SD. */
 static void pi5_modify_dtb(const struct arm_boot_info *info, void *fdt)
 {
@@ -70,8 +83,10 @@ static void pi5_modify_dtb(const struct arm_boot_info *info, void *fdt)
         qemu_fdt_setprop_cells(fdt, node, "reg", 0, 0x38000, s->bootconf_size);
         qemu_fdt_setprop_string(fdt, node, "status", "okay");
     }
-    const char *buses[] = { "/axi", "/soc" };
-    const char *sd = "/axi/mmc@fff000";
+    g_autofree char *axi = pi5_node(fdt, "axi"), *soc = pi5_node(fdt, "soc");
+    g_autofree char *sd = pi5_node(fdt, "sdio1"), *wifi = pi5_node(fdt, "sdio2");
+    g_autofree char *rp1 = pi5_node(fdt, "rp1");
+    const char *buses[] = { axi, soc };
     const char *unused[] = {
         "pinctrl-0", "pinctrl-names", "cd-gpios", "vmmc-supply", "vqmmc-supply",
         "supports-cqe", "sd-uhs-sdr50", "sd-uhs-ddr50", "sd-uhs-sdr104",
@@ -103,7 +118,8 @@ static void pi5_modify_dtb(const struct arm_boot_info *info, void *fdt)
                 continue;
             }
             if (strcmp(name, "timer@7c003000") && strcmp(name, "watchdog@7d200000") && strcmp(name, "rng@7d208000") && strcmp(name, "reset-controller@1504318") &&
-                strcmp(name, "reset-controller@119500") && strcmp(name, "msi-controller@130000") && strcmp(name, "pcie@120000") && strcmp(name, "mmc@1100000") && strcmp(name, "mmc@fff000") && strcmp(name, "serial@7d001000") &&
+                strcmp(name, "reset-controller@119500") && strcmp(name, "msi-controller@130000") && strcmp(name, "msi-controller@1000130000") &&
+                strcmp(name, "pcie@120000") && strcmp(name, "pcie@1000120000") && strcmp(name, "mmc@1100000") && strcmp(name, "mmc@fff000") && strcmp(name, "serial@7d001000") &&
                 strcmp(name, "interrupt-controller@7fff9000") && strcmp(name, "avs-monitor@7d542000")) {
                 g_array_append_val(offsets, child);
             }
@@ -117,7 +133,7 @@ static void pi5_modify_dtb(const struct arm_boot_info *info, void *fdt)
         }
     }
     if (s->eeprom_cs) {
-        const char *spi10 = "/soc/spi@7d004000", *gpio1 = "/soc/gpio@7d508500";
+        g_autofree char *spi10 = pi5_node(fdt, "spi10"), *gpio1 = pi5_node(fdt, "gio");
         const char *dma_pins[] = {"dmas", "dma-names", "pinctrl-names", "pinctrl-0"};
         const char *irq_props[] = {"interrupt-controller", "#interrupt-cells", "interrupt-parent", "interrupts"};
         for (size_t i = 0; i < ARRAY_SIZE(dma_pins); i++) {
@@ -134,7 +150,6 @@ static void pi5_modify_dtb(const struct arm_boot_info *info, void *fdt)
     qemu_fdt_setprop_string(fdt, sd, "pinctrl-names", "default");
     qemu_fdt_setprop(fdt, sd, "non-removable", NULL, 0);
     qemu_fdt_setprop(fdt, sd, "no-1-8-v", NULL, 0);
-    const char *wifi = "/axi/mmc@1100000";
     for (int i = 0; i < ARRAY_SIZE(unused); i++) {
         fdt_delprop(fdt, fdt_path_offset(fdt, wifi), unused[i]);
     }
@@ -142,23 +157,24 @@ static void pi5_modify_dtb(const struct arm_boot_info *info, void *fdt)
     qemu_fdt_setprop_string(fdt, wifi, "pinctrl-names", "default");
     qemu_fdt_setprop(fdt, wifi, "no-1-8-v", NULL, 0);
     /* Preserve the factory config.txt result for the two HAT buses. */
-    int spi_node = fdt_path_offset(fdt, "/axi/pcie@120000/rp1/spi@50000");
-    int i2c_node = fdt_path_offset(fdt, "/axi/pcie@120000/rp1/i2c@74000");
+    g_autofree char *spi = g_strconcat(rp1, "/spi@50000", NULL);
+    g_autofree char *i2c = g_strconcat(rp1, "/i2c@74000", NULL);
+    g_autofree char *gpio = g_strconcat(rp1, "/gpio@d0000", NULL);
+    int spi_node = fdt_path_offset(fdt, spi);
+    int i2c_node = fdt_path_offset(fdt, i2c);
     const char *spi_status = fdt_getprop(fdt, spi_node, "status", NULL);
     const char *i2c_status = fdt_getprop(fdt, i2c_node, "status", NULL);
     bool spi_enabled = spi_node >= 0 && (!spi_status || strcmp(spi_status, "disabled") != 0);
     bool i2c_enabled = i2c_node >= 0 && (!i2c_status || strcmp(i2c_status, "disabled") != 0);
-    uint32_t rp1_id = fdt_get_phandle(fdt, fdt_path_offset(fdt, "/axi/pcie@120000/rp1"));
+    uint32_t rp1_id = fdt_get_phandle(fdt, fdt_path_offset(fdt, rp1));
     /* Keep the firmware's RP1 bus and windows; describe implemented children.
      * DMA-capable QEMU devices use guest physical addresses on the RP1 side. */
-    const char *rp1 = "/axi/pcie@120000/rp1";
-    uint32_t gpio_id = fdt_get_phandle(fdt, fdt_path_offset(fdt, "/axi/pcie@120000/rp1/gpio@d0000"));
+    uint32_t gpio_id = fdt_get_phandle(fdt, fdt_path_offset(fdt, gpio));
     int parent = fdt_path_offset(fdt, rp1), child;
     while ((child = fdt_first_subnode(fdt, parent)) >= 0) {
         fdt_del_node(fdt, child);
     }
     qemu_fdt_setprop_cells(fdt, rp1, "dma-ranges", 0, 0, 0x43000000, 0x10, 0, 0x10, 0);
-    const char *gpio = "/axi/pcie@120000/rp1/gpio@d0000";
     qemu_fdt_add_subnode(fdt, gpio);
     qemu_fdt_setprop_string(fdt, gpio, "compatible", "raspberrypi,rp1-gpio");
     qemu_fdt_setprop_cells(fdt, gpio, "reg", 0xc0, 0x40000000 + 0xd0000, 0, 0xc000,
@@ -171,9 +187,8 @@ static void pi5_modify_dtb(const struct arm_boot_info *info, void *fdt)
     qemu_fdt_setprop_cells(fdt, gpio, "gpio-ranges", gpio_id, 0, 0, 54);
     qemu_fdt_setprop_string(fdt, "/aliases", "gpio0", gpio);
     qemu_fdt_setprop_string(fdt, "/aliases", "gpiochip0", gpio);
-    const char *spi = "/axi/pcie@120000/rp1/spi@50000";
     const char *clock = "/spi0-clock";
-    const char *chip = "/axi/pcie@120000/rp1/spi@50000/spidev@0";
+    g_autofree char *chip = g_strconcat(spi, "/spidev@0", NULL);
     uint32_t clk_id = qemu_fdt_alloc_phandle(fdt);
     qemu_fdt_add_subnode(fdt, clock);
     qemu_fdt_setprop_string(fdt, clock, "compatible", "fixed-clock");
@@ -182,7 +197,7 @@ static void pi5_modify_dtb(const struct arm_boot_info *info, void *fdt)
     qemu_fdt_setprop_cell(fdt, clock, "phandle", clk_id);
     for (int i = 0; i < 2; i++) {
         unsigned offset = (2 + i) * 0x100000;
-        g_autofree char *usb = g_strdup_printf("/axi/pcie@120000/rp1/usb@%x", offset);
+        g_autofree char *usb = g_strdup_printf("%s/usb@%x", rp1, offset);
         qemu_fdt_add_subnode(fdt, usb);
         qemu_fdt_setprop_string(fdt, usb, "compatible", "snps,dwc3");
         qemu_fdt_setprop_string(fdt, usb, "dr_mode", "host");
@@ -190,7 +205,7 @@ static void pi5_modify_dtb(const struct arm_boot_info *info, void *fdt)
         qemu_fdt_setprop_cell(fdt, usb, "interrupt-parent", rp1_id);
     qemu_fdt_setprop_cells(fdt, usb, "interrupts", 31 + 5 * i, 4);
     }
-    const char *pwm = "/axi/pcie@120000/rp1/pwm@9c000";
+    g_autofree char *pwm = g_strconcat(rp1, "/pwm@9c000", NULL);
     const char *pwm_clk = "/pwm-clock";
     uint32_t pwm_clk_id = qemu_fdt_alloc_phandle(fdt);
     qemu_fdt_add_subnode(fdt, pwm_clk);
@@ -207,8 +222,8 @@ static void pi5_modify_dtb(const struct arm_boot_info *info, void *fdt)
     qemu_fdt_setprop_cell(fdt, pwm, "phandle", pwm_id);
     qemu_fdt_setprop_cells(fdt, "/cooling_fan", "pwms", pwm_id, 3, 41566, 1);
     qemu_fdt_setprop_cell(fdt, "/cooling_fan", "rpm-regmap", pwm_id);
-    const char *eth = "/axi/pcie@120000/rp1/ethernet@100000";
-    const char *phy = "/axi/pcie@120000/rp1/ethernet@100000/ethernet-phy@1";
+    g_autofree char *eth = g_strconcat(rp1, "/ethernet@100000", NULL);
+    g_autofree char *phy = g_strconcat(eth, "/ethernet-phy@1", NULL);
     const char clock_names[] = "pclk\0hclk\0tsu_clk\0tx_clk";
     uint32_t phy_id = qemu_fdt_alloc_phandle(fdt);
     qemu_fdt_add_subnode(fdt, eth);
@@ -233,7 +248,7 @@ static void pi5_modify_dtb(const struct arm_boot_info *info, void *fdt)
     qemu_fdt_setprop_cell(fdt, phy, "reg", 1);
     qemu_fdt_setprop_cell(fdt, phy, "phandle", phy_id);
     qemu_fdt_setprop_string(fdt, "/aliases", "ethernet0", eth);
-    const char *uart = "/axi/pcie@120000/rp1/serial@30000";
+    g_autofree char *uart = g_strconcat(rp1, "/serial@30000", NULL);
     const char uart_clocks[] = "uartclk\0apb_pclk";
     uint32_t uart_clk_id = qemu_fdt_alloc_phandle(fdt);
     qemu_fdt_add_subnode(fdt, "/uart0-clock");
@@ -250,7 +265,6 @@ static void pi5_modify_dtb(const struct arm_boot_info *info, void *fdt)
     qemu_fdt_setprop_cells(fdt, uart, "clocks", uart_clk_id, clk_id);
     qemu_fdt_setprop(fdt, uart, "clock-names", uart_clocks, sizeof(uart_clocks));
     qemu_fdt_setprop_string(fdt, "/aliases", "serial0", uart);
-    const char *i2c = "/axi/pcie@120000/rp1/i2c@74000";
     qemu_fdt_add_subnode(fdt, i2c);
     qemu_fdt_setprop_string(fdt, i2c, "status", i2c_enabled ? "okay" : "disabled");
     qemu_fdt_setprop_string(fdt, i2c, "compatible", "snps,designware-i2c");

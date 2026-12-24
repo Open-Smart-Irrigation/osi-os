@@ -1,8 +1,8 @@
 # First-boot access point on the wwan network.
 #
 # /etc/init.d/boot runs "wifi config" and then every file in /etc/uci-defaults
-# in a subshell, and deletes the file only when that subshell exits 0
-# (uci_apply_defaults). Every boot runs the files that are left. On the Pi 5
+# in a subshell. When all of them have run it deletes those whose subshell
+# exited 0 (uci_apply_defaults). Every boot runs the files that are left. On the Pi 5
 # the brcmfmac radio can appear after "wifi config" has run, so there is no
 # wireless.radio0 yet: exiting 0 then deleted this file and left the default
 # "OpenWrt" network (or none) for good. Now the file waits a bounded time for
@@ -35,6 +35,9 @@ osi_ap_apply() {
     uci -q commit "$osi_ap_cfg" || osi_ap_retry_later "uci commit $osi_ap_cfg failed"
 }
 
+# "wifi config" writes its new network with disabled=1: up to OpenWrt 24.10 on
+# the radio, from 25.12 on the interface. Both are removed below; one that
+# stays keeps the access point or the imported Wi-Fi off.
 osi_ap_wireless_ready() {
     [ -n "$(uci -q get wireless.radio0)" ]
 }
@@ -326,6 +329,9 @@ osi_ap_import() {
     osi_ap_put 'system.@system[0].hostname' system.hostname
     osi_ap_put 'system.@system[0].timezone' system.timezone
     osi_ap_put 'system.@system[0].zonename' system.zonename
+    # 25.12 names zones with "_". Its own default 15 changes old names, but runs before this file.
+    ! osi_ap_has system.zonename ||
+        osi_ap_set 'system.@system[0].zonename' "$(osi_ap_value system.zonename | tr ' ' '_')"
     osi_ap_commit system
     osi_ap_put_address network.lan lan
     osi_ap_commit network
@@ -371,6 +377,7 @@ osi_ap_import() {
     osi_ap_put wireless.default_radio0.encryption wifi.encryption
     osi_ap_put wireless.default_radio0.key wifi.key
     osi_ap_unset wireless.radio0.disabled
+    osi_ap_unset wireless.default_radio0.disabled
     osi_ap_put wireless.default_radio0.ssid wifi.ssid
     osi_ap_commit wireless
     logger -t osi-ap-defaults "import settings applied, with Wi-Fi"
@@ -437,6 +444,7 @@ osi_ap_apply wireless \
     wireless.default_radio0.encryption=psk2 \
     wireless.default_radio0.key=opensmartirrigation \
     -wireless.radio0.disabled \
+    -wireless.default_radio0.disabled \
     "wireless.default_radio0.ssid=OSI-OS-${GWID_END}"
 
 logger -t osi-ap-defaults "access point OSI-OS-${GWID_END} configured"

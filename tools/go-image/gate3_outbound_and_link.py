@@ -132,16 +132,16 @@ def outbound(gate, vm, seconds):
 
 
 def of_tailscale(text, servers):
-    """Is this one of the calls tailscaled 1.80.3 makes without a login?
+    """Is this one of the calls tailscaled 1.104.6 makes without a login?
 
-    Its log upload looks up one name and, when nobody answers, asks the relay
-    servers compiled into it (logpolicy.go, dnsfallback.go); it also asks the
-    router for a port mapping (portmapper.go). The kernel's answer to its test
-    of its own network device comes with them. A lookup of its login server is
-    not among them.
+    It can ask the relay servers compiled into it when a name lookup fails
+    (dnsfallback.go), and it asks the router for a port mapping (portmapper.go).
+    The kernel's answer to its test of its own network device comes with them.
+    A lookup of its login server is not among them, nor is one of
+    log.tailscale.com: the image's init switches the log upload off.
     """
     relay = re.fullmatch(r'TCP connection to (\S+):443', text)
-    return (text in (f'name lookup log.tailscale.com at {capture.RESOLVER}', capture.TUNNEL_ANSWER)
+    return (text == capture.TUNNEL_ANSWER
             or re.fullmatch(r'UDP \d+ to 192\.0\.2\.2:5351', text) is not None
             or relay is not None and relay[1] in servers)
 
