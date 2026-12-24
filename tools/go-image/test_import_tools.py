@@ -515,6 +515,14 @@ class Guards(Folder):
         self.put('etc/init.d/other', 'start() {\n\tcat /etc/chirpstack/x; /usr/bin/chirpstack-tool\n}\n')
         self.assertEqual(import_guards.missing(self.folder, 'x'), [])
 
+    def test_a_link_among_the_init_scripts(self):
+        self.put('usr/libexec/other', '/usr/bin/chirpstack -c /x &\n')
+        for target in ('/usr/libexec/other', '../../usr/libexec/other', 'nowhere'):
+            (self.folder/'etc/init.d/other').symlink_to(target)
+            with self.subTest(target):
+                self.assertEqual(import_guards.missing(self.folder, 'x'), ['a file at /etc/init.d/other: it is a link'])
+            (self.folder/'etc/init.d/other').unlink()
+
     def test_a_start_that_is_no_link_to_an_init_script(self):
         links = self.folder/'etc/rc.d'
         links.mkdir()

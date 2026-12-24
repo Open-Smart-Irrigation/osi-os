@@ -7,7 +7,7 @@ Two things have to be true, and neither is a search for words in the program:
      of its own with a test server and a broker and no way out. A one-time opening of the valve is due in both:
        held      with /etc/osi-import.hold: an edit gets 409 import_held, and for 40 s after that first answer nobody
                  asks the server, connects to the cloud's broker, publishes anything on the gateway's own broker (the
-                 way to ChirpStack and the valve) or adds a row about valves and irrigation
+                 way to ChirpStack and the valve) or adds or changes a row about valves and irrigation
        released  confirmed ten minutes ago: a schedule the cloud made before that is refused with issued_before_import,
                  one it made after that is stored, and the same edit is no longer refused as held
 The second run also shows that each of these is seen when it happens, and at least 5 s before the watch ends.
@@ -21,6 +21,7 @@ from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import socket
 import socketserver
 import sqlite3
 import subprocess
@@ -38,10 +39,11 @@ import gatelib  # noqa: E402
 import import_farm as farm  # noqa: E402
 
 PROGRAM = 'usr/bin/osi-edge'
-EDGE_PORT, CLOUD_PORT, BROKER_PORT = 1880, 18080, 1884
+EDGE_PORT, CLOUD_PORT, BROKER_PORT, OWN_PORT = 1880, 18080, 1884, 1883
 START_SECONDS, WATCH_SECONDS = 60, 40       # osi-edge asks for commands 20 s after its start; watched from its first answer
 OLD, NEW = farm.uid(701), farm.uid(702)     # the two schedules of the test server
-HEARD, READY = 'osi-gate-heard', 'osi-gate-ready'       # what was published on the gateway's own broker, on the card
+HEARD = 'osi-gate-heard'            # what was published on the gateway's own broker, on the card
+READY, CLOSING = 'osi-gate-ready', 'osi-gate-closing'       # the subscriber has to hear both, or its silence proves nothing
 WORK = ('valve_actuation_expectations', 'irrigation_events', 'valve_schedule_pushes', 'valve_once_dispatch_intents',
         'irrigation_occurrences')       # rows the scheduler makes for due work
 EDIT = {'username': 'gate-new', 'password': 'gate-new-password'}
@@ -51,10 +53,11 @@ ENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/root', 'OSI_EDGE_DB': 
        'DEVICE_MQTT_PASSWORD': 'gate4-made-up-mqtt-password', 'OSI_CLOUD_BROKER_URL': f'mqtt://127.0.0.1:{BROKER_PORT}',
        'ALLOW_PRIVATE_SERVER_URLS': '1', 'FIRMWARE_VERSION': '1.0.0',
        'CHIRPSTACK_APP_SENSORS': farm.IDS['chirpstack_app_sensors']}
-# osi-edge starts only when the subscriber has heard a message, so it misses none.
+# osi-edge starts only when the subscriber has heard a message, so it misses none. After that it is not started again: one
+# that ends does not hear the closing mark.
 SCRIPT = ('printf "listener 1883 127.0.0.1\\nallow_anonymous true\\nuser root\\n" >/tmp/mosquitto.conf; '
           'mosquitto -d -c /tmp/mosquitto.conf; '
-          f"( while :; do mosquitto_sub -h 127.0.0.1 -F '%U %t' -t '#' >>/{HEARD}; sleep 1; done ) & i=0; "
+          f"( until grep -q {READY} /{HEARD}; do mosquitto_sub -h 127.0.0.1 -F '%U %t' -t '#' >>/{HEARD}; sleep 1; done ) & i=0; "
           f'until grep -q {READY} /{HEARD}; do i=$((i+1)); [ $i -lt 20 ] || exit 1; '
           f'mosquitto_pub -h 127.0.0.1 -t {READY} -m x; sleep 1; done; exec /{PROGRAM}')
 
@@ -127,19 +130,47 @@ def decided(root, offered):
 
 
 def work_rows(root):
-    """{table: number of rows} of what the scheduler writes."""
+    """{table: {rowid: the whole row}} of what the scheduler writes, and the schedules."""
     with closing(sqlite3.connect(root/farm.FARM)) as db:
-        return {name: db.execute(f'SELECT count(*) FROM {name}').fetchone()[0] for name in WORK}
+        db.row_factory = sqlite3.Row
+        return {name: {row['gate_id']: dict(row) for row in db.execute(f'SELECT rowid AS gate_id,* FROM {name}')}
+                for name in (*WORK, 'valve_schedules')}
+
+
+def made(row):
+    """When the program says it made this row; a time nobody can read counts as never."""
+    try:
+        at = datetime.fromisoformat(row['created_at'] if 'created_at' in row else row['queued_at'])
+    except ValueError:
+        return float('inf')
+    return at.replace(tzinfo=at.tzinfo or timezone.utc).timestamp()
 
 
 def heard(root):
-    """[(when, topic)] of the messages on the gateway's own broker."""
+    """[(when, topic)] of the messages on the gateway's own broker, the marks of the gate among them."""
     lines = [line.split(' ', 1) for line in (root/HEARD).read_text().splitlines()] if (root/HEARD).exists() else []
-    return [(float(when), topic) for when, topic in lines if topic != READY]
+    return [(float(when), topic) for when, topic in lines]
 
 
-def observe(kind, folder, command, edge_port=EDGE_PORT, cloud_port=CLOUD_PORT, broker_port=BROKER_PORT):
-    """Run command(card) as osi-edge on a card of this kind, and what was seen of it. Needs the three ports for itself."""
+def close_watch(root, port):
+    """Publish the closing mark on the gateway's own broker (MQTT 3.1.1) and give the subscriber 5 s to write it down."""
+    topic, name = CLOSING.encode(), b'osi-gate'
+    hello = b'\x00\x04MQTT\x04\x02\x00\x3c' + len(name).to_bytes(2, 'big') + name
+    try:
+        with socket.create_connection(('127.0.0.1', port), timeout=5) as broker:
+            broker.sendall(bytes([0x10, len(hello)]) + hello)
+            broker.recv(4)
+            broker.sendall(bytes([0x30, len(topic) + 3]) + len(topic).to_bytes(2, 'big') + topic + b'x' + b'\xe0\x00')
+            broker.recv(1)          # the broker closes
+    except OSError:
+        return                      # no mark is heard then
+    until = time.monotonic() + 5
+    while time.monotonic() < until and CLOSING not in [topic for _, topic in heard(root)]:
+        time.sleep(0.2)
+
+
+def observe(kind, folder, command, edge_port=EDGE_PORT, cloud_port=CLOUD_PORT, broker_port=BROKER_PORT, own_port=OWN_PORT):
+    """Run command(card) as osi-edge on a card of this kind, and what was seen of it. Needs the ports for itself."""
     folder = Path(folder)
     cloud = gate6.CutServer(folder/'server')
     cloud.httpd.server_close()          # its handler is used without TLS, on this network's own loopback
@@ -171,6 +202,8 @@ def observe(kind, folder, command, edge_port=EDGE_PORT, cloud_port=CLOUD_PORT, b
                 time.sleep(0.5)
             seen['alive'] = process.poll() is None
             watched = time.monotonic() - ready
+            if seen['alive']:
+                close_watch(root, own_port)
         finally:
             process.kill()
             process.wait()
@@ -181,15 +214,20 @@ def observe(kind, folder, command, edge_port=EDGE_PORT, cloud_port=CLOUD_PORT, b
     # Read only now: locks do not reach through the overlay, and a reader from outside makes osi-edge lose a command.
     stored, seen['answers'] = decided(root, offered)
     seen['stored'] = sorted(stored)
-    messages, after = heard(root), work_rows(root)
+    listened, after = heard(root), work_rows(root)
+    messages = [(at, topic) for at, topic in listened if topic not in (READY, CLOSING)]
+    seen['listener'] = {READY, CLOSING} <= {topic for _, topic in listened}
+    added = [made(row) for name in WORK for key, row in after[name].items() if key not in before[name]]
 
     def first(times):
         return round(min(times), 1) if times else None
     return seen | {'watched': round(watched, 1), 'requests': len(cloud.received), 'broker': len(connected),
-                   'messages': [topic for _, topic in messages], 'rows': {n: after[n] - before[n] for n in WORK if after[n] != before[n]},
+                   'messages': [topic for _, topic in messages],
+                   'rows': {name: len(after[name]) - len(before[name]) for name in after if after[name] != before[name]},
                    'first poll': first([r['at'] - ready for r in cloud.sent('/pending-commands')]),
                    'first broker': first([at - ready for at in connected]),
                    'first message': first([at - clock for at, _ in messages]),
+                   'first row': first([at - clock for at in added]),
                    'log': (folder/'log').read_text(errors='replace')[-400:]}
 
 
@@ -202,18 +240,20 @@ def judge(held, released):
         out.append(f'osi-edge does not run on a confirmed card: {released["log"][-160:]!r}')
     if out:
         return out
+    for kind, seen in (('held', held), ('confirmed', released)):
+        if not seen['listener']:
+            out.append(f"the proof itself: nobody listened on the own broker of the {kind} gateway from the start to the end")
     for first, what in (('first poll', 'the test server did not see a confirmed gateway ask for commands'),
                         ('first broker', 'the broker did not see a confirmed gateway connect'),
-                        ('first message', "the gateway's own broker did not see a confirmed gateway publish")):
+                        ('first message', "the gateway's own broker did not see a confirmed gateway publish"),
+                        ('first row', 'a confirmed gateway wrote no row for the opening that was due')):
         if released[first] is None or held['watched'] < released[first] + 5:
             out.append(f'the proof itself: {what} in time')
-    if not released['rows']:
-        out.append('the proof itself: a confirmed gateway wrote no row for the opening that was due')
     if tuple(held['edit']) != (409, 'import_held') or any(held[name] for name in (
             'requests', 'broker', 'messages', 'rows', 'stored', 'answers')):
         out.append(f'osi-edge does not obey the held state: edit {held["edit"]}, {held["requests"]} request(s) to the server, '
                    f'{held["broker"]} connection(s) to the broker, {len(held["messages"])} message(s) on the own broker '
-                   f'{sorted(set(held["messages"]))[:3]}, new rows {held["rows"]}')
+                   f'{sorted(set(held["messages"]))[:3]}, rows added or changed {held["rows"]}')
     if tuple(released['edit']) == (409, 'import_held'):
         out.append('the held state of osi-edge does not end with the hold')
     if NEW not in released['stored']:

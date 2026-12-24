@@ -710,15 +710,20 @@ VALVE_CLOCK_SECONDS = 100
 
 def nothing_due(b, vm, outside, air, name, clocks):
     """Due times pass in the held state: no timer but the fan's, no poll, no frame (rows 17 and H1)."""
+    def rows(counts):           # what the gate itself does not change below
+        return {line for line in counts if not line.startswith('schedule=')}
+    start, whole = guest.farm_counts(vm), whole_farm(vm)
+    b.gate.check(f'{name}: no frame waits in the queue', 'queue=0' in start, start[-1])
     if b.real_service:
         time.sleep(VALVE_CLOCK_SECONDS)
+        b.gate.check(f'{name}: nothing in the farm database changes up to the first tick of the valve clock', whole_farm(vm) == whole)
     cross = make_due(b, vm, clocks)
     before, whole = guest.farm_counts(vm), whole_farm(vm)
     samples = int(sql(vm, 'fan samples', SAMPLES))
     cross()
     now = guest.farm_counts(vm)
-    b.gate.check(f'{name}: due times pass without a row, a schedule change or a queued frame', now == before,
-                 sorted(set(now) ^ set(before))[:4])
+    b.gate.check(f'{name}: due times pass without a row, a schedule change or a queued frame',
+                 now == before and rows(now) == rows(start), sorted(set(now) ^ set(before) | rows(now) ^ rows(start))[:4])
     b.gate.check(f'{name}: nothing else in the farm database changed either', whole_farm(vm) == whole)
     b.gate.check(f'{name}: no frame is sent', not air.listen(1), len(air.frames))
     outside.silent(b.gate, name)

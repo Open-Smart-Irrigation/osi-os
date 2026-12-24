@@ -104,7 +104,9 @@ def words_missing(rootfs):
         out.append(f'the import branch in /{BOOTSTRAP}')
     known = {name for name, _ in CLASSES}
     for path in sorted((rootfs/'etc/init.d').iterdir()) if (rootfs/'etc/init.d').is_dir() else ():
-        if path.is_file() and path.name not in known and re.search(
+        if path.is_symlink():       # it would be followed on this host and not in the image
+            out.append(f'a file at /etc/init.d/{path.name}: it is a link')
+        elif path.is_file() and path.name not in known and re.search(
                 r'/usr/bin/(chirpstack-(concentratord|mqtt-forwarder|udp-forwarder|gateway-mesh)|(osi-edge|chirpstack)(?![\w-]))'
                 r'|(^|[\s;&|])chirpstack\s+-c|/osi-identityd\.sh|import-device-profiles', named(code(path)), re.M) \
                 and path.name != 'osi-bootstrap':

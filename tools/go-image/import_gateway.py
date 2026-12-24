@@ -243,7 +243,9 @@ if [ -e /air/old ]; then        # STAND-IN for the 0.9 program: it stores what t
     echo 0 >/air/edge
     while :; do for f in /air/sql/*.sql; do [ -e "$f" ] && sqlite3 /data/db/farming.db <"$f" && rm -f "$f"; done; sleep 1; done
 fi
+FRAME="INSERT INTO device_queue_item(id,dev_eui,created_at,f_port,confirmed,data,is_pending) SELECT lower(hex(randomblob(4))||'-'||hex(randomblob(2))||'-4111-8111-'||hex(randomblob(6))),dev_eui,datetime('now'),2,0,x'4105',0 FROM device WHERE hex(dev_eui)='A840410000000001'"
 held=0; [ -e /etc/osi-import.hold ] && { held=1; say osi-edge 'OSI_IMPORT HELD'; }
+[ $held = 1 ] && broken held-queue && sqlite3 -cmd '.timeout 5000' /srv/chirpstack/chirpstack.sqlite "$FRAME"
 echo $held >/air/edge
 broken identity-write && uci set osi-server.cloud.device_eui_last_verified_at="$(date -u +%FT%TZ)" && uci commit osi-server
 broken make-uuid && sqlite3 /data/db/farming.db "INSERT OR IGNORE INTO installation_identity(singleton_id,installation_uuid,current_gateway_device_eui,created_at,updated_at) VALUES(1,'88888888-8888-4888-8888-888888888888','gate','x','x')"
@@ -274,7 +276,7 @@ while :; do
         [ "$now" = 06:00 ] && store "INSERT INTO irrigation_events(user_id,irrigation_zone_id,action) VALUES(1,1,'SKIP')"
         store "INSERT INTO valve_actuation_expectations(expectation_id,device_eui,commanded_at,commanded_duration_seconds,expected_close_at,volume_source,created_at) SELECT 'gate-$$-$now',device_eui,'x',60,'x','none','x' FROM valve_schedules WHERE enabled=1 AND kind='WEEKLY' AND start_time='$now'"
         [ -z "$(sqlite3 -readonly /data/db/farming.db "SELECT 1 FROM valve_schedules WHERE enabled=1 AND kind='WEEKLY' AND start_time='$now'")" ] ||
-            sqlite3 -cmd '.timeout 5000' /srv/chirpstack/chirpstack.sqlite "INSERT INTO device_queue_item(id,dev_eui,created_at,f_port,confirmed,data,is_pending) SELECT lower(hex(randomblob(4))||'-'||hex(randomblob(2))||'-4111-8111-'||hex(randomblob(6))),dev_eui,datetime('now'),2,0,x'4105',0 FROM device WHERE hex(dev_eui)='A840410000000001'"
+            sqlite3 -cmd '.timeout 5000' /srv/chirpstack/chirpstack.sqlite "$FRAME"
     fi
     n=$((n+1)); [ $((n % 3)) = 1 ] && { [ $held = 0 ] || broken held-mqtt; } && reach_broker
     [ $n = 3 ] && [ $held = 1 ] && broken held-lookup && curl -s -m 6 -o /dev/null http://cloud.example/ </dev/null &

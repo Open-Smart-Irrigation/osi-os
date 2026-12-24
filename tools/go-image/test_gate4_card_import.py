@@ -58,11 +58,40 @@ class Rows(unittest.TestCase):
         self.assertEqual(self.run_row(raises(KeyError('harness'))), 'not judged')
 
 
+class HeldWindow(unittest.TestCase):
+    """Row 17 looks at the queue from before the wait for the valve clock to the end of the window."""
+    setUp = Rows.setUp
+
+    def window(self, at=None, ready=0):
+        """The checks that failed when a held program queues one frame at this moment of the window."""
+        queue = [ready]
+
+        def moment(name):
+            queue[0] += name == at
+        b = types.SimpleNamespace(gate=self.gate, real_service=True)
+        with mock.patch.multiple(import_rows.guest, farm_counts=lambda vm: ['users=2', f'schedule=x/{len(self.gate.checks)}', f'queue={queue[0]}']), \
+                mock.patch.multiple(import_rows, whole_farm=lambda vm: 'same', sql=lambda *_: str(len(self.gate.checks)),
+                                    make_due=lambda *_: moment('making it due') or (lambda: moment('due'))), \
+                mock.patch.object(import_rows.time, 'sleep', side_effect=lambda _: moment('wait')), \
+                contextlib.redirect_stdout(io.StringIO()):
+            import_rows.nothing_due(b, None, mock.Mock(), mock.Mock(listen=lambda _: [], frames=[]), 'held', ())
+        return [c['name'] for c in self.gate.checks if not c['ok']]
+
+    def test_a_frame_queued_at_any_moment_is_seen(self):
+        due = 'held: due times pass without a row, a schedule change or a queued frame'
+        for at in ('wait', 'making it due', 'due'):
+            with self.subTest(at):
+                self.setUp()
+                self.assertEqual(self.window(at), [due])
+        self.setUp()
+        self.assertEqual(self.window(ready=1), ['held: no frame waits in the queue'])
+
+
 # A small osi-edge: it holds an import and knows the age of a command, unless a word on its first line says otherwise.
 EDGE = """# WITHOUT
-import datetime, http.server, json, socket, sqlite3, sys, threading, time, urllib.request
+import contextlib, datetime, http.server, json, socket, socketserver, sqlite3, sys, threading, time, urllib.request
 from pathlib import Path
-root, port, cloud, broker = Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3], int(sys.argv[4])
+root, port, cloud, broker, own = Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3], int(sys.argv[4]), int(sys.argv[5])
 without = open(__file__).readline()
 held = (root/'etc/osi-import.hold').exists() and 'held' not in without
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -79,12 +108,25 @@ server = http.server.ThreadingHTTPServer(('127.0.0.1', port), Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 time.sleep(0.5)
 def say(topic):
+    if held and 'no file' in without: return
     with (root/'osi-gate-heard').open('a') as f: f.write(f'{time.time()} {topic}\\n')
+class OwnBroker(socketserver.BaseRequestHandler):       # with its subscriber
+    def handle(self):
+        self.request.recv(99)
+        self.request.sendall(b'\\x20\\x02\\x00\\x00')
+        sent = self.request.recv(99)
+        if not (held and 'deaf' in without): say(sent[4:4 + sent[3]].decode())
+threading.Thread(target=socketserver.TCPServer(('127.0.0.1', own), OwnBroker).serve_forever, daemon=True).start()
+if not (held and 'unready' in without): say('osi-gate-ready')
 db = sqlite3.connect(root/'data/db/farming.db')
 if held and 'says' in without or not held and 'quiet' not in without: say('application/x/device/y/command/down')
-if held and 'works' in without or not held and 'idle' not in without:
-    db.execute("INSERT INTO irrigation_events(user_id,irrigation_zone_id,action) VALUES(1,1,'OPEN')")
-    db.commit()
+def work(statement="INSERT INTO irrigation_events(user_id,irrigation_zone_id,action) VALUES(1,1,'OPEN')"):
+    with contextlib.closing(sqlite3.connect(root/'data/db/farming.db')) as db, db: db.execute(statement)
+if held and 'works' in without or not held and not any(w in without for w in ('idle', 'tardy', 'drops')): work()
+if held and 'changes' in without: work("UPDATE valve_actuation_expectations SET reconciliation_state='OBSERVED_OPEN'")
+if held and 'fires' in without: work("UPDATE valve_schedules SET once_state='FIRED' WHERE kind='ONCE'")
+if not held and 'drops' in without: work("DELETE FROM valve_schedule_pushes WHERE push_id='gate-clear-1'")
+if not held and 'tardy' in without: threading.Timer(5, work).start()
 def connect(): socket.create_connection(('127.0.0.1', broker)).close()
 if not held and 'late' in without: threading.Timer(5, connect).start()
 elif not held or 'broker' in without: connect()
@@ -145,9 +187,10 @@ class NoCardWithoutGuards(unittest.TestCase):
             named = gatelib.sha256(self.program)
 
         def observe(rootfs, kind, folder):
-            port, cloud, broker = free_port(), free_port(), free_port()
+            port, cloud, broker, own = free_port(), free_port(), free_port(), free_port()
             return import_go_guards.observe(kind, folder, lambda root: [
-                sys.executable, self.program, root, str(port), f'http://127.0.0.1:{cloud}', str(broker)], port, cloud, broker)
+                sys.executable, self.program, root, str(port), f'http://127.0.0.1:{cloud}', str(broker), str(own)],
+                port, cloud, broker, own)
         def unpack(image, folder):
             self.unpacked(image)
             return self.folder/'root'
@@ -189,15 +232,24 @@ class NoCardWithoutGuards(unittest.TestCase):
         self.refused(', 0 request(s) to the server, 1 connection(s) to the broker', EDGE.replace('WITHOUT', 'broker'))
 
     def test_a_held_osi_edge_that_publishes_on_the_own_broker(self):
-        self.refused("1 message(s) on the own broker ['application/x/device/y/command/down'], new rows {}", EDGE.replace('WITHOUT', 'says'))
+        self.refused("1 message(s) on the own broker ['application/x/device/y/command/down'], rows added or changed {}", EDGE.replace('WITHOUT', 'says'))
 
     def test_a_held_osi_edge_whose_scheduler_works(self):
-        self.refused("0 message(s) on the own broker [], new rows {'irrigation_events': 1}", EDGE.replace('WITHOUT', 'works'))
+        for word, rows in (('works', {'irrigation_events': 1}), ('changes', {'valve_actuation_expectations': 0}),
+                           ('fires', {'valve_schedules': 0})):
+            with self.subTest(word):
+                self.refused(f'0 message(s) on the own broker [], rows added or changed {rows}', EDGE.replace('WITHOUT', word))
+
+    def test_an_own_broker_nobody_listened_to_up_to_the_end(self):
+        for word in ('no file', 'unready', 'deaf'):
+            with self.subTest(word):
+                self.refused('nobody listened on the own broker of the held gateway', EDGE.replace('WITHOUT', word))
 
     def test_a_proof_that_ends_too_soon_or_sees_nothing_of_a_released_gateway(self):
         for word, what in (('late', 'the broker did not see a confirmed gateway connect in time'),
                            ('quiet', "the gateway's own broker did not see a confirmed gateway publish in time"),
-                           ('idle', 'a confirmed gateway wrote no row for the opening that was due')):
+                           *((word, 'a confirmed gateway wrote no row for the opening that was due in time')
+                             for word in ('idle', 'tardy', 'drops'))):
             with self.subTest(word):
                 self.refused('the proof itself: ' + what, EDGE.replace('WITHOUT', word))
 
