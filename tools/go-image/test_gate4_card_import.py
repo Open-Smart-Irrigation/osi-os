@@ -150,10 +150,14 @@ time.sleep(60)
 """
 
 
+PORTS = iter(random.sample(range(20000, 32000), 12000))
+
+
 def free_ports(number):
-    """Different free ports below 32768. The kernel gives the ports above to connecting clients, and one of those could hold a port until its server opens it."""
+    """Free ports below 32768, each given out once: two cards are watched at the same time. The kernel gives the ports above to connecting clients,
+    and one of those could hold a port until its server opens it."""
     found = []
-    for port in random.sample(range(20000, 32000), 200):
+    for port in PORTS:
         with contextlib.suppress(OSError), socket.socket() as s:
             s.bind(('127.0.0.1', port))
             found.append(port)
