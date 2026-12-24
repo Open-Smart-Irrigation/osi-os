@@ -1280,6 +1280,7 @@ if [ $n = 1 ]; then echo '{{"BackendState":"NoState"}}'; else cat {self.dir}/sta
         vm = HostShell(self.dir, **{gate3.TEST_BINARY: copy, '/usr/bin/osi-edge': root/'usr/bin/osi-edge',
                                     '/etc/init.d/osi-edge restart': 'true', 'http://127.0.0.1:1880/api/me': 'x'})
         vm.tool('curl', 'printf 401\n')
+        vm.API_WAIT_SECONDS = 60    # answers at once; with one second a busy host ends the wait before the first look
         vm.tool('mount', f'echo "$@" >>{self.dir}/mounts\n')
         with cloud_server.CloudServer(self.dir/'server') as cloud:
             self.gate(lambda g: (g.check('refusal', True), gate3.trust(g, vm, cloud, gatelib.REPO)))
