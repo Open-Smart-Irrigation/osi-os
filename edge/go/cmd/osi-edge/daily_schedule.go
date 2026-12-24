@@ -7,6 +7,7 @@ import (
 	"log"
 	"math"
 	"os"
+	"regexp"
 	"slices"
 	"time"
 
@@ -35,7 +36,7 @@ func (b *backend) dailyScheduleTick(ctx context.Context) error {
 		return nil
 	}
 	for _, zone := range zones {
-		if err := b.evaluateDailyZone(ctx, zone, eventTraceNow()); err != nil {
+		if err := b.evaluateDailyZone(ctx, zone); err != nil {
 			log.Printf("daily schedule zone %g: %v", zone.Get("zone_id").Num, err)
 		}
 	}
@@ -65,8 +66,11 @@ func dailyZoneStoredText(zone jsvalue.Value) jsvalue.Value {
 	return out
 }
 
-func (b *backend) evaluateDailyZone(ctx context.Context, zone jsvalue.Value, now time.Time) (err error) {
+func (b *backend) evaluateDailyZone(ctx context.Context, zone jsvalue.Value) (err error) {
 	defer jsvalue.CatchConversion(&err)
+	clock := b.loopClock()
+	queried := readClockPair(clock)
+	queriedAt := queried.time()
 	zone = dailyZoneStoredText(zone)
 	id := zone.Get("zone_id").MustNumber()
 	user := zone.Get("user_id").MustNumber()
@@ -80,7 +84,8 @@ func (b *backend) evaluateDailyZone(ctx context.Context, zone jsvalue.Value, now
 			date AS analytics_date,computed_at AS analytics_computed_at
 			FROM zone_daily_recommendations WHERE zone_id=? ORDER BY date DESC,computed_at DESC LIMIT 1`, sqliteNumberLiteral(id))
 	} else {
-		rows, err = queryZones(ctx, b.db, dailySWTQuery(metric), sqliteNumberLiteral(id), valveISO(now.Add(-time.Hour)))
+		rows, err = queryZones(ctx, b.db, dailySWTQuery(metric), sqliteNumberLiteral(id),
+			valveISO(queriedAt.Add(-dailySoilWindow)), valveISO(queriedAt.Add(clockTolerance)))
 	}
 	if err != nil {
 		return err
@@ -95,7 +100,19 @@ func (b *backend) evaluateDailyZone(ctx context.Context, zone jsvalue.Value, now
 	if len(rows) > 0 {
 		measurement = rows[0]
 	}
-	d := decideDailyZone(zone, measurement, metric, now, ctx.Value(zoneChangeKey{}) != nil)
+	// decision.js samples its wall clock after the SQLite query for the UTC-day /
+	// 12-hour guard, the event timestamp and the last_triggered_at stamp.
+	decided := readClockPair(clock)
+	decidedAt := decided.time()
+	zoneChange := ctx.Value(zoneChangeKey{}) != nil
+	d := decideDailyZone(zone, measurement, metric, decidedAt, zoneChange)
+	if metric != "DENDRO" {
+		if reason, why, detail := b.checkSoilClock(zone, measurement, queried, decided, zoneChange); reason != "" {
+			// The event reaches the cloud, so the evidence goes to the local log only.
+			log.Printf("%s: zone %g not watered, %s %s", reason, id, why, valveJSON(jsvalue.Obj(detail...)))
+			d = refuseDailySoil(zone, measurement, reason, d.minutes, decidedAt)
+		}
+	}
 	if d.reason == "zone_change_recent_watering" {
 		log.Printf("%s: zone %g was watered under 12 h before the first check in a new time zone", d.reason, id)
 	}
@@ -125,7 +142,7 @@ func (b *backend) evaluateDailyZone(ctx context.Context, zone jsvalue.Value, now
 		return nil
 	}
 	// The flow sends the decision and schedule stamp independently of dispatch.
-	at := valveISO(now)
+	at := valveISO(decidedAt)
 	if _, err := b.db.ExecContext(ctx, "UPDATE irrigation_schedules SET last_triggered_at=?,updated_at=? WHERE irrigation_zone_id=?",
 		at, at, sqliteNumberLiteral(id)); err != nil {
 		log.Printf("daily schedule zone %g stamp: %v", id, err)
@@ -153,6 +170,96 @@ func (b *backend) evaluateDailyZone(ctx context.Context, zone jsvalue.Value, now
 	_, _, err = b.dispatchValve(ctx, found, uuid.NewString(), valveOpen, int(d.minutes),
 		valveDispatchOptions{schedulerReason: d.reason})
 	return err
+}
+
+const dailySoilWindow = time.Hour
+
+var dailyInstantUTC = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$`)
+
+// checkSoilClock is decision.js checkSoilClock (#890): may this soil decision
+// use its evidence? queried is the clock at the query and decided is the clock
+// at the decision. An empty reason allows it. The evidence of a refusal is
+// detail.
+func (b *backend) checkSoilClock(zone, row jsvalue.Value, queried, decided clockPair, zoneChange bool) (reason, why string, detail []jsvalue.Field) {
+	p := jsvalue.Property
+	queriedAt, decidedAt := queried.time(), decided.time()
+	detail = []jsvalue.Field{p("queried_at", jsvalue.Str(valveISO(queriedAt)))}
+	if queried.corrected(decided) {
+		return "clock_corrected_during_check", "the gateway clock was corrected during the check", detail
+	}
+
+	id := zone.Get("zone_id").MustNumber()
+	futurePoints := zoneFallback(jsvalue.Num(row.Get("future_points").MustNumber()), jsvalue.Num(0))
+	futureMax, lastTriggered := zoneFallback(row.Get("future_max_recorded_at"), jsvalue.Nil()), zoneFallback(zone.Get("last_triggered_at"), jsvalue.Nil())
+	last, valid, held := dailyLastWatering(zone, decidedAt, zoneChange)
+	futureTrigger := valid && !held && last.UnixMilli()-queriedAt.UnixMilli() > clockTolerance.Milliseconds()
+	if futurePoints.Num > 0 || futureTrigger {
+		// The marker alone: the check must not write or clear the policy
+		// worker's rejection record.
+		if trust := b.checkMarkerClock().reason; trust != "trusted" {
+			detail = append(detail, p("clock_reason", jsvalue.Str(trust)), p("future_points", futurePoints),
+				p("future_max_recorded_at", futureMax), p("last_triggered_at", lastTriggered))
+			if futurePoints.Num > 0 {
+				return "clock_behind_soil_data", "soil readings are later than the unconfirmed gateway clock", detail
+			}
+			return "clock_behind_last_watering", "the last watering is later than the unconfirmed gateway clock", detail
+		}
+	}
+
+	// The query bounds recorded_at as text, so check the times themselves.
+	if mean, points := row.Get("mean_kpa").MustNumber(), row.Get("n_points").MustNumber(); !math.IsNaN(mean) && !math.IsInf(mean, 0) && points > 0 {
+		oldest, minOK := dailyReadingInstant(row.Get("min_recorded_at"))
+		newest, maxOK := dailyReadingInstant(row.Get("max_recorded_at"))
+		if !minOK || !maxOK || oldest < queriedAt.UnixMilli()-dailySoilWindow.Milliseconds() || oldest > newest ||
+			newest > queriedAt.UnixMilli()+clockTolerance.Milliseconds() {
+			return "soil_data_time_invalid", "the reading times are missing, malformed or outside the last hour", detail
+		}
+	}
+	if futurePoints.Num > 0 {
+		log.Printf("scheduler: zone %g ignored %g future soil reading(s), latest %s", id, futurePoints.Num, futureMax.MustString())
+	}
+	if futureTrigger {
+		log.Printf("scheduler: zone %g ignored a future last watering, %s", id, lastTriggered.MustString())
+	}
+	return "", "", nil
+}
+
+func dailyReadingInstant(value jsvalue.Value) (ms int64, ok bool) {
+	if value.Kind != jsvalue.String || !dailyInstantUTC.MatchString(value.MustString()) {
+		return 0, false
+	}
+	at, ok := jsdate.Parse(value.MustString(), dailyScheduleLocation())
+	return at.UnixMilli(), ok
+}
+
+// refuseDailySoil is the SKIP of a refused soil decision.
+func refuseDailySoil(zone, row jsvalue.Value, reason string, minutes float64, at time.Time) dailyDecision {
+	p := jsvalue.Property
+	return dailyDecision{action: "SKIP", reason: reason, minutes: minutes, payload: dailyPayload(zone, "SKIP", reason,
+		p("trigger_metric", zone.Get("trigger_metric")),
+		p("threshold_kpa", jsvalue.Num(zone.Get("threshold_kpa").MustNumber())),
+		p("n_points", zoneFallback(jsvalue.Num(row.Get("n_points").MustNumber()), jsvalue.Num(0))),
+		p("valve_deveui", dailyValveEUI(zone)), p("window", dailyWindow(row)),
+		p("timestamp", jsvalue.Str(valveISO(at))))}
+}
+
+func dailyWindow(row jsvalue.Value) jsvalue.Value {
+	return jsvalue.Obj(
+		jsvalue.Property("min_recorded_at", zoneFallback(row.Get("min_recorded_at"), jsvalue.Nil())),
+		jsvalue.Property("max_recorded_at", zoneFallback(row.Get("max_recorded_at"), jsvalue.Nil())))
+}
+
+// dailyLastWatering is the stored last watering and whether it holds this
+// check: it lies on the same UTC date, before or after now, or on the first
+// check in a new zone under 12 h back.
+func dailyLastWatering(zone jsvalue.Value, now time.Time, zoneChange bool) (last time.Time, valid, held bool) {
+	last, valid = jsdate.Parse(zone.Get("last_triggered_at").OrEmpty().MustString(), dailyScheduleLocation())
+	held = valid && last.UTC().Format(time.DateOnly) == now.UTC().Format(time.DateOnly)
+	if zoneChange {
+		since := now.UnixMilli() - last.UnixMilli()
+		held = valid && since >= 0 && since < (12*time.Hour).Milliseconds()
+	}
+	return last, valid, held
 }
 
 // dailyEventSpliceError is the SQLite error of decision.js's event INSERT for
@@ -187,12 +294,7 @@ func decideDailyZone(zone, reading jsvalue.Value, metric string, now time.Time, 
 		minutes = 10
 	}
 	minutes = min(240, minutes)
-	last, valid := jsdate.Parse(zone.Get("last_triggered_at").OrEmpty().MustString(), dailyScheduleLocation())
-	alreadyFired := valid && last.UTC().Format(time.DateOnly) == now.UTC().Format(time.DateOnly)
-	since := now.UnixMilli() - last.UnixMilli()
-	if zoneChange {
-		alreadyFired = valid && since >= 0 && since < (12*time.Hour).Milliseconds()
-	}
+	last, _, alreadyFired := dailyLastWatering(zone, now, zoneChange)
 	var d dailyDecision
 	if metric == "DENDRO" {
 		d = decideDailyDendro(zone, reading, minutes, alreadyFired, now)
@@ -203,7 +305,7 @@ func decideDailyZone(zone, reading jsvalue.Value, metric string, now time.Time, 
 		d.reason = "zone_change_recent_watering"
 		d.payload.Set(jsvalue.Property("reason", jsvalue.Str(d.reason)))
 		d.payload.Set(jsvalue.Property("last_triggered_at", zone.Get("last_triggered_at")))
-		d.payload.Set(jsvalue.Property("hours_since_last_triggered", jsvalue.Num(math.Floor(float64(since)/360000)/10)))
+		d.payload.Set(jsvalue.Property("hours_since_last_triggered", jsvalue.Num(math.Floor(float64(now.UnixMilli()-last.UnixMilli())/360000)/10)))
 	}
 	return d
 }
@@ -219,9 +321,7 @@ func decideDailySWT(zone, reading jsvalue.Value, minutes float64, alreadyFired b
 	mean, points := reading.Get("mean_kpa").MustNumber(), reading.Get("n_points").MustNumber()
 	threshold := jsvalue.Num(zone.Get("threshold_kpa").MustNumber())
 	valve := dailyValveEUI(zone)
-	window := jsvalue.Obj(
-		p("min_recorded_at", zoneFallback(reading.Get("min_recorded_at"), jsvalue.Nil())),
-		p("max_recorded_at", zoneFallback(reading.Get("max_recorded_at"), jsvalue.Nil())))
+	window := dailyWindow(reading)
 	timestamp := jsvalue.Str(valveISO(now))
 	metric := zone.Get("trigger_metric")
 	action, reason := "SKIP", "below_threshold"
