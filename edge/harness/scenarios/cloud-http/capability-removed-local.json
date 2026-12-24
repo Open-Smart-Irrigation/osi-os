@@ -41,7 +41,8 @@
      "status": 503,
      "body": {
       "error": "CONDITIONAL_IRRIGATION_UNSUPPORTED"
-     }
+     },
+     "hypothetical": "simulated capability-off peer: osi-server 059232c7 hardcodes implemented()=true and accepts absent/null capabilities on conditional"
     }
    ]
   },

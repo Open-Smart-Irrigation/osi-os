@@ -64,19 +64,196 @@ resolve_chirpstack_value() {
     return 0
 }
 
-edge_cloud_broker_url() {
-    local url host
-    url="$(uci -q get osi-server.cloud.mqtt_broker_url 2>/dev/null || true)"
+# Cloud MQTT broker URL resolution, carried over from node-red.init (#775, #777).
+# Precedence: osi-server.cloud.mqtt_broker_url, wss://<server_host>/mqtt, then
+# OSI_DEFAULT_CLOUD_BROKER_URL. A ws:// or mqtt:// address is used only for a
+# loopback host. Any other stored value is ignored with a WARN; without a usable
+# server_host, the default broker takes over only when the ignored value named
+# the default broker's host (ASCII case-insensitive), otherwise
+# OSI_UNLINKED_CLOUD_BROKER_URL is used.
+OSI_DEFAULT_CLOUD_BROKER_URL="wss://server.opensmartirrigation.org/mqtt"
+OSI_UNLINKED_CLOUD_BROKER_URL="wss://unlinked.invalid/mqtt"
+
+# Describes why a configured value was rejected without printing it.
+cloud_broker_value_shape() {
+    case "$1" in
+        *://*) printf 'has a URL scheme' ;;
+        *[[:space:]]*) printf 'contains whitespace' ;;
+        *@*) printf 'contains userinfo' ;;
+        */*|*\?*|*#*) printf 'contains a path, query or fragment' ;;
+        *) printf 'contains characters outside host[:port]' ;;
+    esac
+}
+
+# The broker URL for log lines: userinfo (user:password@) is masked.
+cloud_broker_url_for_log() {
+    local url="$1"
+    local scheme
+    local rest
+    local authority
     case "$url" in
-        *[[:space:]]*) ;;
-        wss://?*|ws://?*|mqtts://?*|mqtt://?*) printf '%s' "$url"; return ;;
+        *://*) ;;
+        *) printf '%s' "$url"; return 0 ;;
     esac
-    host="$(uci -q get osi-server.cloud.server_host 2>/dev/null || true)"
+    scheme="${url%%://*}"
+    rest="${url#*://}"
+    authority="${rest%%/*}"
+    case "$authority" in
+        *@*) printf '%s://***@%s%s' "$scheme" "${authority##*@}" "${rest#"$authority"}" ;;
+        *) printf '%s' "$url" ;;
+    esac
+}
+
+# The host of a broker URL as written, without userinfo, port, path, query
+# or fragment; the brackets of an IPv6 address are left out. Sets
+# CLOUD_BROKER_URL_HOST. Pure, no subshell.
+cloud_broker_url_host() {
+    local rest="${1#*://}"
+    local host="${rest%%/*}"
+    host="${host%%\?*}"
+    host="${host%%\#*}"
+    host="${host##*@}"
     case "$host" in
-        ""|*[!]A-Za-z0-9.:[-]*|[!A-Za-z0-9[]*) ;;
-        *) printf 'wss://%s/mqtt' "$host"; return ;;
+        "["*) host="${host#\[}"; host="${host%%\]*}" ;;
+        *) host="${host%%:*}" ;;
     esac
-    printf '%s' 'wss://server.opensmartirrigation.org/mqtt'
+    CLOUD_BROKER_URL_HOST="$host"
+}
+
+# The first and the last byte of the C0 control range, and DEL. A shell
+# pattern cannot spell them portably, so they are built once here.
+CLOUD_BROKER_CTL_LOW="$(printf '\001')"
+CLOUD_BROKER_CTL_HIGH="$(printf '\037')"
+CLOUD_BROKER_CTL_DEL="$(printf '\177')"
+
+# Whether a value holds ASCII whitespace or a control character (C0 or DEL).
+# Returns 0 when it does. Pure, no subshell.
+cloud_broker_value_unprintable() {
+    case "$1" in
+        *[[:space:]]*|*["$CLOUD_BROKER_CTL_LOW"-"$CLOUD_BROKER_CTL_HIGH"$CLOUD_BROKER_CTL_DEL]*) return 0 ;;
+    esac
+    return 1
+}
+
+# Whether the host of a broker URL is loopback: 127.0.0.0/8, ::1 or localhost
+# (any letter case). Reads the host only: userinfo, port, path, query and
+# fragment are left out. Backslashes, whitespace and control characters are
+# refused; IPv4 octets are written without leading zeros. Pure, no subshell.
+cloud_broker_url_is_loopback() {
+    local host rest part
+    case "$1" in *'\'*) return 1 ;; esac
+    if cloud_broker_value_unprintable "$1"; then return 1; fi
+    cloud_broker_url_host "$1"
+    host="$CLOUD_BROKER_URL_HOST"
+    case "$host" in
+        [lL][oO][cC][aA][lL][hH][oO][sS][tT]|::1) return 0 ;;
+        127.*.*.*) ;;
+        *) return 1 ;;
+    esac
+    rest="${host#127.}"
+    for part in 1 2 3; do
+        host="${rest%%.*}"
+        if [ "$part" = 3 ]; then host="$rest"; fi
+        # Each is 0 to 255, written without a leading zero.
+        case "$host" in
+            0|[1-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5]) ;;
+            *) return 1 ;;
+        esac
+        rest="${rest#*.}"
+    done
+    return 0
+}
+
+# Sets CLOUD_BROKER_URL and CLOUD_BROKER_URL_SOURCE (mqtt_broker_url,
+# server_host, default or refused), and CLOUD_BROKER_URL_REFUSED (1 when a
+# stored value was not used as given).
+resolve_cloud_broker_url() {
+    local configured_url="$1"
+    local server_host="$2"
+    local refused_host=""
+    local default_host
+
+    CLOUD_BROKER_URL_REFUSED=0
+
+    if [ -n "$configured_url" ]; then
+        if cloud_broker_value_unprintable "$configured_url"; then
+            logger -t osi-edge "WARN: ignoring osi-server.cloud.mqtt_broker_url (contains whitespace or control characters)"
+        else
+            case "$configured_url" in
+                [Ww][Ss][Ss]://?*|[Mm][Qq][Tt][Tt][Ss]://?*)
+                    CLOUD_BROKER_URL="$configured_url"
+                    CLOUD_BROKER_URL_SOURCE="mqtt_broker_url"
+                    return 0
+                    ;;
+                [Ww][Ss]://?*|[Mm][Qq][Tt][Tt]://?*)
+                    if cloud_broker_url_is_loopback "$configured_url"; then
+                        CLOUD_BROKER_URL="$configured_url"
+                        CLOUD_BROKER_URL_SOURCE="mqtt_broker_url"
+                        return 0
+                    fi
+                    logger -t osi-edge "WARN: ignoring osi-server.cloud.mqtt_broker_url (ws:// or mqtt:// outside loopback; the cloud broker needs wss:// or mqtts://)"
+                    ;;
+                *)
+                    # Another scheme, or none.
+                    logger -t osi-edge "WARN: ignoring osi-server.cloud.mqtt_broker_url (not a ws/wss/mqtt/mqtts URL)"
+                    ;;
+            esac
+        fi
+        # Every value that is not used as given is refused.
+        CLOUD_BROKER_URL_REFUSED=1
+        # A value with a backslash never counts as the default broker's.
+        # The host of any other value is read in lower case.
+        case "$configured_url" in
+            *'\'*) refused_host="" ;;
+            *)
+                cloud_broker_url_host "$configured_url"
+                refused_host="$(printf '%s' "$CLOUD_BROKER_URL_HOST" | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz')"
+                ;;
+        esac
+    fi
+
+    if [ -n "$server_host" ]; then
+        # A bare host or host:port, as the account-link flow stores it.
+        case "$server_host" in
+            *[!]A-Za-z0-9.:[-]*|[!A-Za-z0-9[]*) ;;
+            *)
+                CLOUD_BROKER_URL="wss://$server_host/mqtt"
+                CLOUD_BROKER_URL_SOURCE="server_host"
+                return 0
+                ;;
+        esac
+        if [ "$CLOUD_BROKER_URL_REFUSED" = 1 ]; then
+            logger -t osi-edge "WARN: ignoring osi-server.cloud.server_host ($(cloud_broker_value_shape "$server_host"))"
+        else
+            logger -t osi-edge "WARN: ignoring osi-server.cloud.server_host ($(cloud_broker_value_shape "$server_host")); MQTT uses the default broker"
+        fi
+    fi
+
+    if [ "$CLOUD_BROKER_URL_REFUSED" = 1 ]; then
+        # The MQTT credential belongs to the cloud that answered the ignored
+        # value. When that is not the default cloud, it must not go to the
+        # default broker, so the gateway gets the name that never resolves.
+        cloud_broker_url_host "$OSI_DEFAULT_CLOUD_BROKER_URL"
+        default_host="$CLOUD_BROKER_URL_HOST"
+        if [ "$refused_host" != "$default_host" ]; then
+            CLOUD_BROKER_URL="$OSI_UNLINKED_CLOUD_BROKER_URL"
+            CLOUD_BROKER_URL_SOURCE="refused"
+            return 0
+        fi
+    fi
+
+    CLOUD_BROKER_URL="$OSI_DEFAULT_CLOUD_BROKER_URL"
+    CLOUD_BROKER_URL_SOURCE="default"
+    return 0
+}
+
+edge_cloud_broker_url() {
+    local configured_url server_host
+    configured_url="$(uci -q get osi-server.cloud.mqtt_broker_url 2>/dev/null || true)"
+    server_host="$(uci -q get osi-server.cloud.server_host 2>/dev/null || true)"
+    resolve_cloud_broker_url "$configured_url" "$server_host"
+    logger -t osi-edge "cloud MQTT broker $(cloud_broker_url_for_log "$CLOUD_BROKER_URL") source=$CLOUD_BROKER_URL_SOURCE"
+    printf '%s' "$CLOUD_BROKER_URL"
 }
 
 edge_runtime_eui() {

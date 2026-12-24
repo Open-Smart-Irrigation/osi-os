@@ -1,6 +1,6 @@
 {
  "name": "cloud-http-capability-unrepaired-server",
- "_comment": "osi-server 44d39fd2 as it answers today, on both routes, to a gateway that believes the cloud supports conditional irrigation: 503 to the guarded flush, because the request lists no capabilities, then results without a capability list on the ordinary route. The rejected zone event is not sent again, and the policy events never leave the gateway.",
+ "_comment": "Pre-#525 osi-server 44d39fd2 (before 059232c7), on both routes, to a gateway that believes the cloud supports conditional irrigation: 503 to the guarded flush, then results without supportedSyncCapabilities on the ordinary route. The rejected zone event is not sent again, and the policy events never leave the gateway.",
  "cloudHttp": true,
  "steps": [
   {
@@ -27,7 +27,8 @@
      "status": 503,
      "body": {
       "error": "CONDITIONAL_IRRIGATION_UNSUPPORTED"
-     }
+     },
+     "hypothetical": "pre-#525 osi-server 44d39fd2 refusal to a guarded request without capabilities; osi-server 059232c7 accepts absent/null capabilities"
     }
    ]
   },
@@ -52,7 +53,8 @@
         "rejectionClass": "PERMANENT"
        }
       ]
-     }
+     },
+     "hypothetical": "pre-#525 osi-server 44d39fd2 reply without supportedSyncCapabilities; osi-server 059232c7 returns [conditional_irrigation_v1] on protocol-2 events 200"
     }
    ]
   },
@@ -81,7 +83,8 @@
         "rejectionClass": null
        }
       ]
-     }
+     },
+     "hypothetical": "pre-#525 osi-server 44d39fd2 reply without supportedSyncCapabilities; osi-server 059232c7 returns [conditional_irrigation_v1] on protocol-2 events 200"
     }
    ]
   },

@@ -134,15 +134,24 @@ step lists the requests it must cause, with the answer to each:
 
 An answer is a status with a JSON body, `drop` (reset the connection after the
 request arrived) or `hang` (never answer). `delayMs` postpones it. The module
-refuses an answer osi-server cannot give (fields, statuses, counts, lease and
-expiry times) and names the source line of each shape. Two answers that
-osi-server does not give today need a `hypothetical` field that says why: a 200
-to a guarded batch whose request lacks `capabilities`, and an events answer
-with `supportedSyncCapabilities`. Scenarios are checked before a backend
-starts.
+refuses an answer osi-server (`059232c7`, where `implemented()` is hardcoded
+true) cannot give (fields, statuses, counts, lease and expiry times) and names
+the source line of each shape. Protocol-2 200 replies on `events` and
+`conditional` carry `supportedSyncCapabilities: ["conditional_irrigation_v1"]`.
+Simulated capability-off or pre-`#525` (`44d39fd2`) peer states that `059232c7`
+does not emit require a `hypothetical` field saying why: `events` 200 with `[]`
+or no `supportedSyncCapabilities`, `conditional` 200 with no
+`supportedSyncCapabilities`, or `conditional` 503 for absent/null `capabilities`.
+Scenarios are checked before a backend starts.
 
-An answer is also checked against the request it is given to. A guarded route
-answers 200 only if the request lists the capability. A bootstrap answer
+An answer is also checked against the request it is given to (including answers
+marked `hypothetical`). On `bootstrapConditional`, a 200 requires
+`gatewayIdentity.syncCapabilities` to list the capability. On `conditional`
+(`059232c7`), an absent or `null` `capabilities` field delegates to `applyEvents`
+(200 unmarked, 503 only when marked `hypothetical`), while a present non-null
+list without the capability gets 503 before authorization or batch-size checks
+(so 200, 400 and 403 are refused even when marked `hypothetical`, while 429 from
+`RateLimitFilter` runs earlier). A bootstrap answer
 applies or rejects every item sent. A batch answer covers the rows sent, in
 order, up to the first one refused. For `device_data` the stand-in reads each
 row as osi-server does: a row with a value the server cannot read is
