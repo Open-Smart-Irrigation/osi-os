@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import socket
+import sqlite3
 import sys
 import tempfile
 import types
@@ -12,9 +13,11 @@ from unittest import mock
 
 import gate4_card_import as gate4
 import gatelib
+import import_farm as farm
 import import_go_guards
 import import_guards
 import import_rows
+import make_source_card
 from gatelib import NotJudged
 
 
@@ -96,6 +99,17 @@ def free_port():
         return s.getsockname()[1]
 
 
+def small_catalogue(path, regions=('EU868', 'US915'), class_c=1):
+    """A ChirpStack 4.12.1 database with one template for each of these regions."""
+    farm.make_chirpstack(path)
+    with contextlib.closing(sqlite3.connect(path)) as db, db:
+        columns = [r[1] for r in db.execute('PRAGMA table_info(device_profile_template)')]
+        for number, region in enumerate(regions):
+            row = dict.fromkeys(columns, 0) | {'id': f'x-{number}', 'region': region, 'supports_class_c': class_c}
+            db.execute(f"INSERT INTO device_profile_template VALUES({','.join('?' * len(row))})", tuple(row.values()))
+    return path
+
+
 class NoCardWithoutGuards(unittest.TestCase):
     """The whole gate against an image whose start-up is good and whose osi-edge is not: no card may be written."""
 
@@ -106,6 +120,7 @@ class NoCardWithoutGuards(unittest.TestCase):
         self.program = self.folder/'root/usr/bin/osi-edge'
         self.program.parent.mkdir(parents=True)
         (self.folder/'image').write_bytes(b'image')
+        self.catalogue = small_catalogue(self.folder/'catalogue.sqlite')
 
     def run_gate(self, program=None, named=None, rows=('cut a', '8', '12')):
         """(exit code, cards written, guests started, why it was not judged)."""
@@ -123,10 +138,12 @@ class NoCardWithoutGuards(unittest.TestCase):
                 mock.patch.object(gate4.import_card, 'write_card', side_effect=RuntimeError('a card is written')) as write, \
                 mock.patch.object(gate4.gatelib, 'start_guest', side_effect=RuntimeError('a guest starts')) as start, \
                 mock.patch.multiple(import_guards, words_missing=lambda _: [], foreign=lambda *_: [], wrong_answers=lambda _: []), \
+                mock.patch.object(farm, 'TEMPLATES', 2), \
                 mock.patch.multiple(import_go_guards, observe_apart=observe, START_SECONDS=15, WATCH_SECONDS=7), \
                 contextlib.redirect_stdout(io.StringIO()):
             code = gate4.main(['--image', str(self.folder/'image'), '--board', 'pi5', '--out', str(out/'run'),
-                               *(['--edge-sha256', named] if named else []), '--rows', *rows])
+                               *(['--edge-sha256', named] if named else []),
+                               *(['--catalogue', str(self.catalogue)] if self.catalogue else []), '--rows', *rows])
         result = json.loads((out/'run/result.json').read_text())
         return code, write.call_count, start.call_count, str(result['not_judged'])
 
@@ -157,6 +174,19 @@ class NoCardWithoutGuards(unittest.TestCase):
         self.assertGreater(written, 0, why)
         self.assertNotIn('no card was written', why)
 
+    def test_no_card_without_the_profile_catalogue(self):
+        for name, catalogue in {
+                'none is named': None, 'no file': self.folder/'nobody',
+                'no templates': small_catalogue(self.folder/'empty.sqlite', ()),
+                'too few': small_catalogue(self.folder/'one.sqlite', ('US915',)),
+                'EU868 only': small_catalogue(self.folder/'eu.sqlite', ('EU868', 'EU868')),
+                'no Class C': small_catalogue(self.folder/'a.sqlite', class_c=0), 'no database': self.program}.items():
+            with self.subTest(name):
+                self.catalogue = catalogue
+                code, written, started, why = self.run_gate(EDGE)
+                self.assertEqual((code, written, started), (2, 0, 0), why)
+                self.assertIn('would lack its profile catalogue', why)
+
     def test_a_guard_the_start_up_lacks(self):
         self.program.write_text(EDGE)
         with mock.patch.object(import_guards, 'missing', return_value=['the guard in /etc/init.d/osi-edge']):
@@ -166,6 +196,43 @@ class NoCardWithoutGuards(unittest.TestCase):
         for words in (['--rootfs', '/'], ['--break', 'x']):
             with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 gate4.main(['--image', 'x', '--board', 'pi5', '--out', 'x', *words])
+
+
+
+class SourceCard(unittest.TestCase):
+    """A booted 0.9 guest counts as a source card only with its whole profile catalogue."""
+
+    def wait(self, marked, found):
+        gate = types.SimpleNamespace(checks=[], fact=lambda *_: None)
+        gate.check = lambda name, ok, detail='': gate.checks.append(ok) or ok
+        with mock.patch.multiple(make_source_card, ask=lambda *_: (0 if marked else 1, ''), sql=lambda *_: str(found),
+                                 CATALOGUE_SECONDS=0):
+            make_source_card.catalogue(gate, None)
+        return gate.checks
+
+    def test_the_whole_catalogue(self):
+        self.assertEqual(self.wait(True, farm.TEMPLATES), [True])
+
+    def test_an_import_that_did_not_end_or_is_not_whole(self):
+        for marked, found in ((False, farm.TEMPLATES), (True, farm.TEMPLATES - 1), (True, 0)):
+            with self.subTest(marked=marked, found=found), self.assertRaises(NotJudged):
+                self.wait(marked, found)
+
+    def test_a_database_that_is_read_with_its_open_log(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(farm, 'TEMPLATES', 2):
+            good, card = small_catalogue(Path(folder)/'good'), Path(folder)/'card'
+            farm.make_chirpstack(card)
+            with contextlib.closing(sqlite3.connect(card)) as db:
+                db.execute('PRAGMA journal_mode=WAL')
+                db.execute('ATTACH ? AS source', (str(good),))
+                db.execute('INSERT INTO main.device_profile_template SELECT * FROM source.device_profile_template')
+                db.commit()
+                copy = Path(folder)/'copy'
+                for tail in ('', '-wal'):
+                    Path(f'{copy}{tail}').write_bytes(Path(f'{card}{tail}').read_bytes())
+            self.assertEqual(farm.wrong_catalogue(copy), '')
+            Path(f'{copy}-wal').unlink()
+            self.assertIn('has 0 profile templates', farm.wrong_catalogue(copy))
 
 
 if __name__ == '__main__':

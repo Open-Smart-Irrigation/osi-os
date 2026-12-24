@@ -16,6 +16,7 @@ import sqlite3
 HERE = Path(__file__).resolve().parent
 SEED = HERE.parents[1]/'database/farming.db'
 CHIRPSTACK_SQL = HERE/'chirpstack-ref/4.12.1.sql'
+TEMPLATES = 4695          # of the profile catalogue in the 0.9.0 image, /opt/lorawan-devices at SRCREV 277e69a7
 
 GATEWAY = '0016C001F1000001'
 VALVE, SENSOR = 'A840410000000001', 'A840410000000002'
@@ -147,10 +148,33 @@ def session(address, up, down):
                      field(17, 869525000), field(18, bytes(range(8))), channels, field(23, 1), field(40, b'eu868')))
 
 
-def make_chirpstack(path, gateway=GATEWAY):
+def templates(path):
+    """(all, of a region other than EU868, of Class C) of the profile templates in a ChirpStack database."""
+    with closing(sqlite3.connect(f'file:{path}?mode=ro', uri=True)) as db:
+        return db.execute("SELECT count(*),count(*) FILTER (WHERE region<>'EU868'),count(*) FILTER (WHERE supports_class_c<>0) "
+                          'FROM device_profile_template').fetchone()
+
+
+def wrong_catalogue(path):
+    """Why this database is not one with the profile catalogue of a real 0.9 card, or an empty text."""
+    if not path or not Path(path).is_file():
+        return f'no ChirpStack database of 0.9 with its profile catalogue: {path} (make_catalogue.py makes one)'
+    try:
+        found = templates(path)
+    except sqlite3.Error as error:
+        return f'{path}: {error}'
+    if found[0] != TEMPLATES or not found[1] or not found[2]:
+        return (f'{path} has {found[0]} profile templates, {found[1]} of another region and {found[2]} of Class C; '
+                f'the 0.9 image has {TEMPLATES} with both')
+    return ''
+
+
+def make_chirpstack(path, gateway=GATEWAY, catalogue=None):
+    """catalogue: a database of make_catalogue.py, whose profile templates are copied. Every card of the gate has them;
+    only host tests that ask nothing about ChirpStack go without."""
     path.parent.mkdir(parents=True, exist_ok=True)
     now = '2026-12-01 08:05:00'
-    with closing(sqlite3.connect(path, isolation_level=None)) as db:
+    with closing(sqlite3.connect(f'file:{path}', isolation_level=None, uri=True)) as db:
         db.executescript(CHIRPSTACK_SQL.read_text())
         db.execute('PRAGMA foreign_keys=ON')
         db.execute('BEGIN')
@@ -165,6 +189,10 @@ def make_chirpstack(path, gateway=GATEWAY):
         for eui, app, profile, address in ((VALVE, 'actuators', 'strega', 1), (SENSOR, 'sensors', 'lsn50', 2)):
             add_device(db, eui, IDS[f'chirpstack_app_{app}'], IDS[f'chirpstack_profile_{profile}'], address)
         db.execute('COMMIT')
+        if catalogue:
+            db.execute('ATTACH ? AS source', (f'file:{catalogue}?mode=ro',))
+            db.execute('INSERT INTO main.device_profile_template SELECT * FROM source.device_profile_template')
+            db.execute('DETACH source')
         db.execute('PRAGMA journal_mode=DELETE')
     path.chmod(0o600)
 
@@ -298,13 +326,13 @@ lan.dhcp_server=off
 
 
 def build(root, *, gateway=GATEWAY, linked=True, days=5, settings=SETTINGS_TEXT, mac_suffix=MAC_SUFFIX,
-          source=None):
+          source=None, catalogue=None):
     """A finished copy in state 'ready' under root. source: a folder with the databases and settings of a booted
-    0.9 card (make_source_card.py) instead of the invented ones."""
+    0.9 card (make_source_card.py) instead of the invented ones. catalogue: see make_chirpstack()."""
     root = Path(root)
     if source is None:
         make_farm(root/FARM, gateway=gateway, days=days, linked=linked)
-        make_chirpstack(root/CHIRPSTACK, gateway)
+        make_chirpstack(root/CHIRPSTACK, gateway, catalogue)
         for package, sections in config_files(gateway, linked).items():
             write(root/'etc/config'/package, uci(sections))
         env = {'CHIRPSTACK_API_URL': 'http://localhost:8080', 'CHIRPSTACK_API_KEY': 'synthetic-old-key'}

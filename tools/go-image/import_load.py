@@ -10,13 +10,14 @@ devices leave behind. From the schema of 4.12.1, per table:
                             table row by row (20251208135428), the only copy among its nine migrations
   application_integration   searched whole for LoraCloud (20250804085827)
   device_queue_item         frames that wait; nothing on a copy for a valve, some for sensors
-  device_profile_template   empty on 0.9, full only where somebody imported a catalogue
+  device_profile_template   the catalogue that every 0.9 gateway loads at its first start: 4,695 rows, about 55 MB; both cards
+                            have it (make_catalogue.py)
   application, api_key, gateway, multicast_group    small rows, few
 
   NORMAL   50 devices that joined once a day for a year, OSI's ten profiles with their codecs
   LARGE    1,000 devices with 5,000 joins each, 510 profiles with the largest codec, 200 applications with an
-           integration, 20,000 waiting frames, a catalogue of 2,000 templates: about 100 MB, as large as the
-           largest FARM database seen so far (103 MiB). No ChirpStack database of that size is known.
+           integration, 20,000 waiting frames: about 150 MB with the catalogue, more than the largest FARM database
+           seen so far (103 MiB). No ChirpStack database of that size is known.
 """
 from contextlib import closing
 import json
@@ -31,8 +32,8 @@ import import_farm as farm
 
 CODECS = REPO/'conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/codecs'
 NOW = '2026-12-01 08:05:00'
-NORMAL = dict(devices=50, joins=365, profiles=0, applications=0, frames=50, templates=0, keys=1, days=30)
-LARGE = dict(devices=1000, joins=5000, profiles=500, applications=200, frames=20000, templates=2000, keys=100, days=1500)
+NORMAL = dict(devices=50, joins=365, profiles=0, applications=0, frames=50, keys=1, days=30)
+LARGE = dict(devices=1000, joins=5000, profiles=500, applications=200, frames=20000, keys=100, days=1500)
 SIZES = {'normal': NORMAL, 'large': LARGE}
 
 # A slow card. 10 MB/s is the least sequential write speed of Speed Class 10 and UHS class 1; the application class A1
@@ -80,7 +81,7 @@ def measured(qemu, limits, seconds=2):
     return out
 
 
-def load(path, *, devices, joins, profiles, applications, frames, templates, keys, days):
+def load(path, *, devices, joins, profiles, applications, frames, keys, days):
     """Add rows to the invented ChirpStack database, which has two devices, three applications and ten profiles."""
     codecs = {p.stem: p.read_text() for p in CODECS.glob('*.js')}
     largest = max(codecs.values(), key=len)
@@ -108,13 +109,6 @@ def load(path, *, devices, joins, profiles, applications, frames, templates, key
         db.execute('UPDATE device_keys SET dev_nonces=?', (nonces,))
         for n in range(frames):
             farm.queue_item(db, f'{0xA840420000000000 + n % devices:016X}', 1000 + n)
-        # A template has most columns of a profile; its own numbers stay zero.
-        names = [r[1] for r in db.execute('PRAGMA table_info(device_profile_template)') if r[1] not in ('id', 'vendor', 'firmware')]
-        known = {r[1] for r in db.execute('PRAGMA table_info(device_profile)')}
-        values = ','.join(name if name in known else '0' for name in names)
-        for n in range(templates):
-            db.execute(f"INSERT INTO device_profile_template(id,vendor,firmware,{','.join(names)}) SELECT ?,'gate','1.0',"
-                       f"{values} FROM device_profile WHERE id=?", (f'template-{n}', farm.IDS['chirpstack_profile_strega']))
         for n in range(keys):
             db.execute('INSERT INTO api_key(id,created_at,name,is_admin,tenant_id) VALUES(?,?,?,1,NULL)', (farm.uid(30_000 + n), NOW, f'key {n}'))
         db.execute('COMMIT')

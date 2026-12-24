@@ -144,6 +144,9 @@ def used_card(b):
             (source.upper/(farm.FARM + '-wal')).unlink()
         folder = farm.consolidate(source.upper, b.scratch/f'consolidated-{name}')
         b.gate.check(f'{name}: reading the old card does not change it', source.digest() == before)
+        lacks = farm.wrong_catalogue(folder/farm.CHIRPSTACK)
+        if lacks:
+            raise NotJudged(f'{name}: the old card lacks its profile catalogue: {lacks}')
         wrong = [db for db in (farm.FARM, farm.CHIRPSTACK) if farm.digests(source.working_copy()/db) != farm.digests(folder/db)]
         b.gate.check(f'{name}: every row of the old card is in the copy', not wrong, ', '.join(wrong))
         written = copied_by_tool(b, name, source, folder) if b.host else None
@@ -932,7 +935,7 @@ def cut_tool(b):
 STEP_MIGRATION = f"""count() {{ sqlite3 -readonly -cmd '.timeout 2000' {CHIRPSTACK_DB} 'SELECT count(*) FROM __diesel_schema_migrations' 2>/dev/null; }}
 old=$(count); end=$(( $(date +%s) + 600 )); p=
 while [ -z "$p" ] && [ "$(date +%s)" -lt "$end" ]; do p=$(pgrep -o -f '/usr/bin/chirpstack -c'); done
-[ -n "$p" ] || exit 1
+[ -n "$p" ] || {{ echo no process; exit; }}
 kill -STOP $p; n=$old
 while [ "$n" = "$old" ] && [ -d /proc/$p ] && [ "$(date +%s)" -lt "$end" ]; do kill -CONT $p; kill -STOP $p; n=$(count); n=${{n:-$old}}; done
 echo "$old $n" """
@@ -944,7 +947,11 @@ def cut_migration(b):
     root = b.root('cut b')
     for attempt in range(b.TRIES):
         with b.guest(f'cut b {attempt + 1}', root, early=True) as vm:
-            before, now = map(int, must(vm, 'step the migration', STEP_MIGRATION, 1300).split())
+            told = must(vm, 'step the migration', STEP_MIGRATION, 1300)
+            if told == 'no process':
+                said = guest.lines_of(guest.look(vm))
+                raise NotJudged(f'attempt {attempt + 1}: ChirpStack did not run within ten minutes; the import said {said}')
+            before, now = map(int, told.split())
             vm.stop(cut=True)
             b.gate.fact(f'cut b, attempt {attempt + 1}: migrations before and at the cut', [before, now])
             if not before < now < MIGRATIONS:
@@ -1146,6 +1153,85 @@ def cut_released(b):
         again(b, vm, cut=True)
         boot(b, vm, 'after the cut', (), CONFIRMED_STATE)
         b.gate.check('the time of the confirmation is the stored one', record(vm) == stored)
+
+
+# ---------------------------------------------------------------- the profile catalogue every 0.9 card has
+
+COUNTED_EDGE = """#!/bin/sh
+# gate 4: osi-edge as shipped; each provision call is written down on the card, and WAIT stops the first key change
+case "$1 $2" in 'provision check-copy'|'provision import-key-only') echo "$2" >>/srv/osi-gate-calls; sync ;; esac
+[ WAIT = 1 ] && [ "$1 $2" = 'provision import-key-only' ] && [ ! -e /etc/osi-gate-paused ] && {
+    : >/etc/osi-gate-paused; sync; : >/tmp/osi-gate-waiting; sleep 3600; }
+exec /rom/usr/bin/osi-edge "$@"
+"""
+IN_CHIRPSTACK = ('migrations', 'profiles without a tenant', 'own profiles', 'profiles not EU868', 'profiles of Class C', 'templates')
+COUNT_CHIRPSTACK = """SELECT count(*) FROM __diesel_schema_migrations; SELECT count(*) FROM device_profile WHERE tenant_id IS NULL;
+SELECT count(*) FROM device_profile WHERE tenant_id IS NOT NULL; SELECT count(*) FROM device_profile WHERE region<>'EU868';
+SELECT count(*) FROM device_profile WHERE supports_class_c<>0; SELECT count(*) FROM device_profile_template"""
+# Templates of the migrated database that the copy from 0.9 beside it does not have, and the other way round. The second
+# line is the control: the same question about regions that were changed on purpose.
+COMPARE_TEMPLATES = f"""ATTACH '/{farm.OLD_CHIRPSTACK}' AS old;
+CREATE TEMP VIEW now AS SELECT id,name,vendor,region,supports_class_c,payload_codec_script FROM main.device_profile_template;
+CREATE TEMP VIEW was AS SELECT id,name,vendor,region,supports_class_c,payload_codec_script FROM old.device_profile_template;
+SELECT (SELECT count(*) FROM (SELECT * FROM now EXCEPT SELECT * FROM was))+(SELECT count(*) FROM (SELECT * FROM was EXCEPT SELECT * FROM now));
+SELECT count(*) FROM (SELECT id,region||'x' FROM now EXCEPT SELECT id,region FROM was)"""
+
+
+@row('catalogue')
+def catalogue(b):
+    """The templates of 0.9 pass the import unchanged and become no profiles, and no later boot checks or migrates again."""
+    b.need_start_up()
+
+    def in_chirpstack(name):
+        if 'stray-profile' in b.breaks:         # a control: a template that became a profile
+            write_sql(vm, 'stray profile', "UPDATE device_profile SET region='US915' WHERE name='chirpstack_profile_kiwi'", CHIRPSTACK_DB)
+        found = dict(zip(IN_CHIRPSTACK, map(int, sql(vm, 'catalogue', COUNT_CHIRPSTACK, CHIRPSTACK_DB).split())))
+        b.gate.fact(f'{name}: in ChirpStack', found)
+        return found
+
+    def called(name, *want):
+        found = must(vm, 'provision calls', 'cat /srv/osi-gate-calls').split()
+        b.gate.check(f'{name}: osi-edge provision was called for {", ".join(want)}', found == list(want), found)
+    once = ('check-copy', 'import-key-only')
+    want = dict(zip(IN_CHIRPSTACK, (MIGRATIONS, 0, len(farm.PROFILES), 0, 0, farm.TEMPLATES)))
+    b.gate.deviation('catalogue: osi-edge is started by a script that writes its provision calls down')
+
+    name = 'whole way'
+    with b.guest(name, b.root(name, cases.put('usr/bin/osi-edge', COUNTED_EDGE.replace('WAIT', '0'), 0o755))) as vm:
+        before = guest.lasting(vm, held(b, vm, name))
+        found = in_chirpstack(name)
+        b.gate.check(f'{name}: all templates are there and none became a profile', found == want, found)
+        for when, cut in (('restart in held', False), ('power cut in held', True)):
+            again(b, vm, cut=cut)
+            guest.judge_same(b.gate, when, before, guest.lasting(vm, boot(b, vm, when, (HELD,), HELD_STATE)))
+            called(when, *once)
+        confirm(b, vm, name)
+        called('after the confirmation', *once)
+        found = in_chirpstack('after the confirmation')
+        b.gate.check('after the confirmation: the own profiles are the same ten, for EU868', (
+            found['own profiles'], found['migrations']) == (len(farm.PROFILES), MIGRATIONS), found)
+
+    name = 'cut between the migration and the key change'
+    with b.guest(name, b.root(name, cases.put('usr/bin/osi-edge', COUNTED_EDGE.replace('WAIT', '1'), 0o755))) as vm:
+        if not gatelib.wait_until(vm, 'stage A waits', '[ -e /tmp/osi-gate-waiting ]', guest.BOOT_SECONDS, 1):
+            raise NotJudged('stage A did not come to the key change')
+        found = in_chirpstack(name)
+        b.gate.check(f'{name}: ChirpStack had migrated everything', found == want, found)
+        other, control = map(int, sql(vm, 'compare templates', COMPARE_TEMPLATES, CHIRPSTACK_DB).split())
+        b.gate.check(f'{name}: every template is as on the 0.9 card', other == 0, other)
+        b.gate.check('control: templates with a changed region are seen', control == farm.TEMPLATES, control)
+        for when, cut in (('first boot after the cut', True), ('second boot after the cut', False)):
+            again(b, vm, cut=cut)
+            spent(b, vm, when)
+            called(when, *once)
+        # A start that takes the spent card for a new one checks the copy again, and the list of calls shows it. The script
+        # of the first check removed itself after the first boot, so it has to come back too.
+        check = 'etc/uci-defaults/00_osi_import_check'
+        script = shlex.quote((b.image_root/check).read_text())
+        must(vm, 'take the card for a new one', f"mv /{farm.MANIFEST}.started /{farm.MANIFEST} && printf '%s' {script} >/{check} && sync")
+        again(b, vm)
+        gatelib.poll(lambda: guest.look(vm).values['done'] == '1', guest.BOOT_SECONDS, b.STEP)
+        called('control: the card taken for a new one', *once, 'check-copy')
 
 
 # ---------------------------------------------------------------- the line of the first check

@@ -5,7 +5,7 @@ The rows are in import_rows.py. With --stand-in they run in a sandbox on this ho
 import_gateway.py; that proves the checks and never the image, and such a run cannot end as passed. Without it each
 row writes its own cards from the image and boots them in the emulator.
 
-  gate4_card_import.py --image 1.0.img.gz --board pi5 --out NEW-FOLDER [--rows 4 12 'cut b']
+  gate4_card_import.py --image 1.0.img.gz --board pi5 --catalogue FILE --out NEW-FOLDER [--rows 4 12 'cut b']
 """
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
@@ -39,7 +39,7 @@ import import_startup  # noqa: F401  (registers its rows)
 from import_rows import ADMIN, ROWS, VIEWER
 from make_source_card import LAST_ROW
 
-ORDER = ('4', '12', '11', '16', '9', 'cut a', 'cut b', 'cut c', 'cut d', 'cut e', 'stopped', 'kmsg',
+ORDER = ('4', '12', '11', 'catalogue', '16', '9', 'cut a', 'cut b', 'cut c', 'cut d', 'cut e', 'stopped', 'kmsg',
          'tailscale', '1', '3', '7', '8', '10', '13', '14', '15', '17', '18', '19', '20', '32', '33', '34', '35')
 STARTUP = ('a1', 'a2', 'a5', 'a6', 'stop')               # BRIEF-2; these and the long ones only when asked for by name
 LONG = ('duration', 'dashboard')
@@ -155,10 +155,18 @@ class Bench:
         self.names.add(unique)
         return unique
 
+    def need_catalogue(self):
+        """Every real 0.9 card has the profile catalogue of ChirpStack 4.12.1, so no row runs without it."""
+        wrong = farm.wrong_catalogue(self.args.catalogue)
+        if wrong:
+            raise NotJudged(f'the 0.9 card would lack its profile catalogue: {wrong}')
+        self.gate.fact('profile catalogue of the 0.9 cards: SHA-256, templates, not EU868, Class C',
+                       [gatelib.sha256(self.args.catalogue), *farm.templates(self.args.catalogue)])
+
     def root(self, name, change=None, *, sealed=True, people=True, **options):
         """A finished copy with one change."""
         root = farm.build(self.scratch/f'root-{self.new(name)}', **{
-            'gateway': self.chip, 'mac_suffix': self.mac_suffix} | options)
+            'gateway': self.chip, 'mac_suffix': self.mac_suffix, 'catalogue': self.args.catalogue} | options)
         if people:
             self.add_people(root, options.get('linked', True))
             farm.seal(root)
@@ -281,7 +289,7 @@ class StandIn(Bench):
         vm.online = True
 
     def run_cases(self, table):
-        good = farm.build(self.scratch/self.new('good'))
+        good = farm.build(self.scratch/self.new('good'), catalogue=self.args.catalogue)
         out = []
         for program, command, image in ((cases.CHECK, (str(self.args.osi_edge), 'provision'), self.new_layer),
                                         (cases.HOST, cases.STAND_IN, None)):
@@ -302,7 +310,7 @@ class StandIn(Bench):
                                       size=import_card.GIB)
 
     def sources(self):
-        root = farm.build(self.scratch/self.new('used'), gateway=self.chip)
+        root = farm.build(self.scratch/self.new('used'), gateway=self.chip, catalogue=self.args.catalogue)
         if self.host:
             import_host.old_card(root, self.args.rootfs, farm, self.mac_suffix)
         # A copy taken while the database is open is what a power cut leaves: the last row is in the log only.
@@ -426,7 +434,7 @@ class Emulator(Bench):
         guest.sample(vm)
 
     def run_cases(self, table):
-        good = farm.build(self.scratch/self.new('good'))
+        good = farm.build(self.scratch/self.new('good'), catalogue=self.args.catalogue)
         chosen = [c._replace(programs=(cases.CHECK,)) for c in table if cases.CHECK in c.programs]
         host = self.host_cases(table) if self.host else []
         command = ('qemu-aarch64-static', '-L', str(self.rootfs), str(self.rootfs/'usr/bin/osi-edge'), 'provision')
@@ -521,6 +529,8 @@ def main(argv=None):
                    help='default: all but ' + ', '.join(STARTUP + LONG))
     p.add_argument('--region', choices=('EU868', 'US915'), help='what the radio model of --qemu can run')
     p.add_argument('--source', type=Path, nargs='+', help='folders of make_source_card.py, for row 1')
+    p.add_argument('--catalogue', type=Path, help='a ChirpStack 4.12.1 database with the profile catalogue every real 0.9 card '
+                   'has (make_catalogue.py); without it nothing is judged')
     p.add_argument('--old-image', type=Path, help='the 0.9 factory image, for rows 33 to 35')
     p.add_argument('--rootfs', type=Path, help='with --stand-in: the unpacked root of 0.9')
     p.add_argument('--start-up', default=import_guards.START_UP, metavar='COMMIT',
@@ -550,6 +560,7 @@ def main(argv=None):
     def body(gate):
         bench = (StandIn if a.stand_in else Emulator)(gate, a)
         try:
+            bench.need_catalogue()
             if not a.stand_in:
                 bench.need_guards()         # before any row: some write cards without booting them
             run_rows(gate, bench, a.rows)
