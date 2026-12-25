@@ -41,6 +41,7 @@ SQLITE='	$(call Build/Compile/Cargo,chirpstack,--no-default-features --features 
 
 # The release both profiles and the OpenWrt tree name, and a later one.
 RELEASE=25.12.6
+KERNEL_PATCHES=openwrt/target/linux/bcm27xx/patches-6.12
 MOVED=25.12.7
 # Two public prime256v1 keys: any two points in the right form will do.
 KEY_START=MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE
@@ -66,6 +67,8 @@ make_source() {
 	printf 'define Build/Compile\n%s\nendef\n' "$SQLITE" >"$1/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack/Makefile"
 	mkdir -p "$1/openwrt/include"
 	cp "$REPO/openwrt/include/version.mk" "$1/openwrt/include/"
+	mkdir -p "$1/$KERNEL_PATCHES"
+	cp "$REPO/$KERNEL_PATCHES"/950-0501-*.patch "$1/$KERNEL_PATCHES/"
 	cp "$REPO/feeds.conf.default" "$1/"
 	cp -R "$REPO/feed-patches" "$1/"
 	for profile in bcm2711 bcm2712; do
@@ -318,6 +321,9 @@ case_defect source-feed-patch-missing 1 'source: feed patches' 'rm "$repo/feed-p
 case_defect source-feed-patch-changed 1 'source: feed patches' 'sed -i "s/dc815cbd/dc815cbe/" "$repo/feed-patches/packages/mosquitto-source.patch"'
 case_defect source-feed-not-patched 1 'source: feed patches' 'rust_recipe ""; sed -n "s/^-PKG_/PKG_/p" "$repo/feed-patches/packages/mosquitto-source.patch" >"$repo/openwrt/feeds/packages/net/mosquitto/Makefile"'
 only 'source: feed patches'
+case_defect source-gpio-old-line 1 'source: GPIO numbers' 'sed -i "s/to_of_node(gpiochip_choose_fwnode(gc))/gdev->dev.of_node/" "$repo/$KERNEL_PATCHES"/950-0501-*.patch'
+only 'source: GPIO numbers'
+case_defect source-gpio-patch-missing 1 'source: GPIO numbers' 'rm "$repo/$KERNEL_PATCHES"/950-0501-*.patch'
 case_defect source-opkg-selected 1 'source: bcm2711 package manager' 'echo CONFIG_PACKAGE_opkg=y >>"$repo/conf/full_raspberrypi_bcm27xx_bcm2711/.config"'
 only 'source: bcm2711 package manager'
 case_defect source-without-apk 1 'source: bcm2712 package manager' 'sed -i "s/^CONFIG_USE_APK=y/# CONFIG_USE_APK is not set/" "$repo/conf/full_raspberrypi_bcm27xx_bcm2712/.config"'

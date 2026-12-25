@@ -61,6 +61,11 @@ RUST_RECIPE=$source/openwrt/feeds/packages/lang/rust/rust-package.mk
 # when the feed's pin has the repair.
 MOSQUITTO_PATCH=5b4e1b7aa129094145e370553014e2f70be1a01f388aca9843337d26cc70987b
 MOSQUITTO_HASH_LINE='PKG_HASH:=dc815cbd9f27db2fa7fcb06390f7ec1d65b5300827f4c1c7402e62ce9cfd5660'
+# The Pi 5 device tree names its header's GPIO chip gpiochip0, and Concentratord
+# opens /dev/gpiochip0. The kernel patch that reads the name must take it from
+# here: gdev->dev has no device tree node yet when the number is given.
+GPIO_PATCH=$source/openwrt/target/linux/bcm27xx/patches-6.12/950-0501-gpiolib-Override-gpiochip-numbers-with-DT-aliases.patch
+GPIO_LINE='+	id = of_alias_get_id(to_of_node(gpiochip_choose_fwnode(gc)), "gpiochip");'
 # How the base64 body of every uncompressed public key on prime256v1 begins.
 EC_KEY_START=MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE
 # node_lines FILE...: prints "FILE:LINE:TEXT" for every line that starts node
@@ -182,6 +187,9 @@ check_source() {
 	n=$(grep -nE 'RUST_PKG_LOCKED|CARGO_PKG_ARGS|--locked' "$source"/feeds/chirpstack-openwrt-feed/chirpstack/*/Makefile 2>&1)
 	[ -z "$n" ] && ok 'source: no ChirpStack package changes the recipe'\''s --locked' ||
 		fail 'source: ChirpStack --locked' "$(printf '%s' "$n" | head -3 | tr '\n' ';')"
+	[ "$(grep -F 'of_alias_get_id(' "$GPIO_PATCH" 2>/dev/null)" = "$GPIO_LINE" ] &&
+		ok 'source: the kernel numbers GPIO chips by their device tree names' ||
+		fail 'source: GPIO numbers' "$GPIO_PATCH does not read the gpiochip alias from the chip's own node"
 	# One number: the init that reports it, the image's name, the login banner and the GUI's login page.
 	version=$(sed -n 's/^set osi-server\.cloud\.firmware_version=//p' "$OVERLAY/etc/uci-defaults/96_osi_server_config" 2>/dev/null)
 	grep -qxF " OSI OS ${version:-unknown}" "$OVERLAY/etc/banner" 2>/dev/null &&
