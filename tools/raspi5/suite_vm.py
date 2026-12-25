@@ -16,7 +16,10 @@ from run import prepare
 
 
 FLOWS_COMMITTED = rb'node-red\.init: committed flows\.json digest=(?P<digest>[0-9a-f]{64}) stamp=(?P<stamp>[A-Za-z0-9_-]+)\r?\n'
-POWER_DOWN = rb'(?m)^(?:\[[^\r\n]+\][ \t]*)?reboot: Power down\r?\n'
+POWER_DOWN = (
+    rb'(?m)^(?:\[[^\r\n]+\][ \t]*'
+    rb'|root@[A-Za-z0-9_.-]+:~#[ \t]+\[[ \t]*[0-9]+\.[0-9]+\][ \t]+)?reboot: Power down\r?\n'
+)
 
 
 def external_path(path, *, off_tmp=False):
