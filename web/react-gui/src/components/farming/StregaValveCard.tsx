@@ -142,6 +142,8 @@ export function getStregaTargetIntent(device: Device, rows: IrrigationActuation[
 
   const row = latestActuationForDevice(device.deveui, rows);
   if (!row) return null;
+  // A plain CLOSE has its own feedback. Its projected opening timeout is meaningless.
+  if (row.commandedDurationSeconds === 0) return null;
   if (RESOLVED_ACTUATION_STATUSES.has(row.status)) return null;
   if (row.status === 'RUNNING') return 'acknowledged';
   if (row.status === 'PENDING_OPEN') return 'pending';
@@ -221,9 +223,33 @@ export function getStregaActuationFeedback(
   timeZone?: string | null,
   t: Translate = defaultTranslate,
   language?: string | null,
+  currentState?: Device['current_state'],
 ): ValveActuationFeedback | null {
   const row = latestActuationForDevice(deviceEui, rows);
   if (!row) return null;
+
+  if (row.commandedDurationSeconds === 0) {
+    const credited = row.observedCloseAt && row.reconciliationState === 'OBSERVED_CLOSED';
+    if (credited && currentState === 'OPEN') return null;
+    if (row.status === 'CANCELLED') return null;
+    if (row.status === 'COMMAND_FAILED') {
+      return { tone: 'queued', label: t('irrigationOutcomes.status.COMMAND_FAILED', { defaultValue: 'Command failed' }), detail: null };
+    }
+    if (currentState === 'OPEN') {
+      return {
+        tone: 'queued',
+        label: t('stregaValve.actuationFeedback.closeStillOpen', { defaultValue: 'Close requested · still reporting open' }),
+        detail: null,
+      };
+    }
+    if (!credited) {
+      return {
+        tone: 'queued',
+        label: t('stregaValve.actuationFeedback.closeWaiting', { defaultValue: 'Close requested · waiting for the valve to report' }),
+        detail: null,
+      };
+    }
+  }
 
   if (row.observedCloseAt || row.status === 'COMPLETED') {
     const closedAt = formatTimeOnly(row.observedCloseAt, timeZone, language);
@@ -875,7 +901,9 @@ export const StregaValveCard: React.FC<StregaValveCardProps> = ({
   const displayedState = getDisplayedStregaState(device);
   const isOpen = displayedState === 'OPEN';
   const isUnknown = displayedState === 'UNKNOWN';
-  const actuationFeedback = getStregaActuationFeedback(device.deveui, irrigationActuations, timeZone, t as Translate, i18n?.language);
+  const actuationFeedback = getStregaActuationFeedback(
+    device.deveui, irrigationActuations, timeZone, t as Translate, i18n?.language, device.current_state,
+  );
   const hasActiveActuation = hasActiveValveActuation(device);
   // The intent line only makes sense while there is a commanded target to explain; once it's
   // shown, classify it with the same ACK-path vocabulary as the actuation badge below it.
