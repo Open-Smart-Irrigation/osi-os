@@ -8,6 +8,7 @@ import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
+import itertools
 import json
 import os
 import re
@@ -169,33 +170,38 @@ class Case(unittest.TestCase):
 class Restart(Case):
     """What ends a boot, with the launcher's own class and a program in place of QEMU."""
 
-    def end(self, script, judge, cut=False):
-        guest = gatelib.BOARDS['pi5'].guest()
+    def end(self, script, judge, cut=False, board='pi5'):
+        guest = gatelib.BOARDS[board].guest()
         vm = guest.__new__(guest)
         vm.receipts = vm.work = Path(tempfile.mkdtemp(dir=self.dir))
         vm.private, vm.boots, vm.radio, vm.bridge, vm.buf = False, 1, None, None, b''
+        vm.side_processes = []      # of the Pi 4 launcher
         vm.start = mock.Mock()
         vm.process = subprocess.Popen(['sh', '-c', script], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        if not cut:
+        if cut == 'late':
             vm.process.wait(10)
         judge(vm)
         return vm
 
     def test_only_a_restart_of_the_guest_starts_the_next_boot(self):
-        self.end('echo "[ 9.1] reboot: Restarting system"', gatelib.restarted).start.assert_called_once_with()
-        for name, script in (('the emulator crashed', 'echo "[ 9.1] reboot: Restarting system"; kill -SEGV $$'),
+        for board in gatelib.BOARDS:
+            # The line comes while the launcher waits, as from a guest that has been told to restart.
+            self.end('sleep 0.3; echo "[ 9.1] reboot: Restarting system"; sleep 0.3', gatelib.restarted,
+                     board=board).start.assert_called_once_with()
+        for board, (name, script) in itertools.product(gatelib.BOARDS, (('the emulator crashed', 'echo "[ 9.1] reboot: Restarting system"; kill -SEGV $$'),
                              ('the emulator gave up', 'exit 1'), ('no line of the kernel', 'exit 0'),
-                             ('the guest switched itself off', 'echo "[ 9.1] reboot: Power down"')):
-            with self.subTest(name), self.assertRaisesRegex(RuntimeError, 'expected QEMU exit 0|missing guest restart'):
-                self.end(script, gatelib.restarted)
+                             ('the guest switched itself off', 'echo "[ 9.1] reboot: Power down"'))):
+            with self.subTest(name, board=board), self.assertRaisesRegex(
+                    RuntimeError, 'expected QEMU exit 0|missing guest restart|QEMU exited with status'):
+                self.end(script, gatelib.restarted, board=board)
 
     def test_a_cut_needs_a_running_emulator(self):
         import gate7_power_cut
         cut = lambda vm: gate7_power_cut.Bench.cut(mock.Mock(vm=vm))    # noqa: E731
         self.end('exec sleep 30', cut, cut=True)
-        for script in ('exit 0', 'kill -SEGV $$'):
-            with self.subTest(script), self.assertRaisesRegex(RuntimeError, 'expected QEMU exit -9'):
-                self.end(script, cut)
+        for script in ('exit 0', 'kill -SEGV $$', 'kill -KILL $$'):     # the last one is what the host does when memory runs out
+            with self.subTest(script), self.assertRaisesRegex(RuntimeError, 'ended before the cut'):
+                self.end(script, cut, cut='late')
 
 
 class SystemLog(Case):

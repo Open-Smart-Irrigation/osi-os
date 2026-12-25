@@ -318,6 +318,8 @@ class Offline(unittest.TestCase):
                 ('no GPIO name', changed('/aliases', gpiochip0=''), 'gpiochip0 is no device'),
                 ('another GPIO chip', changed('/aliases', gpiochip0='/soc/mmc@fff000'), 'gpiochip0 is brcm,bcm2712-sdhci'),
                 ('no device for the radio', changed(f'{bus}/spi@50000/spidev@0', compatible='other'), 'no spidev@0'),
+                ('the device for the radio is off', changed(f'{bus}/spi@50000/spidev@0', compatible='spidev', status='disabled'),
+                 'no spidev@0'),
                 ('fan of another kind', changed('/cooling_fan', compatible='gpio-fan'), '/cooling_fan is no pwm-fan'),
                 ('SPI cannot be switched on', changed('/__overrides__', spi=''), 'cannot set spi'),
                 ('tree cut short', {tree: self.boot[tree][:300]}, f'{tree} is no device tree'),

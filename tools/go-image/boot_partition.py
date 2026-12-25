@@ -91,8 +91,10 @@ def tree_problems(nodes, board):
             out.append(f'{alias} is {found or "no device"}, expected {kind}')
         elif not switched_on(nodes, path if on else path.rpartition('/')[0]):
             out.append(f'{alias} is switched off')
-        elif alias == 'spi0' and text(nodes.get(f'{path}/spidev@0', {}).get('compatible', b'')) != 'spidev':
-            out.append('spi0 has no spidev@0, the device of the radio')
+        elif alias == 'spi0':
+            radio = nodes.get(f'{path}/spidev@0', {})       # its own state; SETTINGS switch on the bus above it
+            if text(radio.get('compatible', b'')) != 'spidev' or text(radio.get('status', b'okay')) not in ('okay', 'ok'):
+                out.append('spi0 has no spidev@0, the device of the radio')
     for path, kind in board['nodes'].items():
         if text(nodes.get(path, {}).get('compatible', b'')) != kind:
             out.append(f'{path} is no {kind}')

@@ -189,6 +189,8 @@ tree_release() {
 # a line it stands. Comments go first, then each directive gets a line.
 # 173 and 175 are the braces: find takes a second pair of them for its own.
 nginx_ubus() {
+	# uci.conf is written at the start of nginx from /etc/config/nginx.
+	find "$rootfs/etc/nginx" -type l ! -path "$rootfs/etc/nginx/uci.conf"
 	find "$rootfs/etc/nginx" -type f -exec sh -c 'for f; do
 		sed "s/^#.*//; s/[[:space:]]#.*//" "$f" | tr "\n\t;\173\175" "  \n\n\n" |
 			grep -qE "^ *(location .*ubus|ubus_)" && echo "$f"
@@ -419,9 +421,10 @@ check_rootfs() {
 	[ -z "$n" ] && ok 'rootfs: etc/apk and its keys folder are real folders' ||
 		fail 'rootfs: package keys' "$(printf '%s\n' "$n" | tr '\n' ';')"
 	n=$(ls -A "$rootfs/etc/apk/keys" 2>&1 | while IFS= read -r path; do
+		case $path in public-key.pem | openwrt-25.12.pem) ;; *) echo "$path"; continue ;; esac
 		public_key "$rootfs/etc/apk/keys/$path" || echo "$path"
 	done)
-	[ -z "$n" ] && ok 'rootfs: the package keys are public prime256v1 keys in regular files' ||
+	[ -z "$n" ] && ok 'rootfs: the package keys are the two of this image, public prime256v1 keys in regular files' ||
 		fail 'rootfs: package keys' "no regular file with a public prime256v1 key: $(printf '%s' "$n" | tr '\n' ' ')"
 	[ -f "$rootfs/etc/apk/keys/public-key.pem" ] && ok 'rootfs: the key of this build is among them' ||
 		fail 'rootfs: package keys' 'etc/apk/keys/public-key.pem is missing'
@@ -519,6 +522,10 @@ check_rootfs() {
 	[ -z "$n" ] && [ -z "$(grep -rl 'flash' "$rootfs/usr/lib/lua/luci/controller" 2>/dev/null)" ] &&
 		ok 'rootfs: no other LuCI menu entry leads to the flash page' ||
 		fail 'rootfs: LuCI flash page' "another entry leads to it: $n"
+	# Both release files name one board: gate 1 goes by the first, the package addresses by the second.
+	n=$(sed -n 's/^OPENWRT_BOARD="\(.*\)"$/\1/p' "$rootfs/usr/lib/os-release" 2>/dev/null)
+	[ -n "$n" ] && grep -qxF "DISTRIB_TARGET='$n'" "$rootfs/etc/openwrt_release" 2>/dev/null &&
+		ok "rootfs: both release files name $n" || fail 'rootfs: board' "usr/lib/os-release names ${n:-none}, etc/openwrt_release does not"
 	# The version, and ChirpStack itself
 	grep -qx 'set osi-server.cloud.firmware_version=1.0.0' "$rootfs/etc/uci-defaults/96_osi_server_config" 2>/dev/null &&
 		ok 'rootfs: firmware_version is 1.0.0' || fail 'rootfs: firmware_version' 'not 1.0.0 in 96_osi_server_config'

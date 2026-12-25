@@ -117,7 +117,7 @@ make_rootfs() {
 	printf '%s\n' '#!/bin/sh' 'uci -q batch <<EOF' 'set osi-server.cloud.firmware_version=1.0.0' 'commit osi-server' 'EOF' \
 		>"$r/etc/uci-defaults/96_osi_server_config"
 	mkdir -p "$r/usr/lib"
-	printf '%s\n' 'NAME="OSI OS"' 'PRETTY_NAME="OSI OS 1.0.0"' >"$r/usr/lib/os-release"
+	printf '%s\n' 'NAME="OSI OS"' 'PRETTY_NAME="OSI OS 1.0.0"' 'OPENWRT_BOARD="bcm27xx/bcm2712"' >"$r/usr/lib/os-release"
 	cp "$s/$OVERLAY/etc/banner" "$r/etc/"
 	printf 'stand-in seed database\n' >"$r/usr/share/db/farming.db"
 	cp "$s/database/migrations/ordered/CHECKSUMS.json" "$r/usr/share/osi-edge/CHECKSUMS.json"
@@ -125,6 +125,8 @@ make_rootfs() {
 	cp -R "$s/$GUI/." "$r/usr/lib/node-red/gui/"
 	cp "$s/feeds/chirpstack-openwrt-feed/apps/node-red/files/node-red.nginx" "$r/etc/nginx/conf.d/node-red.locations"
 	cp "$s/$OVERLAY/etc/nginx/conf.d/luci.locations" "$r/etc/nginx/conf.d/"
+	ln -s tmp "$r/var" # as in the image; the next link leads there
+	ln -s /var/lib/nginx/uci.conf "$r/etc/nginx/uci.conf"
 	chmod 755 "$r/usr/lib/node-red" "$r/usr/lib/node-red/gui" "$r/usr/lib/node-red/gui/assets"
 	chmod 644 "$r/usr/lib/node-red/gui/index.html" "$r/usr/lib/node-red/gui/assets/app.js"
 	chmod 700 "$r/srv/node-red"
@@ -256,6 +258,7 @@ case_defect ubus-open-on-one-line 1 'rootfs: nginx /ubus' 'printf "server { list
 only 'rootfs: nginx /ubus'
 case_defect ubus-open-over-two-lines 1 'rootfs: nginx /ubus' 'printf "location\n\t/ubus\n{ return 200; }\n" >"$rootfs/etc/nginx/conf.d/other.conf"'
 case_defect ubus-under-another-address 1 'rootfs: nginx /ubus' 'printf "location /calls { ubus_socket_path /var/run/ubus.sock; }\n" >"$rootfs/etc/nginx/conf.d/other.conf"'
+case_defect nginx-file-is-a-link 1 'rootfs: nginx /ubus' 'ln -s /usr/share/other.conf "$rootfs/etc/nginx/conf.d/other.conf"'
 case_defect ubus-in-a-comment 0 '' 'printf "# location /ubus { ubus_interpreter; }\nserver { listen 80; } # no location /ubus {\n" >"$rootfs/etc/nginx/conf.d/other.conf"'
 case_defect firmware-old 1 'rootfs: firmware_version' 'sed -i "s/1.0.0/0.9.0/" "$rootfs/etc/uci-defaults/96_osi_server_config"'
 case_defect seed-changed 1 'rootfs: seed database' 'printf "changed\n" >>"$rootfs/usr/share/db/farming.db"'
@@ -303,6 +306,8 @@ only 'rootfs: package keys'
 case_defect key-made-as-the-build-does 0 '' 'openssl ecparam -name prime256v1 -genkey -noout | openssl ec -pubout >"$rootfs/etc/apk/keys/public-key.pem"'
 case_defect key-cut-short 1 'rootfs: package keys' 'sed -i "3d" "$rootfs/etc/apk/keys/public-key.pem"'
 case_defect key-under-another-name 1 'rootfs: package keys: .*public-key.pub' 'cp "$rootfs/etc/apk/keys/public-key.pem" "$rootfs/etc/apk/keys/public-key.pub"'
+case_defect key-of-somebody-else 1 'rootfs: package keys: .*other.pem' 'openssl ecparam -name prime256v1 -genkey -noout | openssl ec -pubout >"$rootfs/etc/apk/keys/other.pem"'
+only 'rootfs: package keys'
 case_defect key-of-the-build-missing 1 'rootfs: package keys: etc/apk/keys/public-key.pem is missing' 'rm "$rootfs/etc/apk/keys/public-key.pem"'
 only 'rootfs: package keys'
 case_defect keys-missing 1 'rootfs: package keys' 'rm "$rootfs/etc/apk/keys/"*'
@@ -325,7 +330,9 @@ case_defect feeds-another-file 1 'rootfs: package addresses: etc/apk/repositorie
 case_defect feeds-old-file 1 'rootfs: package addresses: etc/apk/repositories is' ': >"$rootfs/etc/apk/repositories"'
 case_defect feeds-of-another-cpu 1 'rootfs: package addresses: etc/apk/arch' 'echo aarch64_generic >"$rootfs/etc/apk/arch"'
 case_defect feeds-for-no-board-of-ours 1 'rootfs: package addresses: etc/openwrt_release' 'sed -i "s/bcm2712/bcm2709/" "$rootfs/etc/openwrt_release"'
-case_defect feeds-of-the-pi4 0 '' 'sed -i "s/a76/a72/; s/bcm2712/bcm2711/" "$rootfs/$FEEDS/distfeeds.list" "$rootfs/etc/apk/arch" "$rootfs/etc/openwrt_release"'
+case_defect feeds-of-the-pi4 0 '' 'sed -i "s/a76/a72/; s/bcm2712/bcm2711/" "$rootfs/$FEEDS/distfeeds.list" "$rootfs/etc/apk/arch" "$rootfs/etc/openwrt_release" "$rootfs/usr/lib/os-release"'
+case_defect board-of-the-other-file 1 'rootfs: board' 'sed -i "s/bcm2712/bcm2711/" "$rootfs/usr/lib/os-release"'
+only 'rootfs: board'
 case_defect chirpstack-missing 1 'rootfs: chirpstack' 'rm "$rootfs/usr/bin/chirpstack"'
 case_defect wrong-goarch 1 'usage' ':' mips
 
