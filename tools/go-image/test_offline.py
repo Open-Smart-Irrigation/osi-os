@@ -149,8 +149,16 @@ class Offline(unittest.TestCase):
                     self.assertEqual((code, self.red(result)), (1 if red else 0, red))
             write(self.root, 'usr/lib/os-release', 'ID="openwrt"\n')
             self.assertEqual(self.red(self.run_gate(main, *extra)[1]), [name])
-            (self.root/'usr/lib/os-release').unlink()
+            for line, red in (("OPENWRT_BOARD='bcm27xx/bcm2712'", []), ('OPENWRT_BOARD="bcm27xx/bcm2712', [name])):
+                write(self.root, 'usr/lib/os-release', line + '\n')
+                self.assertEqual(self.red(self.run_gate(main, *extra)[1]), red)
+            release, outside = self.root/'usr/lib/os-release', self.dir/'outside'
+            write(self.dir, 'outside/os-release', 'OPENWRT_BOARD="bcm27xx/bcm2712"\n')
+            release.unlink()
             self.assertEqual(self.run_gate(main, *extra)[0], 2)
+            release.symlink_to(outside/'os-release')
+            self.assertEqual(self.run_gate(main, *extra)[0], 2)
+            release.unlink()
 
     def test_node_in_the_tree_is_red(self):
         def link(root):

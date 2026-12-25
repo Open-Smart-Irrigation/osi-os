@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
+import re
 import shlex
 import socket
 import subprocess
@@ -79,11 +80,15 @@ BOARDS = {
 
 def check_target(gate, rootfs):
     """The image names the board it was built for. Without this an offline check of the other board's image could pass."""
+    path = Path(rootfs)/'usr/lib/os-release'
+    # A link in the image could lead to a file of this machine.
+    if path.resolve() != Path(rootfs).resolve()/'usr/lib/os-release':
+        raise NotJudged('usr/lib/os-release of the image is reached through a link')
     try:
-        text = (Path(rootfs)/'usr/lib/os-release').read_text()
+        text = path.read_text()
     except OSError as error:
         raise NotJudged(f'the image does not say which board it is for: {error}')
-    found = [line.split('=', 1)[1].strip('"') for line in text.splitlines() if line.startswith('OPENWRT_BOARD=')]
+    found = [value for _, value in re.findall(r"""^OPENWRT_BOARD=(["']?)(.*)\1$""", text, re.M)]
     gate.check('the image is built for this board', found == [gate.board.target],
                f'{", ".join(found) or "no OPENWRT_BOARD"}, wanted {gate.board.target}')
 
