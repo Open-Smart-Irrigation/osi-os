@@ -15,7 +15,7 @@
   "service": "Service commands",
   "deleteMenuItem": "Delete valve",
   "deleteConfirmTitle": "Delete this valve?",
-  "deleteConfirmBody": "This removes it from the dashboard. Schedules already on the valve keep running until it is re-added.",
+  "deleteConfirmBody": "The gateway asks the valve to stop its schedules. The request may not reach the valve. Keep the water supply shut off until you confirm on site that the valve is closed and its schedules are off.",
   "deleteConfirmButton": "Yes, delete",
   "neverSeen": "Never seen",
   "enclosure": "Valve enclosure",

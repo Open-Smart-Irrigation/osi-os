@@ -15,7 +15,7 @@
   "service": "Comandi di servizio",
   "deleteMenuItem": "Elimina valvola",
   "deleteConfirmTitle": "Eliminare questa valvola?",
-  "deleteConfirmBody": "Verrà rimossa dalla dashboard. I programmi già presenti sulla valvola continuano a funzionare finché non viene aggiunta di nuovo.",
+  "deleteConfirmBody": "Il gateway chiede alla valvola di interrompere i suoi programmi. La richiesta potrebbe non raggiungere la valvola. Tieni chiusa l'alimentazione idrica finché non confermi sul posto che la valvola è chiusa e che i suoi programmi sono disattivati.",
   "deleteConfirmButton": "Sì, elimina",
   "neverSeen": "Mai rilevata",
   "enclosure": "Custodia della valvola",

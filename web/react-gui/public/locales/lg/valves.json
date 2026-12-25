@@ -15,7 +15,7 @@
   "service": "Obuweereza",
   "deleteMenuItem": "Sazaamu bbomba",
   "deleteConfirmTitle": "Oyagala okusazaamu bbomba eno?",
-  "deleteConfirmBody": "Ejja kuggibwa ku dashboard. Enteekateeka eziriwo ku bbomba zeeyongera okukola okutuusa nga ezzeeyo.",
+  "deleteConfirmBody": "The gateway asks the valve to stop its schedules. The request may not reach the valve. Keep the water supply shut off until you confirm on site that the valve is closed and its schedules are off.",
   "deleteConfirmButton": "Yee, sazaamu",
   "neverSeen": "Teyalabika",
   "enclosure": "Valve enclosure",
