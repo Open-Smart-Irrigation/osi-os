@@ -166,6 +166,53 @@ class ClosedNetwork(unittest.TestCase):
         self.assertEqual((out['connected'], out['answer'], out['outside']), (True, 'got hello\n', 'reset'))
 
 
+class EveryBoard(unittest.TestCase):
+    """The capture and the memory with each board's real emulator arguments; nothing is started."""
+
+    def arguments(self, board, folder, change=lambda args: args):
+        class Changed(board.guest()):
+            def qemu_args(self, *given):
+                return change(super().qemu_args(*given))
+        vm = capturing(Changed).__new__(capturing(Changed))
+        vm.work = vm.receipts = Path(folder)
+        vm.qemu, vm.ram, vm.boots, vm.private = Path('/none/qemu'), board.ram, 1, False
+        if board.name == 'pi4':
+            vm.extra_args = ()
+        return vm.qemu_args(7, 'disk', 'console=x', False)
+
+    def test_capture(self):
+        self.assertEqual(sorted(gatelib.BOARDS), ['pi4', 'pi5'])
+        for board in gatelib.BOARDS.values():
+            with self.subTest(board.name), tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
+                args = self.arguments(board, folder)
+                card = args[args.index('-nic') + 1]
+                self.assertEqual(card.split(',')[:3], ['socket', 'id=osinet', 'fd=7'])
+                self.assertEqual(card.split(',')[3:], ['mac=52:54:00:27:11:04'] if board.name == 'pi4' else [])
+                self.assertEqual(args[args.index('-object') + 1],
+                                 f'filter-dump,id=osicap,netdev=osinet,file={folder}/net-1.pcap')
+                self.assertEqual(args[args.index('-m') + 1], {'pi4': '2G', 'pi5': '4G'}[board.name])
+
+    def test_unknown_card_is_not_judged(self):
+        for name, change in (
+                ('no card', lambda args: [a for a in args if not str(a).startswith('socket,')]),
+                ('two cards', lambda args: [*args, '-nic', 'socket,fd=7']),
+                ('another descriptor', lambda args: [str(a).replace('fd=7', 'fd=70') for a in args])):
+            for board in gatelib.BOARDS.values():
+                with self.subTest(name, board=board.name), tempfile.TemporaryDirectory(dir=Path.cwd()) as folder, \
+                        self.assertRaises(gatelib.NotJudged):
+                    self.arguments(board, folder, change)
+
+    def test_memory(self):
+        for given, expected in (([], {'pi4': 2, 'pi5': 4}), (['--ram', '1'], {'pi4': 1, 'pi5': 1})):
+            for board in gatelib.BOARDS.values():
+                a = gatelib.guest_arguments(gatelib.arguments('x')).parse_args(
+                    ['--image', 'i', '--board', board.name, '--out', 'o', '--qemu', __file__, *given])
+                gate = type('Gate', (), {'board': board, 'out': Path('.'), 'image': 'i', 'keep': lambda *_: None})()
+                taken = []
+                gatelib.start_guest(gate, a, lambda work, image, qemu, ram: taken.append(ram))
+                self.assertEqual(taken, [expected[board.name]])
+
+
 if __name__ == '__main__':
     if sys.argv[1:2] == ['stand-in']:
         stand_in(int(next(a for a in sys.argv if a.startswith('socket,')).rpartition('=')[2]))

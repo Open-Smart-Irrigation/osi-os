@@ -45,10 +45,12 @@ def capturing(base):
     class CapturingGuest(base):
         def qemu_args(self, wire_fd, disk, cmdline, inspection):
             args = [str(a) for a in super().qemu_args(wire_fd, disk, cmdline, inspection)]
-            plain = f'socket,fd={wire_fd}'
-            if args.count(plain) != 1:
+            # The Pi 4 launcher adds the card's address behind the descriptor.
+            card = re.compile(rf'socket,fd={wire_fd}(?=,|$)')
+            named = [i for i, a in enumerate(args) if card.match(a)]
+            if len(named) != 1:
                 raise NotJudged('the launcher does not name its network card the way the capture expects')
-            args[args.index(plain)] = f'socket,id=osinet,fd={wire_fd}'
+            args[named[0]] = card.sub(f'socket,id=osinet,fd={wire_fd}', args[named[0]])
             return [*args, '-object', f'filter-dump,id=osicap,netdev=osinet,file={self.net_capture()}']
 
         def net_capture(self, boot=None):

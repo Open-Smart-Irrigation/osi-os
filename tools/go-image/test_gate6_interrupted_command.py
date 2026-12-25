@@ -704,7 +704,7 @@ esac""")
             (self.etc/'config/osi-server').write_text('0')
             (self.etc/'nginx/conf.d/osi-gate-cloud.conf').unlink(missing_ok=True)
             self.change()
-            self.gate.board = gatelib.Board('pi5', 'arm64', regions, None)
+            self.gate.board = gatelib.Board('pi5', 'arm64', regions, None, 4)
             with mock.patch.object(gate6, 'http', lambda *a, **k: (201, '')), mock.patch.object(gate6, 'Device'), \
                     mock.patch.object(gate6, 'tune_in'):
                 gate6.add_devices(self.gate, self.vm)
@@ -712,7 +712,7 @@ esac""")
 
     def test_the_result_holds_every_refusal_of_the_run(self):
         self.vm.answers.update({'profile region': (0, 'EU868'), 'valve state': (0, 'CLOSED')})
-        self.gate.board = gatelib.Board('pi5', 'arm64', ('EU868', 'US915'), None)
+        self.gate.board = gatelib.Board('pi5', 'arm64', ('EU868', 'US915'), None, 4)
         refuse = lambda device, *_: device.refused.append(device.eui)
         with mock.patch.object(gate6, 'http', lambda *a, **k: (201, '')), mock.patch.object(gate6, 'tune_in'), \
                 mock.patch.object(gate6.Device, 'join', refuse), mock.patch.object(gate6.Device, 'send', refuse):

@@ -50,21 +50,29 @@ class Board:
     # Regions whose image calibration the board's concentrator model accepts.
     radio_regions: tuple
     qemu: Path
+    ram: int    # GiB
 
     def guest(self):
         """The launcher class: suite_vm.Guest or a subclass of it."""
-        if str(RASPI5) not in sys.path:
-            sys.path.insert(0, str(RASPI5))
+        for folder in (HERE/'pi4-arm64', RASPI5):
+            if str(folder) not in sys.path:
+                sys.path.insert(0, str(folder))
+        if self.name == 'pi4':
+            from pi4_arm64 import Pi4Arm64
+            return Pi4Arm64
         from suite_vm import Guest
         return Guest
 
 
-# The 64-bit Pi 4 gets its row when tools/go-image/pi4-arm64/ has a launcher.
 BOARDS = {
     # The regions raspi5/wm1302-spi.h can calibrate, CALIBRATE_IMAGE. An emulator built before EU868 was added there needs
     # --qemu with a newer one; check_radio_model.py tells them apart.
     'pi5': Board('pi5', 'arm64', ('EU868', 'US915'),
-                 Path.home()/'.cache/osi-os/raspi5/qemu-system-aarch64'),
+                 Path.home()/'.cache/osi-os/raspi5/qemu-system-aarch64', 4),
+    # The launcher writes a memory map of 2 GiB into the device tree, and starts only where it sees no network:
+    # run the gates of this board through pi4-arm64/run.sh or another closed network namespace.
+    'pi4': Board('pi4', 'arm64', ('EU868', 'US915'),
+                 Path.home()/'.cache/osi-os/raspi4/qemu-system-aarch64', 2),
 }
 
 
@@ -154,7 +162,7 @@ def arguments(description):
 
 def guest_arguments(p):
     p.add_argument('--qemu', type=Path, help="emulator binary, default the board's")
-    p.add_argument('--ram', type=int, default=4, help='guest memory in GiB')
+    p.add_argument('--ram', type=int, help="guest memory in GiB, default the board's")
     return p
 
 
@@ -331,7 +339,7 @@ def start_guest(gate, args, cls=None, work='guest', **options):
     qemu = args.qemu or gate.board.qemu
     if not qemu.is_file():
         raise NotJudged(f'no emulator at {qemu}')
-    vm = (cls or gate.board.guest())(work, gate.image, qemu, args.ram, **options)
+    vm = (cls or gate.board.guest())(work, gate.image, qemu, args.ram or gate.board.ram, **options)
     gate.keep(work)
     return vm
 

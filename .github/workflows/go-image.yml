@@ -21,7 +21,7 @@ jobs:
       - name: Tools the tests call
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends busybox-static openssl qemu-system-x86 sqlite3 squashfs-tools
+          sudo apt-get install -y --no-install-recommends busybox-static mtools openssl qemu-system-x86 sqlite3 squashfs-tools
           mkdir "$RUNNER_TEMP/scratch"
           echo "OSI_TEST_SCRATCH=$RUNNER_TEMP/scratch" >>"$GITHUB_ENV"
       - name: Gates 1 to 7
@@ -34,7 +34,15 @@ jobs:
           # tests run exits 0 too, so each step also asks for the number of tests it had when this was written.
           if grep -E '\.\.\. skipped|^Ran 0 tests' "$OSI_TEST_SCRATCH/gates.log"; then exit 1; fi
           grep -x OK "$OSI_TEST_SCRATCH/gates.log"
-          [ "$(sed -n 's/^Ran \([0-9]*\) tests in .*/\1/p' "$OSI_TEST_SCRATCH/gates.log")" -ge 280 ]
+          [ "$(sed -n 's/^Ran \([0-9]*\) tests in .*/\1/p' "$OSI_TEST_SCRATCH/gates.log")" -ge 283 ]
+      - name: Launcher of the 64-bit Pi 4 image
+        working-directory: tools/go-image/pi4-arm64
+        run: |
+          set -o pipefail
+          python3 -m unittest -v 2>&1 | tee "$OSI_TEST_SCRATCH/pi4.log"
+          if grep -E '\.\.\. skipped|^Ran 0 tests' "$OSI_TEST_SCRATCH/pi4.log"; then exit 1; fi
+          grep -x OK "$OSI_TEST_SCRATCH/pi4.log"
+          [ "$(sed -n 's/^Ran \([0-9]*\) tests in .*/\1/p' "$OSI_TEST_SCRATCH/pi4.log")" -ge 13 ]
       - name: Emulator code the gates use
         working-directory: tools/raspi5
         # Which old checks run here and which are retired: tools/go-image/README.md.
