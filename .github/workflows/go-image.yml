@@ -14,6 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0       # a test of gate 4 reads the start-up scripts of two older commits
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -21,15 +22,23 @@ jobs:
       - name: Tools the tests call
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends busybox-static mtools openssl qemu-system-x86 sqlite3 squashfs-tools
+          sudo apt-get install -y --no-install-recommends busybox-static e2fsprogs mtools openssl qemu-system-x86 sqlite3 squashfs-tools uidmap
+          # Gate 4 gives files of a card to other owners in a user namespace, which Ubuntu 24.04 forbids by default.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          unshare --map-root-user --map-auto true
           mkdir "$RUNNER_TEMP/scratch"
           echo "OSI_TEST_SCRATCH=$RUNNER_TEMP/scratch" >>"$GITHUB_ENV"
-      - name: Gates 1 to 7
+      - name: Gates 1 to 7, without the card import
         working-directory: tools/go-image
         run: |
           set -o pipefail
+          # The commands below and in the next step must name every test file. A name in a comment or on another line does not count.
+          sed 's/#.*//' ../../.github/workflows/go-image.yml |
+            awk '/python3 -m unittest/ { print; while (/\\$/ && (getline) > 0) print }' > "$OSI_TEST_SCRATCH/commands"
+          for f in test_*.py; do grep -qw "${f%.py}" "$OSI_TEST_SCRATCH/commands" || { echo "no step runs $f"; exit 1; }; done
           python3 --version
-          python3 -m unittest -v 2>&1 | tee "$OSI_TEST_SCRATCH/gates.log"
+          python3 -m unittest -v test_offline test_guest_gates test_run_gates test_network \
+            test_gate5_timers test_gate6_interrupted_command test_gate7_power_cut 2>&1 | tee "$OSI_TEST_SCRATCH/gates.log"
           # A skipped test proves nothing, and no test at all is no pass: a file that ends before its
           # tests run exits 0 too, so each step also asks for the number of tests it had when this was written.
           if grep -E '\.\.\. skipped|^Ran 0 tests' "$OSI_TEST_SCRATCH/gates.log"; then exit 1; fi
@@ -43,6 +52,16 @@ jobs:
           if grep -E '\.\.\. skipped|^Ran 0 tests' "$OSI_TEST_SCRATCH/pi4.log"; then exit 1; fi
           grep -x OK "$OSI_TEST_SCRATCH/pi4.log"
           [ "$(sed -n 's/^Ran \([0-9]*\) tests in .*/\1/p' "$OSI_TEST_SCRATCH/pi4.log")" -ge 13 ]
+      - name: Gate 4, card import
+        working-directory: tools/go-image
+        run: |
+          set -o pipefail
+          log="$OSI_TEST_SCRATCH/gate4.log"
+          GATE4_ALL_CASES=1 python3 -m unittest -v test_gate4_card_import test_import_startup test_import_tools 2>&1 | tee "$log"
+          # HostTool needs an unpacked 0.9 image, which is not here. It is the only test that may be skipped.
+          if grep -E '\.\.\. skipped|^Ran 0 tests' "$log" | grep -vF 'test_the_checks_of_the_tool (test_import_tools.HostTool.test_the_checks_of_the_tool) ... skipped '; then exit 1; fi
+          grep -xE 'OK( \(skipped=1\))?' "$log"
+          [ "$(sed -n 's/^Ran \([0-9]*\) tests in .*/\1/p' "$log")" -ge 75 ]
       - name: Emulator code the gates use
         working-directory: tools/raspi5
         # Which old checks run here and which are retired: tools/go-image/README.md.
