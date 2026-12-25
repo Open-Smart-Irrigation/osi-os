@@ -1,0 +1,23 @@
+# The file of nginx-mod-luci. LuCI on this image uses its own page admin/ubus,
+# so /ubus is not served. 60_nginx-luci-support adds it only while the word
+# ubus is absent here.
+location = / {
+		return 302 /cgi-bin/luci/;
+}
+location /cgi-bin/luci {
+		index  index.html;
+		include uwsgi_params;
+		uwsgi_param SERVER_ADDR $server_addr;
+		uwsgi_modifier1 9;
+		uwsgi_pass unix:////var/run/luci-webui.socket;
+}
+location ~ /cgi-bin/cgi-(backup|download|upload|exec) {
+		include uwsgi_params;
+		uwsgi_param SERVER_ADDR $server_addr;
+		uwsgi_modifier1 9;
+		uwsgi_pass unix:////var/run/luci-cgi_io.socket;
+}
+
+location /luci-static {
+		error_log stderr crit;
+}

@@ -377,6 +377,14 @@ check_rootfs() {
 	cmp -s "$NGINX_SOURCE" "$rootfs/etc/nginx/conf.d/node-red.locations" &&
 		ok 'rootfs: the nginx locations are byte-identical to their source' ||
 		fail 'rootfs: nginx locations' 'etc/nginx/conf.d/node-red.locations differs or is missing'
+	# LuCI uses admin/ubus. The package's first-boot script adds /ubus unless this file is ours
+	if cmp -s "$OVERLAY/etc/nginx/conf.d/luci.locations" "$rootfs/etc/nginx/conf.d/luci.locations" &&
+		grep -q ubus "$rootfs/etc/nginx/conf.d/luci.locations" &&
+		! grep -rqE '^[[:space:]]*(location[^{]*/ubus|ubus_)' "$rootfs/etc/nginx"; then
+		ok 'rootfs: nginx does not serve /ubus'
+	else
+		fail 'rootfs: nginx /ubus' 'etc/nginx/conf.d/luci.locations is not ours, or a file serves /ubus'
+	fi
 	# The inputs the Go farm boot reads
 	pinseed=$(pin farmReleaseSeedSHA)
 	pinmanifest=$(pin farmReleaseManifestSHA)

@@ -59,6 +59,8 @@ make_source() {
 		"$1/edge/go/cmd/osi-edge" "$1/$OVERLAY/usr/share/node-red/codecs" \
 		"$1/$OVERLAY/etc/init.d" "$1/$OVERLAY/etc/uci-defaults" "$1/web/react-gui/src/pages"
 	cp "$REPO/$OVERLAY/etc/banner" "$1/$OVERLAY/etc/"
+	mkdir -p "$1/$OVERLAY/etc/nginx/conf.d"
+	cp "$REPO/$OVERLAY/etc/nginx/conf.d/luci.locations" "$1/$OVERLAY/etc/nginx/conf.d/"
 	cp "$REPO/$OVERLAY/etc/uci-defaults/96_osi_server_config" "$1/$OVERLAY/etc/uci-defaults/"
 	cp "$REPO/web/react-gui/src/pages/Login.tsx" "$1/web/react-gui/src/pages/"
 	printf 'define Build/Compile\n%s\nendef\n' "$SQLITE" >"$1/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack/Makefile"
@@ -118,6 +120,7 @@ make_rootfs() {
 	cp "$s/$OVERLAY/usr/share/node-red/codecs/"* "$r/usr/share/node-red/codecs/"
 	cp -R "$s/$GUI/." "$r/usr/lib/node-red/gui/"
 	cp "$s/feeds/chirpstack-openwrt-feed/apps/node-red/files/node-red.nginx" "$r/etc/nginx/conf.d/node-red.locations"
+	cp "$s/$OVERLAY/etc/nginx/conf.d/luci.locations" "$r/etc/nginx/conf.d/"
 	chmod 755 "$r/usr/lib/node-red" "$r/usr/lib/node-red/gui" "$r/usr/lib/node-red/gui/assets"
 	chmod 644 "$r/usr/lib/node-red/gui/index.html" "$r/usr/lib/node-red/gui/assets/app.js"
 	chmod 700 "$r/srv/node-red"
@@ -230,6 +233,8 @@ case_defect go-missing 1 'rootfs: osi-edge binary' ':' arm64 "$host_path"
 case_defect gui-changed 1 'rootfs: GUI' 'printf "changed\n" >"$rootfs/usr/lib/node-red/gui/index.html"'
 case_defect gui-file-missing 1 'rootfs: GUI' 'rm "$rootfs/usr/lib/node-red/gui/assets/app.js"'
 case_defect nginx-changed 1 'rootfs: nginx locations' 'printf "location /x {}\n" >>"$rootfs/etc/nginx/conf.d/node-red.locations"'
+case_defect luci-locations-of-package 1 'rootfs: nginx /ubus' 'printf "location /cgi-bin/luci {}\n" >"$rootfs/etc/nginx/conf.d/luci.locations"'
+case_defect ubus-open 1 'rootfs: nginx /ubus' 'printf "location /ubus {\n\tubus_interpreter;\n}\n" >"$rootfs/etc/nginx/conf.d/other.locations"'
 case_defect firmware-old 1 'rootfs: firmware_version' 'sed -i "s/1.0.0/0.9.0/" "$rootfs/etc/uci-defaults/96_osi_server_config"'
 case_defect seed-changed 1 'rootfs: seed database' 'printf "changed\n" >>"$rootfs/usr/share/db/farming.db"'
 case_defect manifest-changed 1 'rootfs: migration manifest' 'printf "{}\n" >"$rootfs/usr/share/osi-edge/CHECKSUMS.json"'
