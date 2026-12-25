@@ -54,6 +54,29 @@ func dailyEventually(t *testing.T, what string, ok func() bool) {
 	}
 }
 
+func waitDailyClockClosed(ch <-chan struct{}, limit time.Duration) bool {
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case <-ch:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
+func TestDailyClockWaitClosedBounded(t *testing.T) {
+	closed := make(chan struct{})
+	close(closed)
+	if !waitDailyClockClosed(closed, 20*time.Second) {
+		t.Fatal("closed channel returned false")
+	}
+	open := make(chan struct{})
+	if waitDailyClockClosed(open, 10*time.Millisecond) {
+		t.Fatal("open channel returned true")
+	}
+}
+
 type dailyClockRig struct {
 	t      *testing.T
 	b      *backend
@@ -566,7 +589,9 @@ func TestDailyClockStartupReplacementFaultEndsTheProcess(t *testing.T) {
 
 			r.set("2026-07-01T05:59:40Z")
 			close(proceed)
-			<-r.clock.dead
+			if !waitDailyClockClosed(r.clock.dead, 20*time.Second) {
+				t.Fatal("timed out waiting for scheduler fault exit")
+			}
 			r.stop()
 			if !slices.Equal(exits, []int{1}) {
 				t.Fatalf("exits = %v, want [1]", exits)
