@@ -137,6 +137,8 @@
       "closedAt": "Closed at {{time}}",
       "open": "OPEN",
       "openClosesAt": "OPEN — closes at {{time}}",
+      "closeStillOpen": "Close requested · still reporting open",
+      "closeWaiting": "Close requested · waiting for the valve to report",
       "openQueued": "Open queued",
       "waitingForUplink": "waiting for the valve to report (≈ {{minutes}} min)"
     },
@@ -161,7 +163,7 @@
     "actionClose": "Close",
     "failedToOpen": "Failed to open valve",
     "removeDeviceTitle": "Remove device",
-    "quickActionNote": "Queue a one-off open or close for seconds, minutes, or hours.",
+    "quickActionNote": "This opens the valve for the selected time. To close the valve, use “{{closeButton}}” in valve settings.",
     "seconds": "seconds",
     "minutes": "minutes",
     "hours": "hours",

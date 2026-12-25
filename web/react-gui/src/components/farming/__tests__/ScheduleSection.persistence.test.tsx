@@ -1,5 +1,6 @@
 import '@testing-library/jest-dom/vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { ScheduleSection } from '../ScheduleSection';
 import { irrigationZonesAPI } from '../../../services/api';
@@ -86,5 +87,49 @@ describe('ScheduleSection persistence', () => {
     expect(screen.queryByDisplayValue('30')).not.toBeInTheDocument();
     rerender(<ScheduleSection zoneId={7} zoneName="Test" openRequest={1} />);
     expect(await screen.findByDisplayValue('30')).toBeInTheDocument();
+  });
+
+  // The stored numbers are distinct so that each display value names one field.
+  const openWith = async (metric: string) => {
+    vi.mocked(irrigationZonesAPI.updateSchedule).mockClear();
+    vi.mocked(irrigationZonesAPI.getAll).mockResolvedValueOnce(zone({ trigger_metric: metric, threshold_kpa: metric === 'DENDRO' ? 2 : 29.9, duration_minutes: 27, enabled: true }));
+    render(<ScheduleSection zoneId={7} zoneName="Test" />);
+    fireEvent.click((await screen.findAllByRole('button'))[0]);
+  };
+  const saveButton = () => screen.getByRole('button', { name: /schedule\.saveSchedule/i });
+
+  it.each([
+    ['SWT_1', '27', 'duration_minutes'],
+    ['DENDRO', '27', 'duration_minutes'],
+    ['SWT_1', '29.9', 'threshold_kpa'],
+  ])('replaces a cleared %s field showing %s with exactly 40 and saves %s 40', async (metric, shown, field) => {
+    const user = userEvent.setup();
+    await openWith(metric);
+    const input = await screen.findByDisplayValue(shown) as HTMLInputElement;
+    await user.clear(input);
+    // A browser appends to what the field shows; user-event keeps its own text and hides "040".
+    for (const digit of '40') fireEvent.change(input, { target: { value: input.value + digit } });
+    expect(input.value).toBe('40');
+    await user.click(saveButton());
+    await waitFor(() => expect(irrigationZonesAPI.updateSchedule).toHaveBeenCalledWith(7, expect.objectContaining({ [field]: 40 })));
+  });
+
+  it.each([
+    ['SWT_1', '27', ['0', '241', '10.5']],
+    ['DENDRO', '27', ['0', '241', '10.5']],
+    ['SWT_1', '29.9', ['0', '300.1']],
+  ])('keeps a cleared %s field showing %s empty and saves neither a blank nor %j', async (metric, shown, outOfRange) => {
+    const user = userEvent.setup();
+    await openWith(metric);
+    const input = await screen.findByDisplayValue(shown) as HTMLInputElement;
+    for (const value of ['', ...outOfRange]) {
+      await user.clear(input);
+      if (value) await user.type(input, value);
+      expect(input.value).toBe(value);
+      expect(screen.getByRole('alert')).toHaveTextContent('irrigationPreference.invalidSchedule');
+      expect(saveButton()).toBeDisabled();
+      await user.click(saveButton());
+    }
+    expect(irrigationZonesAPI.updateSchedule).not.toHaveBeenCalled();
   });
 });

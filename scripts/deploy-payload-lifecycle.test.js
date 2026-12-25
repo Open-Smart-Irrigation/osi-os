@@ -1813,9 +1813,9 @@ test('a held boot with an empty DEPLOY-HELD logs the remedy', () => {
   }
 });
 
-// Astra F3: a migration whose pre-migration restore failed its integrity
-// check holds with its own remedy, and the boot shows that one, not "run the
-// deploy again".
+// Astra F3 / #872: a migration or reconciliation whose pre-migration restore
+// was refused or failed its integrity check or publication holds with its own
+// remedy, and the boot shows that one, not "run the deploy again".
 test('a failed restore of the pre-migration copy holds with its own remedy, shown at boot', () => {
   const root = fakeRoot();
   try {
@@ -1825,6 +1825,8 @@ test('a failed restore of the pre-migration copy holds with its own remedy, show
 SWAP_JS=${JSON.stringify(SWAP_JS)}
 export SWAP_ROOT SWAP_JS
 ${swapCallFunction()}
+${deployFunction('hold_failed_restore')}
+prove_hold_stops() { return 0; }
 f() {
 migration_rc=3
 backup_dir=${JSON.stringify(backup)}
@@ -1835,6 +1837,7 @@ ${rc3}
 f || echo RC3_HELD`], { encoding: 'utf8', env: { ...process.env, PATH: `${path.dirname(process.execPath)}:${process.env.PATH}` } });
     assert.match(run.stdout, /RC3_HELD/, run.stderr);
     const line = heldBootLine(root);
+    assert.match(line, /was refused or failed its integrity check or publication/);
     assert.match(line, new RegExp(`check the database, and restore the pre-migration copy kept in ${backup.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i'));
     assert.doesNotMatch(line, /run the deploy again/);
   } finally {

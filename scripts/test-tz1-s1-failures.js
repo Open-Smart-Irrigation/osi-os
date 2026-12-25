@@ -210,7 +210,7 @@ run(__filename, {}, (test) => {
         },
       }));
       const late = Date.parse(FIRST) + 3 * HOUR;
-      rig.clock.set(late);
+      rig.clock.stall(late - rig.clock.now());
       await rig.clock.advanceTo(late);
       undo();
       Math.floor = floor;

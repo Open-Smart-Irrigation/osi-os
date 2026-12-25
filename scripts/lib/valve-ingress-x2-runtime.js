@@ -12,7 +12,7 @@ const {createRequire}=require('node:module');
 const { environment, normalize, FixedDate } = require('./valve-ingress-x2-harness');
 const { baseline, allCases, ROOT } = require('../test-valve-ingress-x2-parity');
 const nativeCases=[...allCases,...require('./valve-ingress-x2-additive-cases').cases()];
-const { adaptFlows, entryBridge, DIAGNOSTICS, comparable } = require('./valve-ingress-x2-adapters');
+const { adaptFlows, entryBridge, DIAGNOSTICS, comparable, expectedIngress } = require('./valve-ingress-x2-adapters');
 const turns = async () => { await new Promise(setImmediate); await new Promise(setImmediate); };
 async function main() {
   const writeEvidence=require('./valve-ingress-x2-evidence').createEvidenceWriter('X2_EVIDENCE');
@@ -166,8 +166,8 @@ async function main() {
           active=null;
         }
         if(control==='returned-auth') console.log('returned-auth control: one 401 per receiver on output 2, zero Catch deliveries');
-        assert.deepEqual(comparable(results.after,tc.name),comparable(results.before,tc.name),`X2 native differential ${profile}/${tc.name}${control?' control='+control:''}`);
-        if(!control)assert.deepEqual(comparable(results.fallback,tc.name),comparable(results.before,tc.name),'X2 native fallback differential '+profile+'/'+tc.name);
+        assert.deepEqual(comparable(results.after,tc.name),comparable(expectedIngress(results.before, tc),tc.name),`X2 native differential ${profile}/${tc.name}${control?' control='+control:''}`);
+        if(!control)assert.deepEqual(comparable(results.fallback,tc.name),comparable(expectedIngress(results.before, tc),tc.name),'X2 native fallback differential '+profile+'/'+tc.name);
         evidence.push({profile,case:tc.name,...results});
       }
     }

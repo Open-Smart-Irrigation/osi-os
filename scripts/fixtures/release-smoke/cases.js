@@ -52,10 +52,10 @@ exports.run = async function(h) {
   }
   const commands=[
     {id:'close',method:'POST',url:e=>'/api/valve/'+e,body:{action:'CLOSE'},port:1,hex:'30'},
-    {id:'close-duration',method:'POST',url:e=>'/api/valve/'+e,body:{action:'CLOSE_FOR_DURATION',duration_minutes:2},port:2,hex:'4002'},
+    {id:'close-duration',method:'POST',url:e=>'/api/valve/'+e,body:{action:'CLOSE_FOR_DURATION',duration_minutes:2},refused:true},
     {id:'open-duration',method:'POST',url:e=>'/api/valve/'+e,body:{action:'OPEN_FOR_DURATION',duration_minutes:2},port:2,hex:'4102'},
     {id:'interval',method:'PUT',url:e=>'/api/devices/'+e+'/strega/interval',body:{closedMinutes:10,openedMinutes:2},port:11,hex:'000a0002'},
-    {id:'timed-close',method:'PUT',url:e=>'/api/devices/'+e+'/strega/timed-action',body:{action:'CLOSE',unit:'MINUTES',amount:2},port:2,hex:'4002'},
+    {id:'timed-close',method:'PUT',url:e=>'/api/devices/'+e+'/strega/timed-action',body:{action:'CLOSE',unit:'MINUTES',amount:2},refused:true},
     {id:'magnet',method:'PUT',url:e=>'/api/devices/'+e+'/strega/magnet',body:{enabled:true},port:22,hex:'31'},
     {id:'partial-close',method:'PUT',url:e=>'/api/devices/'+e+'/strega/partial-opening',body:{action:'CLOSE',percentage:50},port:27,hex:'3032'},
     {id:'flushing',method:'PUT',url:e=>'/api/devices/'+e+'/strega/flushing',body:{returnPosition:'CLOSE',percentage:50},port:28,hex:'3032'},
@@ -63,6 +63,16 @@ exports.run = async function(h) {
   for(const c of commands) {
     await test('command-accepted:'+c.id,async(check,e,recheck)=>{
       const eui=(await device());const r=await h.http(c.method,c.url(eui),c.body,token);
+      if(c.refused) {
+        httpCheck(check,r,400);
+        check('reason',r.json?.code==='timed_close_not_allowed',r.json);
+        const unchanged=async()=>{
+          e.radio=radio(eui);e.stored=await logs(eui);
+          check('radio',e.radio.length===0,e.radio);
+          check('stored',e.stored.length===0,e.stored);
+        };
+        await unchanged();recheck(unchanged);return;
+      }
       await waitFor(async()=>(await logs(eui)).length>0);
       httpCheck(check,r,202);
       const action={close:'CLOSE','close-duration':'CLOSE_FOR_DURATION','open-duration':'OPEN_FOR_DURATION',interval:'SET_INTERVAL','timed-close':'TIMED_ACTION',magnet:'SET_MAGNET_MODE','partial-close':'SET_PARTIAL_OPENING 50%',flushing:'SET_FLUSHING 50% -> CLOSE'}[c.id];
@@ -75,7 +85,7 @@ exports.run = async function(h) {
     });
     await test('command-refused:'+c.id,async(check,e,recheck)=>{
       const eui=(await device('KIWI_SENSOR'));const before=JSON.stringify((await row(eui)));
-      const r=await h.http(c.method,c.url(eui),c.body,token);httpCheck(check,r,409);
+      const r=await h.http(c.method,c.url(eui),c.body,token);httpCheck(check,r,c.refused?400:409);
       await h.sleep(120);
       e.radio=radio(eui);check('radio',e.radio.length===0,e.radio);
       check('stored',(await logs(eui)).length===0&&before===JSON.stringify((await row(eui))),(await row(eui)));
@@ -186,7 +196,7 @@ exports.run = async function(h) {
   });
   for(const id of ['close-duration','timed-close','flushing']) {
     await test('open-after:'+id,async(check,e)=>{
-      const c=commands.find(c=>c.id===id),eui=(await device());httpCheck(check,await h.http(c.method,c.url(eui),c.body,token),202,'initial-http');
+      const c=commands.find(c=>c.id===id),eui=(await device());httpCheck(check,await h.http(c.method,c.url(eui),c.body,token),c.refused?400:202,'initial-http');
       const serviceFrame={fn:'enqueue',port:c.port,hex:c.hex,expiresAt:null};
       const beforeCount=(await expectations(eui)).length;(await age(h,eui,3*24*60));
       const reportCount=async()=>(await h.sql('SELECT COUNT(*) n FROM device_data WHERE deveui=?',eui))[0].n;
@@ -197,17 +207,17 @@ exports.run = async function(h) {
       check('closed-state',await reportApplied(),{device:await row(eui),reports:await reportCount()});
       httpCheck(check,await open(eui),202,'open-http');e.stored=(await records(eui));e.radio=radioCalls(eui);
       check('stored',e.stored.length===beforeCount+1&&openRecords(e.stored).length===1,recordSummary(e.stored));
-      check('radio',isDeepStrictEqual(e.radio,[serviceFrame,OPEN_FRAME]),e.radio);
+      check('radio',isDeepStrictEqual(e.radio,c.refused?[OPEN_FRAME]:[serviceFrame,OPEN_FRAME]),e.radio);
     });
     // The open right behind the service command: no ageing and no report in between. The call
     // list is the service frame and the open, with no flush between them, as in v0.8.1.
     await test('open-at-once-after:'+id,async(check,e)=>{
-      const c=commands.find(c=>c.id===id),eui=(await device());httpCheck(check,await h.http(c.method,c.url(eui),c.body,token),202,'initial-http');
+      const c=commands.find(c=>c.id===id),eui=(await device());httpCheck(check,await h.http(c.method,c.url(eui),c.body,token),c.refused?400:202,'initial-http');
       const serviceFrame={fn:'enqueue',port:c.port,hex:c.hex,expiresAt:null};
       const beforeCount=(await expectations(eui)).length;
       httpCheck(check,await open(eui),202,'open-http');e.stored=(await records(eui));e.radio=radioCalls(eui);
       check('stored',e.stored.length===beforeCount+1&&openRecords(e.stored).length===1,recordSummary(e.stored));
-      check('radio',isDeepStrictEqual(e.radio,[serviceFrame,OPEN_FRAME]),e.radio);
+      check('radio',isDeepStrictEqual(e.radio,c.refused?[OPEN_FRAME]:[serviceFrame,OPEN_FRAME]),e.radio);
     });
   }
   for(const operation of ['assign','remove','delete-device','delete-zone']) {

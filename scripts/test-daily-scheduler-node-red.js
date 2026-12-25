@@ -12,7 +12,7 @@ const { spawnSync, execFileSync } = require('node:child_process');
 const { cases: baseCases } = require('./lib/daily-scheduler-cases');
 const { additionalCases, nativeBoundaryCases } = require('./lib/daily-scheduler-additional-cases');
 const cases = () => [...baseCases(), ...additionalCases(), ...nativeBoundaryCases()];
-const { PROFILES, ROOT, dependencies, normalize } = require('./lib/daily-scheduler-harness');
+const { PROFILES, ROOT, dependencies, normalize, completeSoil, legacyView } = require('./lib/daily-scheduler-harness');
 const { runtimeConfig } = require('./lib/release-smoke-runtimes');
 const legacy = require('./fixtures/daily-scheduler/legacy-nodes.json');
 const adapters = require('./fixtures/daily-scheduler/adapters.json');
@@ -155,7 +155,7 @@ async function child(profile, variant, output, negative) {
           close(cb){active.deps.trace.push(['real-scope-close']);cb();}
         }};
       }
-      const input = structuredClone(c.msg); input._msgid ||= 'x1-native';
+      const input = structuredClone(c.msg); input._msgid ||= 'x1-native'; completeSoil(c, input);
       if (['decode', 'validate', 'upsert'].includes(c.entry)) input.res = {};
       const settled = new Promise((resolve, reject) => { done = resolve; timeout = setTimeout(() => reject(new Error('native completion timeout: ' + c.name)), 3000); });
       RED.nodes.getNode(c.id).receive(input);
@@ -164,7 +164,7 @@ async function child(profile, variant, output, negative) {
       // through the event loop before any observations are compared.
       for(let drain=0;drain<8;drain++)await immediate();
       const trace = active.deps.trace.filter(t => !(t[0] === 'require' && t[1] === 'daily-scheduler'));
-      results[c.name] = normalize(clean({ ...state, trace }));
+      results[c.name] = legacyView(normalize(clean({ ...state, trace })), c, profile, trace);
     }
     createExclusive(output, results);
   } finally {

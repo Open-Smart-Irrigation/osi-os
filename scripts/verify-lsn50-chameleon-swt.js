@@ -162,7 +162,8 @@ function tableColumns(dbPath, tableName) {
     { payload: { zone_id: 1, trigger_metric: 'SWT_AVG' } },
     { error(message) { throw new Error(message); } }, { get() {} }, loader);
   const cutoff = query.topic.match(/dd\.recorded_at >= '([^']+)'/)[1];
-  assert.strictEqual(query.topic, require(path.join(nodeRedRoot, 'osi-scheduler-mean-query')).buildSwtMeanQuery('SWT_AVG', 1, cutoff));
+  const last = query.topic.match(/recorded_at > '([^']+)'/)[1];
+  assert.strictEqual(query.topic, require(path.join(nodeRedRoot, 'osi-scheduler-mean-query')).buildSwtMeanQuery('SWT_AVG', 1, cutoff, last));
   assert(loads.includes('scheduler-mean-query'), 'real SWT query helper reached');
   if (queryNode.func.includes("require('daily-scheduler')")) assert(loads.includes('daily-scheduler'), 'staged scheduler reached');
   console.log('scheduler query reached: ' + loads.join(' -> '));

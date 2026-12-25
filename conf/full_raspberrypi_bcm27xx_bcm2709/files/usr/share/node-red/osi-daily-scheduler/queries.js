@@ -1,5 +1,27 @@
 'use strict';
 // Legacy query construction; SWT eligibility SQL remains in scheduler-mean-query.
+const { performance } = require('node:perf_hooks');
+
+// #890: wall time paired with process uptime, which a clock correction does not
+// move. The tolerance is the one osi-irrigation-policy/clock.js uses.
+const CLOCK_TOLERANCE_MS = 5000;
+const SOIL_WINDOW_MS = 60 * 60 * 1000;
+
+function readClockPair(Date = globalThis.Date) {
+  return { wallMs: Date.now(), uptimeMs: performance.now() };
+}
+
+// Milliseconds the wall clock gained on uptime since `pair`.
+function clockShiftMs(pair, Date = globalThis.Date) {
+  const now = readClockPair(Date);
+  return (now.wallMs - pair.wallMs) - (now.uptimeMs - pair.uptimeMs);
+}
+
+// Unusable times count as corrected.
+function clockCorrected(pair, Date = globalThis.Date) {
+  return !(Math.abs(clockShiftMs(pair, Date)) <= CLOCK_TOLERANCE_MS);
+}
+
 function buildZonesQuery(msg, { env, node, osiLib, crypto, osiDb, global, Date = globalThis.Date } = {}) {
 
 
@@ -109,13 +131,18 @@ if (!meanQuery.ok) { node.error("scheduler-mean-query unavailable: " + meanQuery
 // Keep zone context for downstream nodes
 msg.zone = z;
 
-// Build ISO cutoff in JS to match recorded_at format exactly
-const cutoffIso = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+// decide() judges the readings against this time and looks for a clock
+// correction since.
+msg._soilClock = readClockPair(Date);
 
-msg.topic = meanQuery.value.buildSwtMeanQuery(metric, zoneId, cutoffIso);
+// Build ISO bounds in JS to match recorded_at format exactly
+const cutoffIso = new Date(msg._soilClock.wallMs - SOIL_WINDOW_MS).toISOString();
+const lastIso = new Date(msg._soilClock.wallMs + CLOCK_TOLERANCE_MS).toISOString();
+
+msg.topic = meanQuery.value.buildSwtMeanQuery(metric, zoneId, cutoffIso, lastIso);
 
 return msg;
 
 }
 
-module.exports = { buildZonesQuery, buildMeanQuery };
+module.exports = { buildZonesQuery, buildMeanQuery, readClockPair, clockShiftMs, clockCorrected, CLOCK_TOLERANCE_MS, SOIL_WINDOW_MS };

@@ -104,12 +104,14 @@ async function schedule(profile, db, metric) {
   const query = build({ payload: zone });
   assert.deepEqual(errors, []);
   const row = { ...db.prepare(query.topic).get() };
-  // The module on its own, with the node's cutoff, reads the same row.
+  // The module on its own, with the node's bounds, reads the same row.
   const cutoffIso = query.topic.match(/dd\.recorded_at >= '([^']+)'/)[1];
-  const direct = meanQueryModule(profile).buildSwtMeanQuery(metric, 1, cutoffIso);
+  const lastIso = query.topic.match(/recorded_at > '([^']+)'/)[1];
+  assert.equal(Date.parse(lastIso) - Date.parse(cutoffIso), 3605000, 'an hour before to 5 s after the query');
+  const direct = meanQueryModule(profile).buildSwtMeanQuery(metric, 1, cutoffIso, lastIso);
   assert.equal(direct, query.topic, 'the node sends the module query unchanged');
   assert.deepEqual({ ...db.prepare(direct).get() }, row);
-  const { result } = await executeFunction(loadNode(DECISION_ID, flowsPath), { msg: { payload: [row], zone: query.zone }, db });
+  const { result } = await executeFunction(loadNode(DECISION_ID, flowsPath), { msg: { ...query, payload: [row] }, db });
   return { row, result };
 }
 
@@ -286,6 +288,9 @@ for (const profile of Object.keys(PROFILES)) {
     }
     for (const bad of ['2026-11-09 09:00:00', '2026-11-09T09:00:00Z', "2026-11-09T09:00:00.000Z' OR 1=1 --", null, Date.parse(cutoff)]) {
       assert.throws(() => buildSwtMeanQuery('SWT_1', 1, bad), TypeError, String(bad));
+    }
+    for (const bad of ['2026-11-09T10:00:05Z', "2026-11-09T10:00:05.000Z' OR 1=1 --", null, Date.parse(cutoff)]) {
+      assert.throws(() => buildSwtMeanQuery('SWT_1', 1, cutoff, bad), TypeError, String(bad));
     }
     const sql = buildSwtMeanQuery('SWT_1', 7, cutoff);
     assert.match(sql, /WHERE ds\.irrigation_zone_id = 7\n/);

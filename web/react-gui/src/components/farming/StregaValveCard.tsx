@@ -142,6 +142,8 @@ export function getStregaTargetIntent(device: Device, rows: IrrigationActuation[
 
   const row = latestActuationForDevice(device.deveui, rows);
   if (!row) return null;
+  // A plain CLOSE has its own feedback. Its projected opening timeout is meaningless.
+  if (row.commandedDurationSeconds === 0) return null;
   if (RESOLVED_ACTUATION_STATUSES.has(row.status)) return null;
   if (row.status === 'RUNNING') return 'acknowledged';
   if (row.status === 'PENDING_OPEN') return 'pending';
@@ -221,9 +223,34 @@ export function getStregaActuationFeedback(
   timeZone?: string | null,
   t: Translate = defaultTranslate,
   language?: string | null,
+  device?: Device,
 ): ValveActuationFeedback | null {
   const row = latestActuationForDevice(deviceEui, rows);
   if (!row) return null;
+
+  if (row.commandedDurationSeconds === 0) {
+    const credited = row.observedCloseAt && row.reconciliationState === 'OBSERVED_CLOSED';
+    if (credited && device?.current_state === 'OPEN') return null;
+    if (row.status === 'CANCELLED') return null;
+    if (!credited && row.status === 'COMMAND_FAILED') {
+      if (device && hasNewerDeviceObservationThan(device, row.commandAppliedAt ?? row.commandedAt)) return null;
+      return { tone: 'queued', label: t('irrigationOutcomes.status.COMMAND_FAILED', { defaultValue: 'Command failed' }), detail: null };
+    }
+    if (device?.current_state === 'OPEN' && hasNewerDeviceObservationThan(device, row.commandedAt)) {
+      return {
+        tone: 'queued',
+        label: t('stregaValve.actuationFeedback.closeStillOpen', { defaultValue: 'Close requested · still reporting open' }),
+        detail: null,
+      };
+    }
+    if (!credited) {
+      return {
+        tone: 'queued',
+        label: t('stregaValve.actuationFeedback.closeWaiting', { defaultValue: 'Close requested · waiting for the valve to report' }),
+        detail: null,
+      };
+    }
+  }
 
   if (row.observedCloseAt || row.status === 'COMPLETED') {
     const closedAt = formatTimeOnly(row.observedCloseAt, timeZone, language);
@@ -321,7 +348,6 @@ const ConfigPanel: React.FC<{
   const [openedIntervalInput, setOpenedIntervalInput] = useState('2');
   const [tamperDisabled, setTamperDisabled] = useState(false);
   const [modelInput, setModelInput] = useState<StregaModel>(normaliseStregaModel(device.strega_model) ?? 'STANDARD');
-  const [timedAction, setTimedAction] = useState<'OPEN' | 'CLOSE'>('OPEN');
   const [timedUnit, setTimedUnit] = useState<TimedActionUnit>('minutes');
   const [timedAmountInput, setTimedAmountInput] = useState('');
   const [magnetEnabled, setMagnetEnabled] = useState(false);
@@ -467,24 +493,24 @@ const ConfigPanel: React.FC<{
       return;
     }
 
-    if (refusedWhileHeld(timedAction === 'OPEN')) return;
+    if (refusedWhileHeld(true)) return;
     begin('timed');
     setError(null);
     setInfo(null);
     try {
       await stregaAPI.setTimedAction(device.deveui, {
-        action: timedAction,
+        action: 'OPEN',
         unit: timedUnit,
         amount,
       });
       setInfo(t('stregaValve.timedActionPending', {
-        action: timedAction === 'OPEN' ? 'Open' : 'Close',
+        action: t('stregaValve.actionOpen'),
         amount,
         unit: timedUnit,
       }));
       onUpdate();
     } catch (err: any) {
-      if (!reportedNoAnswer(err, timedAction === 'OPEN')) setError(getApiMessage(err, t('stregaValve.failedTimedAction')));
+      if (!reportedNoAnswer(err, true)) setError(getApiMessage(err, t('stregaValve.failedTimedAction')));
     } finally {
       end();
     }
@@ -579,21 +605,9 @@ const ConfigPanel: React.FC<{
         <section className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3">
           <p className="text-[var(--text)] text-sm font-semibold">{t('stregaValve.quickAction', { defaultValue: 'Quick timed action' })}</p>
           <p className="text-[var(--text-tertiary)] text-xs mt-1">
-            {t('stregaValve.quickActionNote')}
+            {t('stregaValve.quickActionNote', { closeButton: tv('settingsDialog.closeValve') })}
           </p>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mt-3">
-            <select
-              value={timedAction}
-              disabled={busyAction === 'timed'}
-              onChange={(event) => edit(setTimedAction)(event.target.value as 'OPEN' | 'CLOSE')}
-              className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text)]"
-            >
-              {/* M-3: action verbs ("Open"/"Close" the valve now), not the status-word keys
-                  (stregaValve.open/closed = "OUVERTE"/"FERMÉE" in fr) -- this dropdown picks
-                  an action to queue, not a state to display. */}
-              <option value="OPEN">{t('stregaValve.actionOpen')}</option>
-              <option value="CLOSE">{t('stregaValve.actionClose')}</option>
-            </select>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-3">
             <input
               type="number"
               min={1}
@@ -617,11 +631,11 @@ const ConfigPanel: React.FC<{
               <option value="hours">{t('stregaValve.hours')}</option>
             </select>
           </div>
-          {confirmAction === 'timed' ? confirmRow('timed', applyTimedAction, timedAction === 'OPEN', t('stregaValve.applyingTimedAction')) : (
+          {confirmAction === 'timed' ? confirmRow('timed', applyTimedAction, true, t('stregaValve.applyingTimedAction')) : (
             <button
               type="button"
               onClick={() => arm('timed', validAmount(timedAmountInput, MAX_STREGA_TIMED_ACTION_AMOUNT), t('stregaValve.invalidTimedAction'))}
-              disabled={busyAction !== null || (timedAction === 'OPEN' && openHeld)}
+              disabled={busyAction !== null || openHeld}
               className="mt-3 w-full rounded-lg bg-[var(--primary)] px-3 py-2 text-sm font-semibold text-[var(--on-primary)] transition-colors hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
             >
               {t('stregaValve.applyTimedAction')}
@@ -888,7 +902,9 @@ export const StregaValveCard: React.FC<StregaValveCardProps> = ({
   const displayedState = getDisplayedStregaState(device);
   const isOpen = displayedState === 'OPEN';
   const isUnknown = displayedState === 'UNKNOWN';
-  const actuationFeedback = getStregaActuationFeedback(device.deveui, irrigationActuations, timeZone, t as Translate, i18n?.language);
+  const actuationFeedback = getStregaActuationFeedback(
+    device.deveui, irrigationActuations, timeZone, t as Translate, i18n?.language, device,
+  );
   const hasActiveActuation = hasActiveValveActuation(device);
   // The intent line only makes sense while there is a commanded target to explain; once it's
   // shown, classify it with the same ACK-path vocabulary as the actuation badge below it.

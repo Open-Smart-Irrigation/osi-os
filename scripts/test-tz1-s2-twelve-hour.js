@@ -10,6 +10,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { createRequire } = require('node:module');
 const { DatabaseSync } = require('node:sqlite');
 const { ROOT, PROFILES, execute } = require('./lib/daily-scheduler-harness');
 const { cases } = require('./lib/daily-scheduler-cases');
@@ -105,7 +106,10 @@ for (const profile of PROFILES) {
     });
 
     test(`T6 ${profile} ${metric}: 12 h, future, malformed and absent water`, () => {
-      const values = [iso(NOW - 12 * HOUR), iso(NOW - 48 * HOUR), iso(NOW + 1), iso(NOW + 48 * HOUR), 'not-a-date', '', null];
+      // A far-future time stops a soil decision while the clock is unconfirmed (#890).
+      const future = afterWatering(profile, metric, iso(NOW + 48 * HOUR));
+      assert.equal(future.reason, metric === 'SWT' ? 'clock_behind_last_watering' : 'scheduler_dendro');
+      const values = [iso(NOW - 12 * HOUR), iso(NOW - 48 * HOUR), iso(NOW + 1), 'not-a-date', '', null];
       for (const last of values) {
         const out = afterWatering(profile, metric, last);
         assert.deepEqual([out.watered, out.action], [true, 'IRRIGATE'], 'last_triggered_at ' + last);
@@ -128,7 +132,7 @@ for (const profile of PROFILES) {
   }
 
   test(`T6 ${profile}: a wet SWT zone does not water, whatever the last watering`, () => {
-    for (const last of [null, 'not-a-date', iso(NOW - HOUR), iso(NOW - 48 * HOUR), iso(NOW + HOUR)]) {
+    for (const last of [null, 'not-a-date', iso(NOW - HOUR), iso(NOW - 48 * HOUR), iso(NOW + 1000)]) {
       const out = afterWatering(profile, 'SWT', last, true, { kpa: 29 });
       assert.deepEqual([out.watered, out.reason], [false, 'below_threshold'], String(last));
       assert.equal('last_triggered_at' in out.payload, false);
@@ -219,7 +223,8 @@ function mutant(find, replace) {
   const source = fs.readFileSync(path.join(moduleRoot(PROFILES[0]), 'osi-daily-scheduler/decision.js'), 'utf8');
   assert.equal(source.split(find).length, 2, 'mutation target: ' + find);
   const module = { exports: {} };
-  new Function('module', source.replace(find, () => replace))(module);
+  const load = createRequire(path.join(moduleRoot(PROFILES[0]), 'osi-daily-scheduler/decision.js'));
+  new Function('module', 'require', source.replace(find, () => replace))(module, load);
   return { ...shipped(PROFILES[0]), decide: module.exports.decide };
 }
 const wateredAt = (mod, metric, last, when, flag = true) =>
@@ -247,7 +252,7 @@ test('controls: each mutation changes the outcome its T6 case asserts', () => {
     const twelve = [iso(NOW - 12 * HOUR), iso(NOW)];
     assert.equal(wateredAt(real, metric, ...twelve), true);
     assert.equal(wateredAt(inclusive, metric, ...twelve), false);
-    const future = [iso(NOW + HOUR), iso(NOW)];
+    const future = [iso(NOW + 1000), iso(NOW)];
     assert.equal(wateredAt(real, metric, ...future), true);
     assert.equal(wateredAt(futureSkips, metric, ...future), false);
   }

@@ -130,6 +130,8 @@
       "closedAt": "Ggangwe ku {{time}}",
       "open": "GGULE",
       "openClosesAt": "GGULE — ejja kuggalwa ku {{time}}",
+      "closeStillOpen": "Close requested · still reporting open",
+      "closeWaiting": "Close requested · waiting for the valve to report",
       "openQueued": "Okuggulawo kulindiridde",
       "waitingForUplink": "nkulinda bbomba okuwa alipoota (≈ {{minutes}} min)"
     },
@@ -161,7 +163,7 @@
     "actionClose": "Close",
     "failedToOpen": "Failed to open valve",
     "removeDeviceTitle": "Remove device",
-    "quickActionNote": "Queue a one-off open or close for seconds, minutes, or hours.",
+    "quickActionNote": "This opens the valve for the selected time. To close the valve, use “{{closeButton}}” in valve settings.",
     "seconds": "seconds",
     "minutes": "minutes",
     "hours": "hours",

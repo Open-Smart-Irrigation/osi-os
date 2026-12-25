@@ -1,11 +1,12 @@
 'use strict';
 const { createRequire } = require('node:module');
+const { readClockPair, clockShiftMs, clockCorrected } = require('./queries');
 
 // ── Module-level state ────────────────────────────────────────────────────────
 let _gen              = 0;    // incremented on cancel; invalidates pending async calls
 let _owner            = null; // inject node holding the task
 let _task             = null; // CronosTask in use
-let _poll             = null; // setInterval handle (60 s zone re-read + write retry)
+let _poll             = null; // setInterval handle (60 s clock check + zone re-read + write retry)
 let _zone             = null; // timezone string in use (null = process zone)
 let _wantedZone       = null; // timezone last read from app_settings.gateway_timezone
 let _firstAt          = null; // Date of first new-zone fire (zone-change flag comparison)
@@ -17,6 +18,8 @@ let _armFailed        = false;// the current failed arm has logged its error
 let _flushRow         = null; // writes the pending row for the current owner
 let _polling          = false;// prevent overlapping poll ticks
 let _RED              = null; // cached RED runtime reference
+let _clock            = null; // wall time and uptime at ownership or the last correction
+let _rearm            = false;// arm again in the settings in use, without reading them
 
 const ARM_READ_RETRIES = 12;   // with the wait below: 60 s of retries at boot
 const ARM_READ_WAIT_MS = 5000;
@@ -64,6 +67,7 @@ function cancel() {
   _writeRetry   = null;
   _armFailed    = false;
   _flushRow     = null;
+  _rearm        = false;
   // _armingGeneration is intentionally not reset here; the gen increment makes
   // any in-flight armAsync stale and the finally guard handles cleanup.
 }
@@ -183,9 +187,11 @@ async function readSavedZone(db, inUse) {
   } catch (_e) { return inUse; }
 }
 
-// What the inject emits; B, the first new-zone check, carries the flag.
+// What the inject emits; B, the first new-zone check, carries the flag, once.
 function runMessage(tsMs) {
-  return _firstAt instanceof Date && tsMs === _firstAt.getTime()
+  const first = _firstAt instanceof Date && tsMs === _firstAt.getTime();
+  if (first) _firstAt = null;
+  return first
     ? { payload: null, _zoneChangeCheck: true }
     : { payload: null };
 }
@@ -207,9 +213,39 @@ function acquireDb(osiLib) {
   return null;
 }
 
+// ── Clock correction (#890) ───────────────────────────────────────────────────
+
+// The check due at `droppedMs` is dropped without a catch-up, and times count
+// from now on. Pending zone edits stay pending. If the dropped check was the
+// first in a new zone, the next one takes its place.
+function acceptCorrectedClock(node, droppedMs) {
+  const shiftMs = Math.round(clockShiftMs(_clock));
+  _clock = readClockPair();
+  node.warn('F-TZ-1: gateway clock corrected by ' + shiftMs / 1000 + ' s, next check moves to the next 06:00');
+  if (!(_firstAt instanceof Date) || _firstAt.getTime() !== droppedMs) return;
+  let next = null;
+  try { next = next0600(_zone, new Date(_clock.wallMs)); } catch (_e) { void _e; }
+  if (!next || !validFuture(next, _clock.wallMs) || next.getTime() === droppedMs) return;
+  _firstAt    = next;
+  _writeRetry = { zone: _zone, firstAt: next };
+  if (_flushRow) setImmediate(_flushRow);
+}
+
+// Replace the running task, or retry when that failed. Its old callback does
+// nothing from here on. Without reads, armAsync runs to its end in this call.
+// Never call this inside the timer pass shared with the other injects.
+function rearm(injectNode, genAtStart, node, osiLib, dbRef) {
+  const old = _task;
+  _task  = null;
+  _rearm = true;
+  if (old) old.stop();
+  armAsync(injectNode, genAtStart, node, osiLib, dbRef)
+    .catch(e => armError(node, 'F-TZ-1: arm error: ' + (e && e.message || e)));
+}
+
 // ── armAsync ──────────────────────────────────────────────────────────────────
 
-async function armAsync(injectNode, genAtStart, node, osiLib, dbRef, baseMsAtOwnership) {
+async function armAsync(injectNode, genAtStart, node, osiLib, dbRef) {
   // Single-flight: prevent concurrent arms for the same generation
   if (_armingGeneration === genAtStart) return;
   _armingGeneration = genAtStart;
@@ -236,8 +272,10 @@ async function armAsync(injectNode, genAtStart, node, osiLib, dbRef, baseMsAtOwn
     if (!guardOwner()) return;
 
     // Read the row, retrying for 60 s; then arm in the process zone as main does.
-    let stored = { zone: null, firstAt: null };
-    for (let attempt = 1; ; attempt++) {
+    // After a clock correction the settings in use stay, and nothing is read.
+    const rearming = _rearm;
+    let stored = { zone: rearming ? _zone : null, firstAt: null };
+    for (let attempt = 1; !rearming; attempt++) {
       if (!dbRef.db) dbRef.db = acquireDb(osiLib);
       try {
         stored = await readStoredRow(dbRef.db);
@@ -256,7 +294,7 @@ async function armAsync(injectNode, genAtStart, node, osiLib, dbRef, baseMsAtOwn
     if (stored.firstAt) { _firstAt = stored.firstAt; _last = stored.firstAt; }
 
     // Read the saved zone too, so a run seconds after boot can change over.
-    const wanted = dbRef.db ? await readSavedZone(dbRef.db, stored.zone) : stored.zone;
+    const wanted = rearming ? _wantedZone : dbRef.db ? await readSavedZone(dbRef.db, stored.zone) : stored.zone;
     if (!guardOwner()) return;
 
     _zone       = stored.zone;
@@ -265,21 +303,31 @@ async function armAsync(injectNode, genAtStart, node, osiLib, dbRef, baseMsAtOwn
     // Compute target for late-run check relative to ownership time (not now)
     let targetMs = NaN;
     try {
-      const tgt = next0600(_zone, new Date(baseMsAtOwnership));
+      const tgt = next0600(_zone, new Date(_clock.wallMs));
       if (tgt instanceof Date) targetMs = tgt.getTime();
     } catch (_e) { void _e; }
+    // Corrected during the reads: no late run for that target.
+    if (clockCorrected(_clock)) { acceptCorrectedClock(node, targetMs); targetMs = NaN; }
 
     let lastRunMs;
     const task = new CronosTask({ nextDate: computeNextDate });
+    // Drop a check found after a correction; arm again outside this call.
+    // start() can run this callback itself, so the late run below goes too.
+    const refuse = tsMs => {
+      targetMs = NaN;
+      acceptCorrectedClock(node, tsMs);
+      setImmediate(() => { if (_task === task) rearm(injectNode, genAtStart, node, osiLib, dbRef); });
+    };
     task.on('run', ts => {
       // Nothing may escape into the timer pass shared with the other injects.
       try {
-        if (_gen !== genAtStart || _owner !== injectNode) return;
+        if (_gen !== genAtStart || _owner !== injectNode || _task !== task) return;
         const RED2 = getREDLib();
         if (!RED2 || RED2.nodes.getNode(injectNode.id) !== injectNode) { cancel(); return; }
         _justFired = true;
         // ts is a number (milliseconds) per cronosjs: this._emit('run', this._timestamp)
         const tsMs = typeof ts === 'number' ? ts : (ts instanceof Date ? ts.getTime() : NaN);
+        if (clockCorrected(_clock)) { _justFired = false; refuse(tsMs); return; }
         lastRunMs = tsMs;
         injectNode.send(runMessage(tsMs));
       } catch (e) {
@@ -309,6 +357,7 @@ async function armAsync(injectNode, genAtStart, node, osiLib, dbRef, baseMsAtOwn
       return;
     }
     _armFailed = false;
+    _rearm = false;
 
     const nextCheck = task.nextRun;
     const nextCheckStr = nextCheck instanceof Date ? nextCheck.toISOString() : '(unknown)';
@@ -319,6 +368,7 @@ async function armAsync(injectNode, genAtStart, node, osiLib, dbRef, baseMsAtOwn
     // crossed 06:00. Catch up only if the boot read or retry missed it.
     if (Number.isFinite(targetMs) && targetMs <= Date.now() &&
         lastRunMs !== targetMs && nextCheck?.getTime() !== targetMs) {
+      if (clockCorrected(_clock)) { refuse(targetMs); return; }
       try { injectNode.send(runMessage(targetMs)); }
       catch (e) { node.error('F-TZ-1: late run send failed: ' + (e && e.message || e)); }
     }
@@ -337,7 +387,15 @@ async function armAsync(injectNode, genAtStart, node, osiLib, dbRef, baseMsAtOwn
 
 // ── pollTick ──────────────────────────────────────────────────────────────────
 
-async function pollTick(injectNode, genAtStart, node, osiLib, dbRef, baseMsAtOwnership) {
+async function pollTick(injectNode, genAtStart, node, osiLib, dbRef) {
+  // Before the overlap guard, so a read that hangs cannot hide a correction or
+  // hold up the retry of a failed re-arm. One attempt per tick; armAsync checks
+  // the inject in the registry first.
+  if (_gen === genAtStart && _owner === injectNode && (_task ? clockCorrected(_clock) : _rearm)) {
+    if (_task) acceptCorrectedClock(node, _task.nextRun?.getTime());
+    rearm(injectNode, genAtStart, node, osiLib, dbRef);
+    if (!_task) return;
+  }
   if (_polling) return;
   if (_gen !== genAtStart || _owner !== injectNode) return;
 
@@ -351,7 +409,7 @@ async function pollTick(injectNode, genAtStart, node, osiLib, dbRef, baseMsAtOwn
 
     // Retry arm if no task running
     if (!_task) {
-      await armAsync(injectNode, genAtStart, node, osiLib, dbRef, baseMsAtOwnership);
+      await armAsync(injectNode, genAtStart, node, osiLib, dbRef);
       return;
     }
 
@@ -399,8 +457,8 @@ function startArm(msg, { node, osiLib } = {}) {
 
   cancel();
 
-  const genAtStart        = ++_gen;
-  const baseMsAtOwnership = Date.now();
+  const genAtStart = ++_gen;
+  _clock = readClockPair();
   _owner = injectNode;
 
   // Claim the cronjob slot BEFORE the first await (InjectNode.close calls stop())
@@ -411,14 +469,14 @@ function startArm(msg, { node, osiLib } = {}) {
   _flushRow = () => writePendingRow(dbRef)
     .catch(e => node.error('F-TZ-1: row write error: ' + (e && e.message || e)));
 
-  // Start poll interval (60 s zone re-read + write retry + arm retry)
+  // Start poll interval (60 s clock check + zone re-read + write retry + arm retry)
   _poll = setInterval(() => {
-    pollTick(injectNode, genAtStart, node, osiLib, dbRef, baseMsAtOwnership)
+    pollTick(injectNode, genAtStart, node, osiLib, dbRef)
       .catch(e => node.error('F-TZ-1: poll error: ' + (e && e.message || e)));
   }, 60000);
 
   // Kick off async arm (errors surfaced via node.error)
-  armAsync(injectNode, genAtStart, node, osiLib, dbRef, baseMsAtOwnership)
+  armAsync(injectNode, genAtStart, node, osiLib, dbRef)
     .catch(e => armError(node, 'F-TZ-1: arm error: ' + (e && e.message || e)));
 }
 

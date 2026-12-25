@@ -8,6 +8,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Changed
+- Quick timed action now only opens the valve for a set time. We removed
+  timed close because the valve could reopen when the timer ended. Use
+  **Close valve now** in valve settings for a plain close. Older clients get
+  a refusal if they ask the gateway for a timed close.
 - On bcm2712 and bcm2709 the 06:00 irrigation check follows the saved gateway time zone (F-TZ-1).
   With no saved zone it stays at 06:00 in the process time zone. A zone change
   takes effect after one more check at the old time, and at the first new-zone
@@ -16,6 +20,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   with `Antarctica/Troll`).
 
 ### Upgrade notes
+- **Before updating**, check each STREGA valve's device queue in ChirpStack.
+  If a timed close is waiting, postpone the update. It can still run after
+  the update and reopen the valve.
+- When a cancel clears the queue, it counts the timed closes it drops.
+  An open or timed close can still run if it leaves the queue between the
+  read and the clearing, even if counted as dropped. If the gateway does
+  not clear the queue, a waiting timed close stays there.
 - **Before the first bcm2712 or bcm2709 upgrade, read each gateway's saved and process time
   zones.** A saved `UTC` on a process zone that is not UTC blocks the upgrade
   until the owner's zone is confirmed. Upgrade and rollback stay outside 02:30
@@ -25,6 +36,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   Runbook: [daily check time zone](docs/operations/daily-check-zone.md).
 
 ### Fixed
+- The 06:00 irrigation check after a clock correction (#890). If the gateway clock
+  jumps by more than 5 seconds, the check moves to the next 06:00 after the
+  corrected time, with no catch-up; a correction past 06:00 can miss that day's
+  watering. Soil checks no longer count readings from the gateway's future. If
+  the clock is not confirmed for this boot and a reading or the last watering
+  lies in the future, the zone is skipped with a reason in irrigation history.
+  A zone already watered on the same UTC day is never watered again by an
+  ordinary check.
+  Dendrometer schedules get the timer correction only. Details:
+  [clock corrections](docs/operations/daily-check-zone.md#clock-corrections).
 - First-boot access point on a Pi 5. The Wi-Fi radio can appear after OpenWrt's
   `wifi config` has run, and `99_config_chirpstack_ap` then found no wireless
   configuration, exited 0 and was deleted, so the gateway kept the stock or an

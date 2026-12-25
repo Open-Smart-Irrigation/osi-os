@@ -9,20 +9,20 @@
 // downlink to the valve - a bare CLOSE must never be sent to a STREGA valve - and it does not
 // close a valve that is already open (owner decision D04).
 //
-// Which actuation (#428): the caller names it (expectationId); a cancel that names none is
-// accepted only while exactly one actuation is active, and refused as ambiguous_actuation
-// otherwise -- it never picks the newest. A named actuation that has already ended is
+// A caller can name an actuation by expectationId. With several active and none
+// named, ordinary cancel needs a unique queued open (onlyQueuedOpen). It never
+// picks the newest. A named actuation that has already ended is
 // refused as actuation_not_active. Both refusals are permanent and change nothing.
 //
-// Which queue items: with a ChirpStack transport (every production entry point passes one)
-// the cancel is a whole-queue flush through dispatch.flushValveQueue, as owner decision
+// Conditional and unclaim paths keep the transport for a whole-queue flush
+// through dispatch.flushValveQueue, as owner decision
 // D19/Q01 = (a) requires: nothing is rebuilt or replayed. The result names the outcome
 // (cancelled / handed_off / already_running / uncertain, see flushForCancel) and returns
 // every other owner the flush touched as structured collateral. Only a proven cancel marks
-// the row CANCELLED or writes devices.target_state. Without a transport (legacy callers and
-// tests) the older #428 read-and-refill path below still applies: the target's open is taken
-// out, plan pushes and configuration are put back in order, other actuations' opens are not
-// put back and are named in droppedOpens, and an unreadable queue is flushed whole.
+// the row CANCELLED or writes devices.target_state. The ordinary read-and-refill path
+// restores plans, settings and plain closes in order. It reports other opens in
+// droppedOpens and timed closes in droppedTimedCloses. If the read fails, it
+// flushes the whole queue without guessing the counts.
 //
 // Behavior note: when there is no active expectation to cancel, this matches the REST
 // route's existing behavior exactly rather than the alternative "flush anyway, succeed
@@ -75,8 +75,8 @@ function openSignatures(durationSeconds) {
   return out;
 }
 
-function itemSignature(item) {
-  if (!item || Number(item.fPort) !== OPEN_FPORT || item.isPending || item.isEncrypted) return null;
+function itemSignature(item, port = OPEN_FPORT) {
+  if (!item || Number(item.fPort) !== port || item.isPending || item.isEncrypted) return null;
   try { return Buffer.from(String(item.data || ''), 'base64').toString('hex'); }
   catch (_) { return null; }
 }
@@ -130,10 +130,10 @@ function droppedOpens(items, removed, active, target, eui, warn) {
   const ids = [];
   let count = 0;
   items.forEach((item, index) => {
-    if (removed(index) && isUnboundedMoveItem(item)) {
+    if (removed(index) && (isPermanentOpen(item) || isUnboundedMoveItem(item))) {
       count += 1;
       warn && warn('[valve-control] cancelActuation: the cancel of ' + target.expectation_id + ' on ' + eui +
-        ' took out a queued partial-opening or flushing downlink (fPort ' + Number(item.fPort) + '); it is not sent');
+        ' took out a queued permanent open, partial-opening or flushing downlink (fPort ' + Number(item.fPort) + '); it is not sent');
       return;
     }
     if (!removed(index) || !isOpenItem(item) || owners.get(index) === target.expectation_id) return;
@@ -175,6 +175,16 @@ async function resolveTarget(db, eui, expectationId) {
   if (cancellable.length === 0) return { error: 'no_active_actuation' };
   if (cancellable.length > 1) return { error: 'ambiguous_actuation', permanent: true, active: cancellable };
   return { target: cancellable[0], active: cancellable };
+}
+
+// A timed close reopens the valve after the dry interval. Match the exact
+// two-byte command with a nonzero duration, only on the timed action port.
+function isQueuedTimedClose(item) {
+  return /^(20|40|80)(?!00)[0-9a-f]{2}$/.test(itemSignature(item));
+}
+
+function isPermanentOpen(item) {
+  return itemSignature(item, 1) === '31';
 }
 
 // An open downlink of any duration: fPort 2, first byte 0x21, 0x41 or 0x81.
@@ -321,7 +331,8 @@ async function flushForCancel({ db, eui, target, transport, now }) {
 
 // Takes the target's open out of the device queue and puts plan pushes and configuration
 // back. Another actuation's open is never queued again: ChirpStack may have sent it after
-// the queue read, and queueing it again would water twice. Each one is reported instead.
+// the queue read, and queueing it again would water twice. A timed close can reopen
+// the valve, so the refill also drops those frames and counts them separately.
 async function removeTargetDownlink({ eui, target, active, flushQueue, readQueue, enqueue, transport, db, now, warn, knownItems, targetItemId }) {
   // The accepted Task 4 core owns every STREGA queue mutation.  A queue
   // snapshot cannot prove that an item has not already crossed the radio
@@ -344,6 +355,7 @@ async function removeTargetDownlink({ eui, target, active, flushQueue, readQueue
     const flushed = await flushQueue(eui);
     return { scope: 'full_flush', flushed, kept: 0, lost: 0, dropped: null };
   }
+  const droppedTimedCloses = items.filter(isQueuedTimedClose).length;
   const index = targetItemId != null
     ? items.findIndex((item) => String(item.id) === String(targetItemId))
     : targetQueueIndex(items, active, target);
@@ -355,14 +367,15 @@ async function removeTargetDownlink({ eui, target, active, flushQueue, readQueue
     if (openSignatures(target.commanded_duration_seconds).size === 0 || opens > active.length) {
       warn && warn('[valve-control] cancelActuation: the cancelled open is not recognisable in the queue of ' + eui + '; flushing all of it');
       const flushed = await flushQueue(eui);
-      return { scope: 'full_flush', flushed, kept: 0, lost: 0, dropped: droppedOpens(items, () => true, active, target, eui, warn) };
+      return { scope: 'full_flush', flushed, kept: 0, lost: 0, droppedTimedCloses, dropped: droppedOpens(items, () => true, active, target, eui, warn) };
     }
     // The target's open has already been sent: nothing to take out.
     return { scope: 'not_queued', flushed: null, kept: items.length, lost: 0, dropped: { count: 0, expectationIds: [] } };
   }
   const flushed = await flushQueue(eui);
   const dropped = droppedOpens(items, (i) => i !== index, active, target, eui, warn);
-  const keep = items.filter((item, i) => i !== index && !item.isPending && !isOpenItem(item) && !isUnboundedMoveItem(item));
+  const keep = items.filter((item, i) => i !== index && !item.isPending && !isOpenItem(item) && !isUnboundedMoveItem(item) &&
+    !isPermanentOpen(item) && !isQueuedTimedClose(item));
   let kept = 0;
   let lost = 0;
   for (const item of keep) {
@@ -379,7 +392,7 @@ async function removeTargetDownlink({ eui, target, active, flushQueue, readQueue
       warn && warn('[valve-control] cancelActuation: could not queue an item again for ' + eui + ': ' + (e && e.message ? e.message : e));
     }
   }
-  return { scope: 'target_only', flushed, kept, lost, dropped };
+  return { scope: 'target_only', flushed, kept, lost, dropped, droppedTimedCloses };
 }
 
 async function emitRuntimeBestEffort(db, eui, warn) {
@@ -493,10 +506,10 @@ async function cancelActuationLocked({ db, deviceEui, expectationId, all, reason
 
   // v0.8.2 fix, stage 1 (CTO ruling of 2026-11-12): the whole-queue flush of owner decision
   // D19/Q01 holds where conditional irrigation is involved, and for a valve that leaves the
-  // gateway. The cancel of an ordinary open behaves as in v0.8.1: the open is taken out, plan
-  // pushes, settings and a CLOSE are queued again, and the actuation is marked CANCELLED. Its
-  // known weakness is v0.8.1's: an item ChirpStack sent between the read and the flush is sent
-  // twice, and a CLOSE queued again can reach the valve after a later open.
+  // gateway. Ordinary cancel marks the actuation CANCELLED. A selective refill keeps
+  // plan pushes, settings and plain CLOSE commands. It drops opens and timed closes.
+  // ChirpStack can deliver an item between the read and the flush. A retained item can
+  // then run twice, and a plain CLOSE can reach the valve after a later open.
   if (transport && !(all === true || wholeQueue === true || await involvesConditional(db, eui, active))) {
     const client = transport;
     if (typeof flushQueue !== 'function') flushQueue = (target) => client.flushDeviceQueue(target);
@@ -636,6 +649,7 @@ async function cancelActuationLocked({ db, deviceEui, expectationId, all, reason
     // Other actuations' opens this cancel took out of the queue (null: not known, the
     // queue could not be read). Their rows stay as they are.
     droppedOpens: queue.dropped,
+    ...(queue.droppedTimedCloses ? { droppedTimedCloses: queue.droppedTimedCloses } : {}),
     chirpstackQueueStatus: queue.flushed && queue.flushed.statusCode,
     outcome: 'cancelled',
     pending: false,
@@ -739,6 +753,7 @@ function cancelHttpResponse(result, deveui) {
       chirpstack_queue_status: r.chirpstackQueueStatus,
       queue_scope: r.queueScope,
       dropped_opens: r.droppedOpens,
+      ...(r.droppedTimedCloses ? { dropped_timed_closes: r.droppedTimedCloses } : {}),
       collateral,
       transport_uncertain: !!r.transport_uncertain,
       timestamp: r.timestamp,

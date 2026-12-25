@@ -798,8 +798,10 @@ test('R2: a genuine scheduler dispatch (real message-level marker) actuates unde
   scopeHelper._resetForTests();
   const db = seedScopedDb(VALVE_EUI);
   try {
+    const readAt = new Date().toISOString();
     const decision = await executeFunction(loadNode('5f0d2b7e9b9b1b3a'), {
       msg: {
+        _soilClock: { wallMs: Date.now(), uptimeMs: performance.now() },
         zone: {
           zone_id: 1,
           user_id: 2,
@@ -810,7 +812,7 @@ test('R2: a genuine scheduler dispatch (real message-level marker) actuates unde
           scheduling_mode: 'local',
           enabled_scope_holders: 1,
         },
-        payload: [{ mean_kpa: 25, n_points: 5 }],
+        payload: [{ mean_kpa: 25, n_points: 5, min_recorded_at: readAt, max_recorded_at: readAt }],
       },
       env: ENV,
       db,

@@ -415,6 +415,29 @@ test('cancelActuation flushes BEFORE marking CANCELLED: a flush failure propagat
   db.close();
 });
 
+test('ordinary cancel drops timed closes and permanent opens but keeps plain CLOSE and settings', async () => {
+  const { db } = await tempDb();
+  await insertExpectation(db, { id: 'e-a', state: 'PENDING_OBSERVATION', commandedAt: '2026-08-25T10:00:00.000Z' });
+  const q = fakeQueue([
+    queueItem('target', 2, [0x41, 15]),
+    queueItem('seconds', 2, [0x20, 1]),
+    queueItem('minutes', 2, [0x40, 15]),
+    queueItem('hours', 2, [0x80, 255]),
+    queueItem('open', 1, [0x31]),
+    queueItem('close', 1, [0x30]),
+    queueItem('magnet', 22, [0x31]),
+    { ...queueItem('pending', 2, [0x40, 1]), isPending: true },
+    { ...queueItem('encrypted', 2, [0x40, 1]), isEncrypted: true },
+  ]);
+  const out = await cancelActuation({ db, deviceEui: EUI, expectationId: 'e-a', reason: null,
+    flushQueue: q.flushQueue, readQueue: q.readQueue, enqueue: q.enqueue });
+  assert.equal(out.queueScope, 'target_only');
+  assert.deepEqual(q.queue.map(item => [item.fPort, Buffer.from(item.data, 'base64').toString('hex')]), [[1, '30'], [22, '31']]);
+  assert.deepEqual(out.droppedOpens, { count: 1, expectationIds: [] });
+  assert.equal(cancelHttpResponse(out, EUI).payload.dropped_timed_closes, 3);
+  db.close();
+});
+
 // Fix round 3 (R3): a partial opening ([0x31, pct] on fPort 27) or a flushing (fPort 28) moves
 // the valve open with no end time; like an open, it is never queued again after the flush.
 test('cancelActuation never queues a partial opening or a flushing again, and counts it as dropped', async () => {
@@ -443,10 +466,11 @@ test('cancelActuation flushes the whole queue when the queue holds an open it ca
   const { db } = await tempDb();
   await insertExpectation(db, { id: 'e-a', state: 'PENDING_OBSERVATION', commandedAt: '2026-08-25T10:00:00.000Z' });
   // e-a is 900 s = [0x41, 15]; the queued open is 20 minutes, from no known actuation.
-  const q = fakeQueue([queueItem('q-x', 2, [0x41, 20]), queueItem('q-y', 2, [0x41, 21]), queueItem('q-plan', 10, [0x01])]);
+  const q = fakeQueue([queueItem('q-x', 2, [0x41, 20]), queueItem('q-y', 2, [0x41, 21]), queueItem('q-plan', 10, [0x01]), queueItem('dry', 2, [0x20, 2])]);
   const out = await cancelActuation({ db, deviceEui: EUI, expectationId: 'e-a', reason: null, flushQueue: q.flushQueue, readQueue: q.readQueue, enqueue: q.enqueue });
   assert.equal(out.ok, true);
   assert.equal(out.queueScope, 'full_flush');
+  assert.equal(cancelHttpResponse(out, EUI).payload.dropped_timed_closes, 1);
   assert.deepEqual(out.droppedOpens, { count: 2, expectationIds: [] }, 'opens of no known actuation are counted');
   assert.equal(q.calls.flush, 1);
   assert.equal(q.queue.length, 0);

@@ -130,6 +130,8 @@
       "closedAt": "Fechado às {{time}}",
       "open": "ABERTO",
       "openClosesAt": "ABERTO — fecha às {{time}}",
+      "closeStillOpen": "Fecho solicitado · a válvula continua a indicar que está aberta",
+      "closeWaiting": "Fecho solicitado · à espera da resposta da válvula",
       "openQueued": "Abertura enfileirada",
       "waitingForUplink": "à espera do reporte da válvula (≈ {{minutes}} min)"
     },
@@ -161,7 +163,7 @@
     "actionClose": "Fechar",
     "failedToOpen": "Não foi possível abrir a válvula",
     "removeDeviceTitle": "Remover dispositivo",
-    "quickActionNote": "Agende uma abertura ou fecho pontual em segundos, minutos ou horas.",
+    "quickActionNote": "Esta ação abre a válvula durante o tempo escolhido. Para a fechar, use «{{closeButton}}» nas definições da válvula.",
     "seconds": "segundos",
     "minutes": "minutos",
     "hours": "horas",

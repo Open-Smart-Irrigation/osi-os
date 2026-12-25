@@ -130,6 +130,8 @@
       "closedAt": "Geschlossen um {{time}}",
       "open": "OFFEN",
       "openClosesAt": "OFFEN — schliesst um {{time}}",
+      "closeStillOpen": "Schliessen angefordert · Ventil meldet weiterhin offen",
+      "closeWaiting": "Schliessen angefordert · wartet auf Rückmeldung des Ventils",
       "openQueued": "Öffnung in Warteschlange",
       "waitingForUplink": "wartet auf Rückmeldung des Ventils (≈ {{minutes}} min)"
     },
@@ -161,7 +163,7 @@
     "actionClose": "Schliessen",
     "failedToOpen": "Ventil konnte nicht geöffnet werden",
     "removeDeviceTitle": "Gerät entfernen",
-    "quickActionNote": "Einmaliges Öffnen oder Schliessen in Sekunden, Minuten oder Stunden einplanen.",
+    "quickActionNote": "Damit öffnen Sie das Ventil für die gewählte Dauer. Verwenden Sie zum Schliessen «{{closeButton}}» in den Ventileinstellungen.",
     "seconds": "Sekunden",
     "minutes": "Minuten",
     "hours": "Stunden",

@@ -10,7 +10,7 @@ import type { Device, ValveSummary } from '../../../../types/farming';
 
 // The Service commands dialog sends three commands that open (timed OPEN, partial OPEN,
 // flushing). They share the one open hold with every other valve surface, in both
-// directions; their closing counterparts are never held.
+// directions; partial close remains available.
 
 const NO_ANSWER_OPEN = 'No answer yet; the command may have reached the valve.';
 const NO_ANSWER_OTHER = 'No answer yet; the command may have reached the valve (other).';
@@ -21,8 +21,6 @@ vi.mock('react-i18next', () => ({
       'commandNoAnswer.open': NO_ANSWER_OPEN,
       'commandNoAnswer.other': NO_ANSWER_OTHER,
       'serviceDialog.timed.label': 'Timed action',
-      'serviceDialog.timed.actionOpen': 'Open',
-      'serviceDialog.timed.actionClose': 'Close',
       'serviceDialog.timed.amountLabel': 'Amount',
       'serviceDialog.timed.send': 'Send timed action',
       'serviceDialog.timed.confirmButton': 'Yes, send timed',
@@ -91,11 +89,7 @@ describe('ValveServiceDialog and the open hold', () => {
     expect(screen.getByRole('button', { name: 'Send partial opening' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Send flushing' })).toBeDisabled();
 
-    // Timed CLOSE and partial CLOSE are never held.
-    fireEvent.change(screen.getByLabelText('Timed action'), { target: { value: 'CLOSE' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Send timed action' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Yes, send timed' }));
-    await waitFor(() => expect(stregaAPI.setTimedAction).toHaveBeenCalledWith(EUI, { action: 'CLOSE', unit: 'minutes', amount: 5 }));
+    expect(stregaAPI.setTimedAction).not.toHaveBeenCalled();
     fireEvent.change(screen.getByLabelText('Partial opening'), { target: { value: 'CLOSE' } });
     expect(screen.getByRole('button', { name: 'Send partial opening' })).toBeEnabled();
     expect(stregaAPI.setFlushing).not.toHaveBeenCalled();
@@ -130,13 +124,13 @@ describe('ValveServiceDialog and the open hold', () => {
     expect(stregaAPI.setTimedAction).toHaveBeenCalledTimes(1);
   });
 
-  it('a timed CLOSE with no answer says so and holds nothing', async () => {
-    vi.mocked(stregaAPI.setTimedAction).mockRejectedValueOnce(timeout());
+  it('a partial CLOSE with no answer says so and holds nothing', async () => {
+    vi.mocked(stregaAPI.setPartialOpening).mockRejectedValueOnce(timeout());
     await renderDialog();
-    fireEvent.change(screen.getByLabelText('Timed action'), { target: { value: 'CLOSE' } });
-    fireEvent.change(screen.getByLabelText('Amount'), { target: { value: '5' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Send timed action' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Yes, send timed' }));
+    fireEvent.change(screen.getByLabelText('Partial opening'), { target: { value: 'CLOSE' } });
+    fireEvent.change(partialPercentage(), { target: { value: '40' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send partial opening' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, send partial' }));
 
     expect(await screen.findByText(NO_ANSWER_OTHER)).toBeInTheDocument();
     expect(isValveOpenHeld(EUI)).toBe(false);

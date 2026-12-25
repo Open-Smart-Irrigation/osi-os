@@ -70,8 +70,11 @@ def read_mbr(disk):
 
 
 def read_archive_mbr(archive):
-    with gzip.open(archive, 'rb') as image:
-        return image.read(512)
+    # The staged candidate keeps its input format under one name, so the suffix cannot tell.
+    with archive.open('rb') as raw:
+        compressed = raw.read(2) == b'\x1f\x8b'
+        raw.seek(0)
+        return (gzip.GzipFile(fileobj=raw) if compressed else raw).read(512)
 
 
 def grew_to_disk_end(disk, before, after):

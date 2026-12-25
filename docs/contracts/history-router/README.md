@@ -22,7 +22,7 @@ database with a pinned clock (`2026-07-10T12:00:00.000Z`) and the real
 | `card-summary` | `GET /api/history/zones/:id/cards` | Card classification, source detection, preference map, ordering |
 | `series-aggregate` | `GET /api/history/zones/:id/cards/:cardId/data` | Range parsing, aggregation, series building, calendar, profiles |
 | `workspace-create` | `POST /api/history/workspaces` | Workspace normalization, JSON parsing, validation |
-| `csv-export` | `GET /api/history/zones/:id/export.csv` | CSV generation via `osiHistory.buildZoneExportCsv` delegation |
+| `csv-export` | `GET /api/history/zones/:id/export.csv` | CSV generation via `HR.buildZoneExport`, which calls `osiHistory.buildZoneExportCsv`; with scoped access off it selects only the caller's own devices in the zone (#438) |
 
 These fixtures are behavior-preservation artifacts for the edge extraction
 only. They do not define an osi-server mirror or cross-repo contract.

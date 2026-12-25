@@ -1471,3 +1471,446 @@ test('candidate GUI refuses symlinks and hardlinks without changing the active p
     assert.equal(fs.existsSync(path.join(root, 'payloads/new/gui/escape')), false);
   }
 });
+
+// #873: a link published by rename(2) is on storage only once its directory
+// is synced. Records renames, removals and directory fsyncs; a removal of
+// anything a link replaced comes after the sync of the link's directory.
+function recordRenameSync({ failSyncOf = null, failSyncAfterRenameTo = null } = {}) {
+  const events = [];
+  const real = { openSync: fs.openSync, closeSync: fs.closeSync, fsyncSync: fs.fsyncSync, renameSync: fs.renameSync, rmSync: fs.rmSync };
+  const dirs = new Map();
+  let armed = !failSyncAfterRenameTo;
+  const trigger = failSyncAfterRenameTo ? path.resolve(failSyncAfterRenameTo) : null;
+  fs.openSync = function (file, ...rest) {
+    const fd = real.openSync.call(this, file, ...rest);
+    if (fs.fstatSync(fd).isDirectory()) dirs.set(fd, path.resolve(String(file)));
+    return fd;
+  };
+  fs.closeSync = function (fd) { dirs.delete(fd); return real.closeSync.call(this, fd); };
+  fs.fsyncSync = function (fd) {
+    const dir = dirs.get(fd);
+    if (armed && dir && failSyncOf && dir === path.resolve(failSyncOf)) {
+      events.push({ op: 'fsync-failed', path: dir });
+      const error = new Error(`EIO: i/o error, fsync '${dir}'`);
+      error.code = 'EIO';
+      throw error;
+    }
+    if (dir) events.push({ op: 'fsync-dir', path: dir });
+    return real.fsyncSync.call(this, fd);
+  };
+  fs.renameSync = function (from, to) {
+    const result = real.renameSync.call(this, from, to);
+    const resolvedTo = path.resolve(String(to));
+    events.push({ op: 'rename', from: path.resolve(String(from)), to: resolvedTo });
+    if (trigger && resolvedTo === trigger) armed = true;
+    return result;
+  };
+  fs.rmSync = function (target, ...rest) {
+    const existed = Boolean(fs.lstatSync(target, { throwIfNoEntry: false }));
+    const result = real.rmSync.call(this, target, ...rest);
+    if (existed) events.push({ op: 'rm', path: path.resolve(String(target)) });
+    return result;
+  };
+  return { events, restore: () => Object.assign(fs, real) };
+}
+
+const showEvents = (events, root) => events.map((e, i) => `#${i} ${e.op} ${path.relative(root, e.to || e.path)}`).join('\n');
+const isPublication = (e) => e.op === 'rename' && /^\.(.+\.flip-|active-flip-)/.test(path.basename(e.from));
+
+function assertPublicationsSyncedBeforeRemoval(events, root, label) {
+  let publications = 0;
+  events.forEach((e, i) => {
+    if (!isPublication(e)) return;
+    publications += 1;
+    const parent = path.dirname(e.to);
+    const sync = events.findIndex((x, j) => j > i && x.op === 'fsync-dir' && x.path === parent);
+    const removal = events.findIndex((x, j) => j > i && x.op === 'rm');
+    assert.ok(sync !== -1 && (removal === -1 || sync < removal),
+      `${label}: ${path.relative(root, e.to)} published at #${i}; parent fsync at #${sync}; next removal at #${removal}\n${showEvents(events, root)}`);
+  });
+  assert.ok(publications > 0, `${label}: no link was published\n${showEvents(events, root)}`);
+}
+
+// Each of <dirs> is synced before <removed> is removed.
+function assertSyncedBeforeRemoval(events, root, removed, dirs, label) {
+  const at = events.findIndex((e) => e.op === 'rm' && e.path === path.resolve(removed));
+  assert.ok(at !== -1, `${label}: ${path.relative(root, removed)} is removed\n${showEvents(events, root)}`);
+  for (const dir of dirs) {
+    const synced = events.findIndex((e, i) => i < at && e.op === 'fsync-dir' && e.path === path.resolve(dir));
+    assert.ok(synced !== -1, `${label}: ${path.relative(root, dir) || '.'} is synced before ${path.relative(root, removed)} is removed at #${at}\n${showEvents(events, root)}`);
+  }
+}
+
+function withImageLayer(t, paths = '', rom = undefined) {
+  const saved = { paths: process.env.OSI_SWAP_IMAGE_LAYER_PATHS, rom: process.env.OSI_SWAP_ROM_ROOT };
+  process.env.OSI_SWAP_IMAGE_LAYER_PATHS = paths;
+  if (rom !== undefined) process.env.OSI_SWAP_ROM_ROOT = rom;
+  t.after(() => {
+    for (const [name, value] of [['OSI_SWAP_IMAGE_LAYER_PATHS', saved.paths], ['OSI_SWAP_ROM_ROOT', saved.rom]]) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+}
+
+// The GUI lives under its own parent, as /usr/lib/node-red/gui does beside
+// /srv/node-red on the gateway.
+const piGuiRoot = (root) => path.join(root, 'usr-lib', 'gui');
+
+// A v0.8.1 gateway: flows and GUI already a payload, osi-a a real directory
+// captured into it. The switch to "new" goes through that base.
+function baseSwitchGateway(t) {
+  withImageLayer(t);
+  const root = moduleRoot(t);
+  const guiRoot = piGuiRoot(root);
+  stagePayload(root, 'prev', fakeFlowsSrcAt(root, 'prev'), fakeGuiSrcAt(root, 'prev'));
+  flipTo(root, 'prev', guiRoot);
+  writeModule(path.join(root, 'osi-a'), 'osi-a@live');
+  stageWithModules(root, 'new', { 'osi-a': '' });
+  swap.captureModules(root, 'prev', 'new');
+  return { root, guiRoot };
+}
+
+// A first deploy over regular flows, a regular GUI and a real osi-a: no
+// payload holds them, so the entries are linked one by one (no base).
+function noBaseSwitchGateway(t) {
+  withImageLayer(t);
+  const root = moduleRoot(t);
+  const guiRoot = piGuiRoot(root);
+  fs.writeFileSync(path.join(root, 'flows.json'), '[{"id":"live"}]\n');
+  fs.mkdirSync(guiRoot, { recursive: true });
+  fs.writeFileSync(path.join(guiRoot, 'index.html'), 'live\n');
+  writeModule(path.join(root, 'osi-a'), 'osi-a@live');
+  stageWithModules(root, 'new', { 'osi-a': '' });
+  return { root, guiRoot };
+}
+
+// Flows and osi-a linked into "prev"; the GUI a real directory of the image
+// layer with the same bytes as prev's GUI, so the switch removes it under a
+// removal marker instead of moving it aside.
+function imageLayerGateway(t) {
+  const root = moduleRoot(t);
+  const guiRoot = piGuiRoot(root);
+  withImageLayer(t, path.resolve(guiRoot), path.join(root, 'rom'));
+  stageWithModules(root, 'prev', { 'osi-a': '' });
+  flipTo(root, 'prev');
+  for (const dir of [guiRoot, path.join(root, 'rom', path.resolve(guiRoot))]) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.copyFileSync(path.join(root, 'payloads', 'prev', 'gui', 'index.html'), path.join(dir, 'index.html'));
+  }
+  stageWithModules(root, 'new', { 'osi-a': '' });
+  return { root, guiRoot };
+}
+
+// Runs swap.<call>(...args) in a child process that exits on the spot, with
+// no catch or finally, right after the rename that publishes <link>.
+function cutAfterPublication(link, call, args) {
+  const run = spawnSync(process.execPath, ['-e', `
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const swap = require(${JSON.stringify(path.join(__dirname, 'deploy-payload-swap.js'))});
+    const link = ${JSON.stringify(path.resolve(link))};
+    const real = fs.renameSync;
+    fs.renameSync = function (from, to) {
+      const result = real.call(this, from, to);
+      if (path.resolve(String(to)) === link && path.basename(String(from)).startsWith('.')) process.exit(86);
+      return result;
+    };
+    swap[${JSON.stringify(call)}](...${JSON.stringify(args)});
+  `], { encoding: 'utf8' });
+  assert.equal(run.status, 86, `the cut after publishing ${link} was reached: ${run.stderr}`);
+}
+
+const asideOf = (link) => fs.readdirSync(path.dirname(link)).filter((name) => name.startsWith(`${path.basename(link)}.osi-old-`));
+
+test('#873 switch with a base: each link is synced into its directory before the moved-aside directory is removed', (t) => {
+  const { root, guiRoot } = baseSwitchGateway(t);
+  const rec = recordRenameSync();
+  try {
+    flipTo(root, 'new', guiRoot, 'prev');
+  } finally {
+    rec.restore();
+  }
+  assert.ok(rec.events.some((e) => e.op === 'rm' && path.basename(e.path).startsWith('osi-a.osi-old-')),
+    'the fixture reaches the removal of the moved-aside module directory');
+  assertPublicationsSyncedBeforeRemoval(rec.events, root, 'base switch');
+  assert.deepEqual(loadMarkers(root, ['osi-a']), { 'osi-a': 'osi-a@new' });
+});
+
+test('#873 switch without a base: links and payloads/active are synced before any moved-aside entry is removed', (t) => {
+  const { root, guiRoot } = noBaseSwitchGateway(t);
+  const rec = recordRenameSync();
+  try {
+    flipTo(root, 'new', guiRoot);
+  } finally {
+    rec.restore();
+  }
+  assert.ok(rec.events.some((e) => isPublication(e) && e.to === path.join(root, 'payloads', 'active')), 'payloads/active is published');
+  assert.ok(rec.events.some((e) => isPublication(e) && e.to === path.resolve(guiRoot)), 'the GUI is published under its own parent');
+  assert.ok(rec.events.some((e) => e.op === 'rm' && /\.osi-old-/.test(path.basename(e.path))), 'the fixture reaches the removal of a moved-aside entry');
+  assertPublicationsSyncedBeforeRemoval(rec.events, root, 'no-base switch');
+  assert.deepEqual(currentPair(root, guiRoot), { flows: 'new', gui: 'new', compatible: true });
+});
+
+test('#873 switch over an image-layer GUI: the GUI link is synced before its removal marker is removed', (t) => {
+  const { root, guiRoot } = imageLayerGateway(t);
+  const rec = recordRenameSync();
+  try {
+    flipTo(root, 'new', guiRoot, 'prev');
+  } finally {
+    rec.restore();
+  }
+  assertSyncedBeforeRemoval(rec.events, root, `${guiRoot}.osi-removing`, [path.dirname(guiRoot)], 'image-layer GUI');
+  assertPublicationsSyncedBeforeRemoval(rec.events, root, 'image-layer GUI');
+  assert.deepEqual(currentPair(root, guiRoot), { flows: 'new', gui: 'new', compatible: true });
+});
+
+test('#873 a failed directory sync after a link publication keeps the moved-aside directory and fails the switch; the resume step finishes after a sync', (t) => {
+  const { root, guiRoot } = baseSwitchGateway(t);
+  const rec = recordRenameSync({ failSyncOf: root });
+  try {
+    assert.throws(() => flipTo(root, 'new', guiRoot, 'prev'), /EIO/);
+  } finally {
+    rec.restore();
+  }
+  const aside = asideOf(path.join(root, 'osi-a'));
+  assert.equal(aside.length, 1, `the moved-aside osi-a survives: ${aside}`);
+  assert.equal(fs.readFileSync(path.join(root, aside[0], 'index.js'), 'utf8'), 'exports.marker = "osi-a@live";\n');
+  assert.deepEqual(loadMarkers(root, ['osi-a']), { 'osi-a': 'osi-a@live' }, 'the base payload still serves the live bytes');
+
+  // Restart: the existing resume step, with storage healthy again.
+  const resume = recordRenameSync();
+  try {
+    swap.resumeInterruptedSwitch(root, guiRoot);
+  } finally {
+    resume.restore();
+  }
+  assertSyncedBeforeRemoval(resume.events, root, path.join(root, aside[0]), [root], 'resume');
+  assert.deepEqual(asideOf(path.join(root, 'osi-a')), []);
+  flipTo(root, 'new', guiRoot, 'prev');
+  assert.deepEqual(loadMarkers(root, ['osi-a']), { 'osi-a': 'osi-a@new' });
+});
+
+test('#873 a failed sync of the payloads directory after payloads/active is renamed fails the switch and keeps every moved-aside entry', (t) => {
+  const { root, guiRoot } = noBaseSwitchGateway(t);
+  const rec = recordRenameSync({ failSyncOf: path.join(root, 'payloads') });
+  try {
+    assert.throws(() => flipTo(root, 'new', guiRoot), /payload switch to new: EIO/);
+  } finally {
+    rec.restore();
+  }
+  assert.ok(!rec.events.some((e) => e.op === 'rm' && /\.osi-old-/.test(path.basename(e.path))), 'no moved-aside entry was removed');
+  assert.equal(fs.readFileSync(path.join(root, 'flows.json'), 'utf8'), '[{"id":"live"}]\n');
+  assert.equal(fs.readFileSync(path.join(guiRoot, 'index.html'), 'utf8'), 'live\n');
+  assert.deepEqual(loadMarkers(root, ['osi-a']), { 'osi-a': 'osi-a@live' });
+});
+
+// A switch without a base links each entry before payloads/active exists, so
+// a cut in that window leaves a link that leads nowhere beside the
+// moved-aside original. The boot repair moves the original back.
+for (const cut of ['flows.json', 'gui', 'osi-a']) {
+  test(`#873 a switch without a base cut after linking ${cut}: the boot repair moves each original back over its dangling link`, (t) => {
+    const { root, guiRoot } = noBaseSwitchGateway(t);
+    const link = cut === 'gui' ? guiRoot : path.join(root, cut);
+    cutAfterPublication(link, 'flipTo', [root, 'new', guiRoot]);
+    assert.ok(fs.lstatSync(link).isSymbolicLink() && !fs.existsSync(link), `${cut} leads nowhere after the cut`);
+    assert.equal(asideOf(link).length, 1, `${cut} has its original beside it`);
+
+    swap.resumeInterruptedSwitch(root, guiRoot);
+    assert.equal(fs.readFileSync(path.join(root, 'flows.json'), 'utf8'), '[{"id":"live"}]\n');
+    assert.equal(fs.readFileSync(path.join(guiRoot, 'index.html'), 'utf8'), 'live\n');
+    assert.deepEqual(loadMarkers(root, ['osi-a']), { 'osi-a': 'osi-a@live' });
+    for (const entry of [path.join(root, 'flows.json'), guiRoot, path.join(root, 'osi-a')]) {
+      assert.deepEqual(asideOf(entry), [], `nothing is left beside ${path.basename(entry)}`);
+    }
+
+    flipTo(root, 'new', guiRoot);
+    assert.deepEqual(currentPair(root, guiRoot), { flows: 'new', gui: 'new', compatible: true });
+    assert.deepEqual(loadMarkers(root, ['osi-a']), { 'osi-a': 'osi-a@new' });
+  });
+}
+
+test('#873 restoring over a dangling link is synced before an older moved-aside copy is discarded', (t) => {
+  const { root, guiRoot } = noBaseSwitchGateway(t);
+  cutAfterPublication(guiRoot, 'flipTo', [root, 'new', guiRoot]);
+  const older = `${guiRoot}.osi-old-1-1`;
+  fs.mkdirSync(older);
+  const rec = recordRenameSync();
+  try {
+    swap.resumeInterruptedSwitch(root, guiRoot);
+  } finally {
+    rec.restore();
+  }
+  assert.equal(fs.readFileSync(path.join(guiRoot, 'index.html'), 'utf8'), 'live\n', 'the newest copy is moved back');
+  assertSyncedBeforeRemoval(rec.events, root, older, [path.dirname(guiRoot)], 'restore over a dangling GUI link');
+});
+
+test('#873 resume after a cut switch syncs the link and payloads/active before it discards the moved-aside directory', (t) => {
+  const { root, guiRoot } = baseSwitchGateway(t);
+  const link = path.join(root, 'osi-a');
+  cutAfterPublication(link, 'flipTo', [root, 'new', guiRoot, 'prev']);
+  const [aside] = asideOf(link);
+  assert.ok(aside, 'the cut leaves the moved-aside osi-a');
+  const rec = recordRenameSync();
+  try {
+    swap.resumeInterruptedSwitch(root, guiRoot);
+  } finally {
+    rec.restore();
+  }
+  assertSyncedBeforeRemoval(rec.events, root, path.join(root, aside), [root, path.join(root, 'payloads')], 'resume');
+  assert.deepEqual(loadMarkers(root, ['osi-a']), { 'osi-a': 'osi-a@live' });
+});
+
+test('#873 resume after a cut switch syncs the GUI link and payloads/active before it removes the removal marker', (t) => {
+  const { root, guiRoot } = imageLayerGateway(t);
+  cutAfterPublication(guiRoot, 'flipTo', [root, 'new', guiRoot, 'prev']);
+  const marker = `${guiRoot}.osi-removing`;
+  assert.ok(fs.existsSync(marker), 'the cut leaves the removal marker');
+  const rec = recordRenameSync();
+  try {
+    swap.resumeInterruptedSwitch(root, guiRoot);
+  } finally {
+    rec.restore();
+  }
+  assertSyncedBeforeRemoval(rec.events, root, marker, [path.dirname(guiRoot), path.join(root, 'payloads')], 'resume');
+  assert.equal(fs.readFileSync(path.join(guiRoot, 'index.html'), 'utf8'), '<title>prev</title>\n');
+});
+
+test('#873 resume keeps the moved-aside directory when the payloads directory cannot be synced', (t) => {
+  const { root, guiRoot } = baseSwitchGateway(t);
+  const link = path.join(root, 'osi-a');
+  cutAfterPublication(link, 'flipTo', [root, 'new', guiRoot, 'prev']);
+  const rec = recordRenameSync({ failSyncOf: path.join(root, 'payloads') });
+  try {
+    assert.throws(() => swap.resumeInterruptedSwitch(root, guiRoot), /EIO/);
+  } finally {
+    rec.restore();
+  }
+  assert.equal(asideOf(link).length, 1, 'the moved-aside osi-a is kept');
+  assert.deepEqual(loadMarkers(root, ['osi-a']), { 'osi-a': 'osi-a@live' });
+  swap.resumeInterruptedSwitch(root, guiRoot);
+  assert.deepEqual(asideOf(link), [], 'a later resume with healthy storage discards it');
+});
+
+test('#873 resume keeps the removal marker when the GUI directory cannot be synced', (t) => {
+  const { root, guiRoot } = imageLayerGateway(t);
+  cutAfterPublication(guiRoot, 'flipTo', [root, 'new', guiRoot, 'prev']);
+  const marker = `${guiRoot}.osi-removing`;
+  const rec = recordRenameSync({ failSyncOf: path.dirname(guiRoot) });
+  try {
+    assert.throws(() => swap.resumeInterruptedSwitch(root, guiRoot), /EIO/);
+  } finally {
+    rec.restore();
+  }
+  assert.ok(fs.existsSync(marker), 'the removal marker is kept');
+  swap.resumeInterruptedSwitch(root, guiRoot);
+  assert.equal(fs.existsSync(marker), false, 'a later resume with healthy storage removes it');
+});
+
+test('#873 a switch without a base syncs nodes/ after a node file copy replaces its link and before payloads/active is removed', (t) => {
+  withImageLayer(t);
+  const root = moduleRoot(t);
+  const guiRoot = piGuiRoot(root);
+  stageWithModules(root, 'old', { 'osi-a': '' });
+  writeNodeFiles(path.join(root, 'payloads', 'old', 'nodes'), 'old payload');
+  flipTo(root, 'old', guiRoot);
+  assert.ok(fs.lstatSync(path.join(root, 'nodes', 'osi-sqlite-serialize.js')).isSymbolicLink());
+  // The active payload has lost its flows: no flows are served, so the switch
+  // has no base, while the node files still run through payloads/active.
+  fs.rmSync(path.join(root, 'payloads', 'old', 'flows.json'));
+  stageWithModules(root, 'new', { 'osi-a': '' });
+  writeNodeFiles(path.join(root, 'payloads', 'new', 'nodes'), 'new payload');
+  const rec = recordRenameSync();
+  try {
+    flipTo(root, 'new', guiRoot);
+  } finally {
+    rec.restore();
+  }
+  const nodes = path.join(root, 'nodes');
+  const copied = rec.events.findIndex((e) => e.op === 'rename' && path.dirname(e.to) === nodes &&
+    path.basename(e.to) === 'osi-sqlite-serialize.js' && path.basename(e.from).startsWith('.osi-sqlite-serialize.js.flip-'));
+  const removed = rec.events.findIndex((e) => e.op === 'rm' && e.path === path.join(root, 'payloads', 'active'));
+  assert.ok(copied !== -1 && removed > copied, `the copy replaces the link at #${copied} before payloads/active goes at #${removed}\n${showEvents(rec.events, root)}`);
+  const synced = rec.events.findIndex((e, i) => i > copied && i < removed && e.op === 'fsync-dir' && e.path === nodes);
+  assert.ok(synced !== -1, `nodes/ is synced between #${copied} and #${removed}\n${showEvents(rec.events, root)}`);
+  assert.equal(servedNode(root), '// new payload\n');
+});
+
+test('#873 a failed sync after linking a file or a directory without a base fails the switch and the boot repair serves the originals', (t) => {
+  for (const failing of ['root', 'gui parent']) {
+    const { root, guiRoot } = noBaseSwitchGateway(t);
+    const rec = recordRenameSync({ failSyncOf: failing === 'root' ? root : path.dirname(guiRoot) });
+    try {
+      assert.throws(() => flipTo(root, 'new', guiRoot), /EIO/, failing);
+    } finally {
+      rec.restore();
+    }
+    assert.ok(!rec.events.some((e) => e.op === 'rm' && /\.osi-old-/.test(path.basename(e.path))), `${failing}: no moved-aside entry was removed`);
+    assert.equal(fs.readFileSync(path.join(root, 'flows.json'), 'utf8'), '[{"id":"live"}]\n', `${failing}: flows`);
+    swap.resumeInterruptedSwitch(root, guiRoot);
+    assert.equal(fs.readFileSync(path.join(root, 'flows.json'), 'utf8'), '[{"id":"live"}]\n', `${failing}: flows after the repair`);
+    assert.equal(fs.readFileSync(path.join(guiRoot, 'index.html'), 'utf8'), 'live\n', `${failing}: GUI after the repair`);
+    assert.deepEqual(loadMarkers(root, ['osi-a']), { 'osi-a': 'osi-a@live' }, `${failing}: osi-a after the repair`);
+    for (const entry of [path.join(root, 'flows.json'), guiRoot, path.join(root, 'osi-a')]) {
+      assert.deepEqual(asideOf(entry), [], `${failing}: nothing is left beside ${path.basename(entry)}`);
+    }
+  }
+});
+
+test('#873 restoring a file over a dangling link renames atomically and syncs before an older moved-aside copy is discarded', (t) => {
+  const { root, guiRoot } = noBaseSwitchGateway(t);
+  const flows = path.join(root, 'flows.json');
+  cutAfterPublication(flows, 'flipTo', [root, 'new', guiRoot]);
+  const older = `${flows}.osi-old-1-1`;
+  fs.writeFileSync(older, '[{"id":"older"}]\n');
+  const rec = recordRenameSync();
+  try {
+    swap.resumeInterruptedSwitch(root, guiRoot);
+  } finally {
+    rec.restore();
+  }
+  assert.equal(fs.readFileSync(flows, 'utf8'), '[{"id":"live"}]\n', 'the newest copy is moved back');
+  assert.ok(!rec.events.some((e) => e.op === 'rm' && e.path === path.resolve(flows)),
+    `regular file restore must not unlink the dangling link first\n${showEvents(rec.events, root)}`);
+  assertSyncedBeforeRemoval(rec.events, root, older, [root], 'restore over a dangling flows link');
+});
+
+test('#873 a failed directory sync after linking an image-layer GUI keeps the removal marker', (t) => {
+  const { root, guiRoot } = imageLayerGateway(t);
+  const marker = `${guiRoot}.osi-removing`;
+  // Arm the fault only after the GUI link is published (not during writeDurable(marker)).
+  const rec = recordRenameSync({ failSyncOf: path.dirname(guiRoot), failSyncAfterRenameTo: guiRoot });
+  try {
+    assert.throws(() => flipTo(root, 'new', guiRoot, 'prev'), /EIO/);
+  } finally {
+    rec.restore();
+  }
+  assert.ok(fs.existsSync(marker), 'the removal marker survives when the post-publication sync fails');
+  assert.equal(fs.readFileSync(path.join(guiRoot, 'index.html'), 'utf8'), '<title>prev</title>\n');
+  swap.resumeInterruptedSwitch(root, guiRoot);
+  assert.equal(fs.existsSync(marker), false, 'a later resume with healthy storage removes the marker');
+});
+
+test('#873 a failed sync of nodes/ after a node file copy replaces its link keeps payloads/active', (t) => {
+  withImageLayer(t);
+  const root = moduleRoot(t);
+  const guiRoot = piGuiRoot(root);
+  stageWithModules(root, 'old', { 'osi-a': '' });
+  writeNodeFiles(path.join(root, 'payloads', 'old', 'nodes'), 'old payload');
+  flipTo(root, 'old', guiRoot);
+  fs.rmSync(path.join(root, 'payloads', 'old', 'flows.json'));
+  stageWithModules(root, 'new', { 'osi-a': '' });
+  writeNodeFiles(path.join(root, 'payloads', 'new', 'nodes'), 'new payload');
+  // Arm the fault only after the last node file copy replaces its link.
+  const rec = recordRenameSync({
+    failSyncOf: path.join(root, 'nodes'),
+    failSyncAfterRenameTo: path.join(root, 'nodes', 'osi-sqlite-serialize.js'),
+  });
+  try {
+    assert.throws(() => flipTo(root, 'new', guiRoot), /EIO/);
+  } finally {
+    rec.restore();
+  }
+  assert.ok(fs.lstatSync(path.join(root, 'payloads', 'active')).isSymbolicLink(), 'payloads/active is kept when nodes/ sync fails');
+  assert.equal(servedNode(root), '// old payload\n');
+});

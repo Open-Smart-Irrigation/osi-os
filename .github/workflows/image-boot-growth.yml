@@ -25,7 +25,10 @@ jobs:
           test -c /dev/fuse
           sudo chmod a+rw /dev/fuse
       - name: Exercise image dispatch and growth under ash and dash
-        run: node --test scripts/test-image-boot-growth.js
+        run: |
+          # Write out data left by the install, so the fixture's 5 s flush limit does not pay for it.
+          timeout -k 2s 15s sync -f "$(node -p 'require("node:os").tmpdir()')"
+          node --test scripts/test-image-boot-growth.js
       - name: Exercise kernel writeback errors through the packaged flush helper
         run: node --test scripts/test-rootfs-writeback.js
       - name: Check POSIX shell formatting

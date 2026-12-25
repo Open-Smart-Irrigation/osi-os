@@ -130,6 +130,8 @@
       "closedAt": "Chiusa alle {{time}}",
       "open": "APERTA",
       "openClosesAt": "APERTA — chiude alle {{time}}",
+      "closeStillOpen": "Chiusura richiesta · la valvola segnala di essere ancora aperta",
+      "closeWaiting": "Chiusura richiesta · in attesa della risposta della valvola",
       "openQueued": "Apertura in coda",
       "waitingForUplink": "in attesa del rapporto della valvola (≈ {{minutes}} min)"
     },
@@ -161,7 +163,7 @@
     "actionClose": "Chiudere",
     "failedToOpen": "Impossibile aprire la valvola",
     "removeDeviceTitle": "Rimuovi dispositivo",
-    "quickActionNote": "Metti in coda un'apertura o chiusura una tantum in secondi, minuti o ore.",
+    "quickActionNote": "Questa azione apre la valvola per il tempo scelto. Per chiuderla, usa «{{closeButton}}» nelle impostazioni della valvola.",
     "seconds": "secondi",
     "minutes": "minuti",
     "hours": "ore",

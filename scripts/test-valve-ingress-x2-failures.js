@@ -5,7 +5,7 @@ const {createRequire}=require('node:module');
 const test=require('node:test');
 const {cases,CANCEL}=require('./lib/valve-ingress-x2-cases');
 const {execute}=require('./lib/valve-ingress-x2-harness');
-const {adaptFlows,comparable}=require('./lib/valve-ingress-x2-adapters');
+const {adaptFlows,comparable,expectedIngress}=require('./lib/valve-ingress-x2-adapters');
 const baseline=require('./fixtures/valve-ingress-x2/baseline.json');
 const ROOT=path.resolve(__dirname,'..');
 const FAULTS={'command-ingress':'osi-command-ingress','osi-valve-control':'osi-valve-control',scope:'osi-scope-helper'};
@@ -38,7 +38,7 @@ for(const profile of ['bcm2712','bcm2709'])for(const fault of Object.keys(FAULTS
   for(const [id,entry] of require('./lib/valve-ingress-x2-renderer').ENTRIES){
    const tc=cases().find(item=>item.id===id),original=baseline.nodes.find(item=>item.id===id);
    const expected=await execute(original,tc,vc),actual=await execute(original,tc,vc,(_node,deps)=>loaded.value[entry](deps.msg,deps));
-   assert.deepEqual(comparable(actual),comparable(expected),'direct X2 compatibility call without ingress: '+entry);
+   assert.deepEqual(comparable(actual),comparable(expectedIngress(expected, tc)),'direct X2 compatibility call without ingress: '+entry);
   }
   assert.equal(loader.require('osi-valve-control').value,loaded.value,'existing valve package is cached successfully');
  });
@@ -58,7 +58,7 @@ for(const profile of ['bcm2712','bcm2709'])for(const fault of Object.keys(FAULTS
    });
   }
   const before=await run(baseline.nodes.find(n=>n.id===tc.id),'before'),after=await run(flows.find(n=>n.id===tc.id),'after');
-  assert.deepEqual(comparable(after,tc.name),comparable(before,tc.name),'all outputs, errors, SQL, DB close and effect order survive dependency failure');
+  assert.deepEqual(comparable(after,tc.name),comparable(expectedIngress(before, tc),tc.name),'all outputs, errors, SQL, DB close and effect order survive dependency failure');
   for(const dependency of ['osi-valve-control','scope'])assert.equal(loads.after.filter(n=>n===dependency).length,loads.before.filter(n=>n===dependency).length,'dependency order/count: '+dependency);
   if(tc.id!==CANCEL)assert.ok(!loads.after.includes('osi-valve-control'),'pure ingress never consults valve control');
   if(tc.name.endsWith('/missing-bearer'))assert.equal(after.msg._osiAuthFailure.code,'MISSING_BEARER');

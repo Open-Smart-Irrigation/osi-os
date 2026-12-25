@@ -2674,6 +2674,21 @@ prove_hold_stops() {
     return "$phs_rc"
 }
 
+# A failed reconciliation or migration whose pre-migration restore was refused
+# or failed its integrity check or publication leaves the database in an
+# operator-only state. Hold both services stopped and record the operator
+# remedy before deploy_exit_handler runs so restore_as_found and identityd
+# restoration never restart against it.
+hold_failed_restore() {
+    node_red_restart_needed=0 identityd_deploy_state="fatal_hold" RECONCILE_PLANNED_SCHEMA=""
+    hfr_op="${1:-migration}"
+    hfr_backup_dir="${backup_dir:-/data/backups/migrate}"
+    swap_call writePayloadState "${PRE_STOP_ACTIVE:-}" held "the ${hfr_op} failed and the restore of its pre-migration copy was refused or failed its integrity check or publication; the database needs an operator before anything starts: check it, and restore the pre-migration copy kept in ${hfr_backup_dir} (see the deploy log)" deploy.sh >/dev/null 2>&1 || true
+    printf '%s\n' "HELD: Node-RED stopped. The ${hfr_op} failed and the restore of its pre-migration copy was refused or failed its integrity check or publication. Check the database, and restore the pre-migration copy kept in ${hfr_backup_dir} (see the deploy log)." > "${DEPLOY_HELD_FILE:-${SWAP_ROOT:-/srv/node-red}/DEPLOY-HELD}" 2>/dev/null || true
+    prove_hold_stops || echo "ERROR: a stop this hold relies on could not be proven again; inspect Node-RED and identityd before anything else" >&2
+    echo "ERROR: ${hfr_op} failed and backup restore was refused or failed its integrity check or publication; leaving Node-RED and identityd stopped" >&2
+}
+
 # Item 3 (#636): before migrate-cli runs, the candidate's directory records
 # the ledger the migration will produce and the one it starts from. A boot
 # after a cut decides from the database's actual ledger (node-red.init,
@@ -3420,13 +3435,20 @@ run_schema_migration() {
             # before the first migration commits.
             RECONCILE_PLANNED_SCHEMA="$TMP_DIR/reconcile-planned-schema"
             rm -f "$RECONCILE_PLANNED_SCHEMA"
-            if ! node "$TMP_DIR/scripts/reconcile-ledger-numbering.js" "$DB_PATH" \
+            if node "$TMP_DIR/scripts/reconcile-ledger-numbering.js" "$DB_PATH" \
                 --migrations-dir "$migrations_dir" \
                 --fixtures-dir "$TMP_DIR/scripts/fixtures/lineages" \
                 --backup-dir "$backup_dir" \
                 --planned-schema-out "$RECONCILE_PLANNED_SCHEMA" \
                 --apply
             then
+                :
+            else
+                reconcile_rc=$?
+                if [ "$reconcile_rc" = "3" ]; then
+                    hold_failed_restore "ledger numbering reconciliation"
+                    return 1
+                fi
                 echo "ERROR: ledger numbering reconciliation refused or failed; aborting schema migration" >&2
                 return 1
             fi
@@ -3549,19 +3571,15 @@ process.stdout.write(String(applied.length));
         return 0
     else
         migration_rc=$?
-        cat "$migration_output"
     fi
     # schema decision end
 
     if [ "$migration_rc" = "3" ]; then
-        printf '%s\n' "HELD: Node-RED stopped. The migration failed and the restore of its pre-migration copy failed its integrity check. Check the database, and restore the pre-migration copy kept in ${backup_dir:-/data/backups/migrate} (see the deploy log)." > "${DEPLOY_HELD_FILE:-${SWAP_ROOT:-/srv/node-red}/DEPLOY-HELD}" 2>/dev/null || true
-        swap_call writePayloadState "${PRE_STOP_ACTIVE:-}" held "the migration failed and the restore of its pre-migration copy failed its integrity check; the database needs an operator before anything starts: check it, and restore the pre-migration copy kept in ${backup_dir:-/data/backups/migrate} (see the deploy log)" deploy.sh >/dev/null 2>&1 || true
-        prove_hold_stops || echo "ERROR: a stop this hold relies on could not be proven again; inspect Node-RED and identityd before anything else" >&2
-        node_red_restart_needed=0
-        identityd_deploy_state="fatal_hold"
-        echo "ERROR: migration failed and backup restore integrity check failed; leaving Node-RED and identityd stopped" >&2
+        hold_failed_restore "migration"
+        cat "$migration_output"
         return 1
     fi
+    cat "$migration_output"
     echo "ERROR: schema migration failed; Node-RED will be restarted before deploy exits" >&2
     return 1
 }

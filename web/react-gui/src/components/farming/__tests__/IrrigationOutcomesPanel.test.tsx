@@ -89,3 +89,26 @@ describe('IrrigationOutcomesPanel compact row', () => {
     expect(screen.queryByText('Completed')).not.toBeInTheDocument();
   });
 });
+
+it('omits plain closes before limiting recent irrigations and keeps real opening outcomes', () => {
+  const closes = Array.from({ length: 5 }, (_, i) => makeActuation({
+    expectationId: String(i), deviceName: 'Plain close', commandedDurationSeconds: 0,
+    status: i ? 'OPEN_TIMEOUT' : 'PENDING_OPEN',
+  }));
+  const rows = [...closes, makeActuation({ status: 'PENDING_OPEN' }),
+    makeActuation({ expectationId: 'exp-2', status: 'OPEN_TIMEOUT', deviceName: 'South Valve' })];
+  render(<IrrigationOutcomesPanel response={response(rows)} loading={false} error={null} />);
+  expect(screen.queryAllByText('Plain close')).toHaveLength(0);
+  expect(screen.getByText('North Valve')).toBeInTheDocument();
+  expect(screen.getByText('South Valve')).toBeInTheDocument();
+});
+
+it('retains irrigations with null or missing duration', () => {
+  const unknown = makeActuation({ status: 'PENDING_OPEN' });
+  Object.assign(unknown, { commandedDurationSeconds: null });
+  const missing = makeActuation({ expectationId: 'exp-2', deviceName: 'South Valve', status: 'OPEN_TIMEOUT' });
+  Reflect.deleteProperty(missing, 'commandedDurationSeconds');
+  render(<IrrigationOutcomesPanel response={response([unknown, missing])} loading={false} error={null} />);
+  expect(screen.getByText('North Valve')).toBeInTheDocument();
+  expect(screen.getByText('South Valve')).toBeInTheDocument();
+});

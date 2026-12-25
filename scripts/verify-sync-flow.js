@@ -1460,7 +1460,7 @@ for (const finding of scanFunctionNodes(flows)) {
 }
 console.log('OK no function node bare-requires a non-builtin module');
 expectIncludes('History Rollup Tick', 'osiHistory.runRollupJob', 'calls the helper rollup job');
-expectIncludes('History API Router', 'osiHistory.buildZoneExportCsv', 'builds the zone CSV export via the helper');
+expectIncludes('History API Router', 'HR.buildZoneExport(db, osiHistory', 'builds the zone CSV export via the history router and helper');
 
 const bootstrapInject = flows.find((node) => node.id === 'sync-bootstrap-inject');
 if (!bootstrapInject) {
@@ -2963,7 +2963,7 @@ expectIncludesById('bf93cd55db0eb57f', "Device not found", 'chameleon-depth-save
 expectLibById('d0b2b1c1a937e16d', 'osiLib', 'osi-lib', 'scheduler query node loads its SWT query builder via osi-lib');
 expectIncludesById('d0b2b1c1a937e16d', 'const meanQuery = osiLib.require("scheduler-mean-query");', 'scheduler query node loads osi-scheduler-mean-query');
 expectIncludesById('d0b2b1c1a937e16d', 'if (!meanQuery.ok) { node.error(', 'scheduler query node sends no query when the builder cannot load');
-expectIncludesById('d0b2b1c1a937e16d', 'msg.topic = meanQuery.value.buildSwtMeanQuery(metric, zoneId, cutoffIso);', 'scheduler query node delegates the SWT query');
+expectIncludesById('d0b2b1c1a937e16d', 'msg.topic = meanQuery.value.buildSwtMeanQuery(metric, zoneId, cutoffIso, lastIso);', 'scheduler query node delegates the SWT query');
 expectExcludesById('d0b2b1c1a937e16d', 'FROM devices ds', 'an inline SWT query in the scheduler query node');
 expectFileIncludes('osi-scheduler-mean-query/index.js', schedulerMeanQuerySource, 'if (metric === "SWT_WM3" || metric === "SWT_3") rowValue = "v3";', 'scheduler can evaluate Chameleon SWT channel 3');
 expectFileIncludes('osi-scheduler-mean-query/index.js', schedulerMeanQuerySource, 'dd.swt_3 AS raw3', 'scheduler reads canonical SWT channel 3, which has no legacy alias');
