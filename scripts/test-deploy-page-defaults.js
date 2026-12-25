@@ -34,7 +34,7 @@ test('page step runs under lock before activation and repeats the warning at the
   assert.match(deploy.slice(deploy.indexOf('=== Deploy complete. ===')), /\$page_warning/);
 });
 
-for (const scenario of ['stock', 'fixed', 'custom', 'link', 'duplicate', 'fixed duplicate', 'other master',
+for (const scenario of ['stock', 'fixed', 'fixed interrupted', 'baseline unavailable', 'baseline refused', 'custom', 'link', 'duplicate', 'fixed duplicate', 'other master',
   'dump refused', 'changed master', 'test refused', 'signal refused', 'fifth', 'old response', 'restore refused', 'no response', 'unhealthy']) {
   test('page defaults / ' + scenario, t => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'page-'));
@@ -46,6 +46,9 @@ for (const scenario of ['stock', 'fixed', 'custom', 'link', 'duplicate', 'fixed 
     if (scenario === 'link') fs.symlinkSync('target', file);
     fs.writeFileSync(file, initial);
     fs.chmodSync(file, 0o640);
+    const originalInode = fs.statSync(file).ino;
+    const leftover = path.join(dir, '.page.abcdef');
+    if (scenario === 'fixed interrupted') fs.mkdirSync(leftover, { mode: 0o700 });
     const source = deploy.match(/# page defaults begin([\s\S]+?)# page defaults end/)[1];
     const sha = deploy.match(/file_sha256\(\) \{[^]*?\n\}/)[0];
     const script = `set -eu
@@ -70,11 +73,19 @@ curl() {
   case "$*" in
     */ubus) case "$CASE" in
         fifth) if [ "$(grep -c '/ubus$' calls)" -lt 5 ]; then echo 200; else echo 404; fi;;
-        'old response'|'restore refused') echo 200;;
+        'old response'|'restore refused'|'fixed interrupted') echo 200;;
         'no response'|unhealthy) return 7;;
         *) echo 404;;
       esac;;
-    */) [ "$CASE" != unhealthy ] && echo 200;;
+    */) if ! grep -q '^-t ' calls; then
+          cmp -s luci.locations original || return 8
+          case "$CASE" in
+            'baseline unavailable') return 7;;
+            'baseline refused') echo 403;;
+            fifth) echo 302;;
+            *) echo 200;;
+          esac
+        else [ "$CASE" != unhealthy ] && echo 200; fi;;
     *) exit 7;;
   esac
 }
@@ -94,7 +105,9 @@ echo "continued $page_warning"`;
     assert.equal(r.status, scenario === 'unhealthy' ? 1 : 0, r.stderr + calls);
     assert.equal(fs.readFileSync(file, 'utf8'), ['stock', 'fifth'].includes(scenario) ? fixed : initial);
     assert.equal(fs.statSync(file).mode & 0o777, 0o640);
-    assert.ok(!fs.readdirSync(dir).some(name => name.startsWith('.page.')));
+    const interrupted = scenario === 'fixed interrupted';
+    assert.deepEqual(fs.readdirSync(dir).filter(name => name.startsWith('.page.')), interrupted ? ['.page.abcdef'] : []);
+    if (interrupted) assert.ok(r.stderr.includes(leftover), r.stderr);
     assert.equal(fs.lstatSync(file).isSymbolicLink(), scenario === 'link');
     const restored = ['old response', 'no response', 'unhealthy', 'restore refused'].includes(scenario);
     const probes = restored ? 15 : scenario === 'fifth' ? 5 : scenario === 'stock' ? 1 : 0;
@@ -108,10 +121,18 @@ echo "continued $page_warning"`;
       if (scenario !== 'restore refused') assert.equal(tail[1], 'signal -HUP 12345');
       assert.match(tail.at(-1), /https:\/\/127\.0\.0\.1\/$/);
     }
+    const fixedProbe = ['fixed', 'fixed interrupted'].includes(scenario);
+    const baseline = probes || ['baseline unavailable', 'baseline refused', 'test refused', 'changed master', 'signal refused'].includes(scenario);
+    const recovery = restored || ['test refused', 'changed master', 'signal refused'].includes(scenario);
+    assert.equal((calls.match(/https:\/\/127\.0\.0\.1\/$/gm) || []).length, Number(!!baseline) + Number(recovery), calls);
+    if (fixedProbe || scenario.startsWith('baseline')) {
+      assert.doesNotMatch(calls, /^-t |^signal /m);
+      assert.equal(fs.statSync(file).ino, originalInode);
+    }
     if (probes) assert.equal((calls.match(/^sleep 1$/gm) || []).length, probes);
     if (scenario === 'unhealthy') assert.doesNotMatch(r.stdout, /continued/);
     else if (['stock', 'fifth', 'fixed'].includes(scenario)) assert.match(r.stdout, /continued \n$/);
     else assert.match(r.stdout, /continued WARN/);
-    assert.equal((calls.match(/https:\/\/127\.0\.0\.1\/ubus$/gm) || []).length, probes, calls);
+    assert.equal((calls.match(/https:\/\/127\.0\.0\.1\/ubus$/gm) || []).length, fixedProbe ? 1 : probes, calls);
   });
 }

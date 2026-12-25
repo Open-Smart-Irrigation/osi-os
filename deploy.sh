@@ -4818,6 +4818,11 @@ update_page_defaults() (
     old=6a13396895833ff88c47e14ff00e086a6ab7c4723fe538f0fa7d750eba48ac1c
     digest=$(file_sha256 "$file") || return 1
     case "$digest" in "$old"|"$fixed") ;; *) return 1 ;; esac
+    # The previous deploy may have ended between the rename and the reload.
+    for saved in "${file%/*}"/.page.??????; do
+        [ -d "$saved" ] || continue
+        echo "WARN: earlier administration page files remain at $saved. Check them manually." >&2
+    done
     pid=$(cat /var/run/nginx.pid) || return 1
     case "$pid" in ''|0*|1|*[!0-9]*) return 1 ;; esac
     set -- -c /etc/nginx/uci.conf -g 'daemon off;'
@@ -4826,8 +4831,17 @@ update_page_defaults() (
     config=$(/usr/sbin/nginx -T "$@" 2>/dev/null) || return 1
     printf '%s\n' "$config" | grep -Fxq "# configuration file $file:" || return 1
     count=$(printf '%s\n' "$config" | awk '{sub(/#.*/, ""); n+=gsub(/ubus_interpreter/, "")} END {print n+0}')
-    if [ "$digest" = "$fixed" ]; then [ "$count" = 0 ] || return 1; return 0; fi
+    page_status() {
+        curl -q --proxy '' --noproxy '*' -ks --max-time 5 -o /dev/null -w '%{http_code}' "https://127.0.0.1/$1"
+    }
+    if [ "$digest" = "$fixed" ]; then
+        [ "$count" = 0 ] && status=$(page_status ubus) && [ "$status" = 404 ] || return 1
+        return 0
+    fi
     [ "$count" = 1 ] || return 1
+    # Only a previously working page can block activation on recovery.
+    status=$(page_status '') || return 1
+    case "$status" in 200|302) ;; *) return 1 ;; esac
 
     dir=$(mktemp -d "${file%/*}/.page.XXXXXX") || return 1
     trap 'rm -rf "$dir"' EXIT
@@ -4840,9 +4854,6 @@ update_page_defaults() (
     [ "$(file_sha256 "$dir/new")" = "$fixed" ] && [ ! -L "$file" ] &&
         [ "$(file_sha256 "$file")" = "$old" ] &&
         mv -f "$dir/new" "$file" || return 1
-    page_status() {
-        curl -q --proxy '' --noproxy '*' -ks --max-time 5 -o /dev/null -w '%{http_code}' "https://127.0.0.1/$1"
-    }
     reload_page() { /usr/sbin/nginx -t "$@" && master "$@" && kill -HUP "$pid"; }
     sent=0
     if reload_page "$@"; then
