@@ -1,0 +1,99 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const { spawnSync } = require('node:child_process');
+const root = path.join(__dirname, '..');
+const deploy = fs.readFileSync(path.join(root, 'deploy.sh'), 'utf8');
+const page = profile => fs.readFileSync(path.join(root,
+  'conf/full_raspberrypi_bcm27xx_bcm' + profile, 'files/etc/nginx/conf.d/luci.locations'), 'utf8');
+// 60_nginx-luci-support from the 4.9.0 package.
+const block = `
+location /ubus {
+        ubus_interpreter;
+        ubus_socket_path /var/run/ubus/ubus.sock;
+        ubus_parallel_req 2;
+}
+`;
+
+test('both images preserve the package page and first boot leaves it alone', () => {
+  const fixed = page(2712);
+  assert.equal(page(2709), fixed);
+  assert.match(fixed, /^# .*ubus/);
+  assert.doesNotMatch(fixed, /ubus_interpreter/);
+  assert.equal(require('node:crypto').createHash('sha256').update(fixed.slice(fixed.indexOf('\n') + 1)).digest('hex'),
+    '486cb54f1b0471c9a00507104bfeff8b2b85294ef506cf83eb6619d3e78dffb0');
+});
+
+test('page step runs under lock before activation and repeats the warning at the end', () => {
+  const start = deploy.indexOf('# page defaults begin');
+  assert.ok(start > deploy.indexOf('take_deploy_lock || exit 1') && start > deploy.indexOf('early_disk_check || exit 1'));
+  assert.ok(start < deploy.indexOf('run_schema_migration || exit 1'));
+  assert.match(deploy.slice(deploy.indexOf('=== Deploy complete. ===')), /\$page_warning/);
+});
+
+for (const scenario of ['stock', 'fixed', 'custom', 'link', 'duplicate', 'fixed duplicate', 'other master',
+  'dump refused', 'changed master', 'test refused', 'signal refused', 'old response', 'no response', 'unhealthy']) {
+  test('page defaults / ' + scenario, t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'page-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const fixed = page(2712);
+    const old = fixed.slice(fixed.indexOf('\n') + 1) + block;
+    const file = path.join(dir, 'luci.locations');
+    const initial = scenario.startsWith('fixed') ? fixed : scenario === 'custom' ? old + '# local\n' : old;
+    if (scenario === 'link') fs.symlinkSync('target', file);
+    fs.writeFileSync(file, initial);
+    fs.chmodSync(file, 0o640);
+    const source = deploy.match(/# page defaults begin([\s\S]+?)# page defaults end/)[1];
+    const sha = deploy.match(/file_sha256\(\) \{[^]*?\n\}/)[0];
+    const script = `set -eu
+${sha}
+nginx() {
+  echo "$*" >>calls
+  case "$1" in
+    -T) [ "$CASE" != "dump refused" ] || return 1
+        echo "# configuration file $PWD/luci.locations:"; cat luci.locations
+        case "$CASE" in *duplicate*) echo 'location /other { ubus_interpreter; }';; esac;;
+    -t) if [ "$CASE" = "changed master" ]; then echo other >proc/12345/cmdline; fi
+        cmp luci.locations expected && [ "$CASE" != 'test refused' ];;
+    *) exit 6;;
+  esac
+}
+kill() { echo "signal $*" >>calls; [ "$CASE" != 'signal refused' ]; }
+sleep() { :; }
+curl() {
+  echo "$*" >>calls
+  case "$*" in
+    */ubus) case "$CASE" in 'old response') echo 200;; 'no response'|unhealthy) return 7;; *) echo 404;; esac;;
+    */) [ "$CASE" != unhealthy ] && echo 200;;
+    *) exit 7;;
+  esac
+}
+${source.replaceAll('/etc/nginx/conf.d/luci.locations', dir + '/luci.locations')
+    .replaceAll('/var/run/nginx.pid', dir + '/pid').replaceAll('/proc/', dir + '/proc/')
+    .replaceAll('/usr/sbin/nginx -', 'nginx -')}
+echo "continued $page_warning"`;
+    fs.writeFileSync(path.join(dir, 'expected'), fixed);
+    fs.writeFileSync(path.join(dir, 'pid'), '12345\n');
+    fs.mkdirSync(path.join(dir, 'proc/12345'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'proc/12345/cmdline'), scenario === 'other master' ? 'other' :
+      'nginx: master process /usr/sbin/nginx -c /etc/nginx/uci.conf -g daemon off;\0');
+    fs.writeFileSync(path.join(dir, 'calls'), '');
+    const r = spawnSync('/bin/sh', ['-c', script], { cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH, CASE: scenario } });
+    const calls = fs.readFileSync(path.join(dir, 'calls'), 'utf8');
+    assert.equal(r.status, scenario === 'unhealthy' ? 1 : 0, r.stderr + calls);
+    assert.equal(fs.readFileSync(file, 'utf8'), scenario === 'stock' ? fixed : initial);
+    assert.equal(fs.statSync(file).mode & 0o777, 0o640);
+    assert.ok(!fs.readdirSync(dir).some(name => name.startsWith('.page.')));
+    assert.equal(fs.lstatSync(file).isSymbolicLink(), scenario === 'link');
+    const changed = ['stock', 'signal refused', 'old response', 'no response', 'unhealthy'].includes(scenario);
+    assert.equal((calls.match(/^signal -HUP 12345$/gm) || []).length, Number(changed), calls);
+    assert.equal(calls.includes('-t -c /etc/nginx/uci.conf -g daemon off;'), changed || ['test refused', 'changed master'].includes(scenario), calls);
+    if (scenario === 'unhealthy') assert.doesNotMatch(r.stdout, /continued/);
+    else if (['stock', 'fixed'].includes(scenario)) assert.match(r.stdout, /continued \n$/);
+    else assert.match(r.stdout, /continued WARN/);
+    assert.equal((calls.match(/https:\/\/127\.0\.0\.1\/ubus$/gm) || []).length, Number(changed && scenario !== 'signal refused'), calls);
+  });
+}

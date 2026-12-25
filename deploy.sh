@@ -4808,6 +4808,67 @@ fi
 
 early_disk_check || exit 1
 
+# page defaults begin
+# The stock master uses this title and these exact arguments. Leave other
+# layouts alone. Use HUP directly because the init script may restart nginx.
+update_page_defaults() (
+    file=/etc/nginx/conf.d/luci.locations
+    [ -f "$file" ] && [ ! -L "$file" ] && [ "$(readlink -f "$file")" = "$file" ] || return 1
+    fixed=4a1c8a01846da7987e17923cd88543856380a395c6cb07aada37c0dd2309e365
+    old=6a13396895833ff88c47e14ff00e086a6ab7c4723fe538f0fa7d750eba48ac1c
+    digest=$(file_sha256 "$file") || return 1
+    case "$digest" in "$old"|"$fixed") ;; *) return 1 ;; esac
+    pid=$(cat /var/run/nginx.pid) || return 1
+    case "$pid" in ''|0*|1|*[!0-9]*) return 1 ;; esac
+    set -- -c /etc/nginx/uci.conf -g 'daemon off;'
+    master() { [ "$(tr -d '\000' < "/proc/$pid/cmdline")" = "nginx: master process /usr/sbin/nginx $*" ]; }
+    master "$@" || return 1
+    config=$(/usr/sbin/nginx -T "$@" 2>/dev/null) || return 1
+    printf '%s\n' "$config" | grep -Fxq "# configuration file $file:" || return 1
+    count=$(printf '%s\n' "$config" | awk '{sub(/#.*/, ""); n+=gsub(/ubus_interpreter/, "")} END {print n+0}')
+    if [ "$digest" = "$fixed" ]; then [ "$count" = 0 ] || return 1; return 0; fi
+    [ "$count" = 1 ] || return 1
+
+    dir=$(mktemp -d "${file%/*}/.page.XXXXXX") || return 1
+    trap 'rm -rf "$dir"' EXIT
+    cp -p "$file" "$dir/old" && [ "$(file_sha256 "$dir/old")" = "$old" ] || return 1
+    # The pinned package file occupies the first 17 lines. Preserve its mode.
+    cp -p "$dir/old" "$dir/new" || return 1
+    { echo '# LuCI uses admin/ubus. Keep this marker for 60_nginx-luci-support.'
+      head -n 17 "$dir/old"
+    } > "$dir/new" || return 1
+    [ "$(file_sha256 "$dir/new")" = "$fixed" ] && [ ! -L "$file" ] &&
+        [ "$(file_sha256 "$file")" = "$old" ] &&
+        mv -f "$dir/new" "$file" || return 1
+    page_status() {
+        curl -q --proxy '' --noproxy '*' -ks --max-time 5 -o /dev/null -w '%{http_code}' "https://127.0.0.1/$1"
+    }
+    if /usr/sbin/nginx -t "$@" && master "$@" && kill -HUP "$pid"; then
+        sleep 1
+        if status=$(page_status ubus) && [ "$status" = 404 ]; then return 0; fi
+    fi
+    if ! mv -f "$dir/old" "$file"; then
+        trap - EXIT
+        echo "WARN: could not restore $file. Saved copy at $dir/old" >&2
+    fi
+    status=$(page_status '') || return 2
+    case "$status" in 200|302) return 1 ;; *) return 2 ;; esac
+)
+
+page_warning=""
+if update_page_defaults; then
+    echo "OK: administration page defaults checked"
+else
+    page_result=$?
+    page_warning="WARN: the administration page setting is still open or unverified and needs a manual check."
+    echo "$page_warning" >&2
+    if [ "$page_result" = 2 ]; then
+        echo "ERROR: nginx did not answer normally. Stopping before payload activation." >&2
+        exit 1
+    fi
+fi
+# page defaults end
+
 # osi-server configuration begin
 ensure_osi_server_config || exit 1
 # osi-server configuration end
@@ -5281,6 +5342,7 @@ if [ "$soil_profile_repair_failed" = 1 ]; then
     echo "        node $BOOTSTRAP_SCRIPT_FALLBACK --repair-soil-profiles"
     echo ""
 fi
+if [ -n "$page_warning" ]; then echo "  $page_warning"; fi
 if [ -n "$tailscale_init_warning" ]; then
     echo "  $tailscale_init_warning"
     echo ""
