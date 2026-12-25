@@ -43,6 +43,8 @@ configuration() {
 	mkdir -p /var/etc/$PACKAGE_NAME
 	rm -rf /var/etc/$PACKAGE_NAME/*.toml
 	echo "" > /var/etc/$PACKAGE_NAME/$PACKAGE_NAME.toml
+	# It gets a copy of the API secret.
+	chmod 600 /var/etc/$PACKAGE_NAME/$PACKAGE_NAME.toml
 
 	cat >> /var/etc/$PACKAGE_NAME/$PACKAGE_NAME.toml <<- EOF
 		[logging]

@@ -81,7 +81,7 @@ jobs:
           # Each script ends with a line of its own; the number in it must not fall.
           at_least() { [ "$(sed -n "s/^$2\$/\\1/p" "$log")" -ge "$1" ] || { echo "fewer than $1: $2"; exit 1; }; }
           at_least 5 'PERSISTENT_LOG_DEFAULTS_OK (\([0-9]*\) cases)'
-          at_least 91 'chirpstack-api-key: \([0-9]*\) passed, 0 failed'
+          at_least 92 'chirpstack-api-key: \([0-9]*\) passed, 0 failed'
           at_least 28 'TAILSCALE_OFF_WITHOUT_LOGIN_OK (\([0-9]*\) cases)'
           at_least 93 'osi-bootstrap-fresh: \([0-9]*\) passed, 0 failed'
           at_least 158 'verify-go-image test: .* checks in the whole stand-in, \([0-9]*\) cases passed, 0 failed'

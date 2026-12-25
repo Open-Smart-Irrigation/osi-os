@@ -106,7 +106,12 @@ Check the [first-boot seed retry release gate](https://github.com/Open-Smart-Irr
 1. For a new gateway, download the [factory image](https://github.com/Open-Smart-Irrigation/osi-os/releases) for your board. Choose `rpi5` for Pi 5 or `rpi4` for Pi 4, 400, 3 or 2.
 2. Write the `.img.gz` to a blank microSD card. Keep cards with farm records separate.
 3. Insert the card and power up the assembled Pi with Ethernet unplugged.
-4. Join the setup Wi-Fi using the name and password in the [OSI OS firmware row](#default-wi-fi-access-point-first-boot). Open `http://192.168.0.1` and set a private root password before connecting the Pi to the farm network.
+4. Commission the gateway in this order, with the Ethernet cable still unplugged:
+   1. Join the setup Wi-Fi using the name and password in the [OSI OS firmware row](#default-wi-fi-access-point-first-boot).
+   2. Open `http://192.168.0.1` and set a private system password (user `root`).
+   3. Set your own Wi-Fi password under Network > Wireless, then join the Wi-Fi again with it.
+   4. Open `http://192.168.0.1:1880/gui/` and create the first dashboard account.
+   5. Only then connect the gateway to the farm network.
 
 ### Path B first boot
 
