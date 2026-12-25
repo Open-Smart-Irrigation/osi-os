@@ -137,8 +137,8 @@ const SwtForm: React.FC<SwtFormProps> = ({ metric, threshold, duration, zoneId, 
         <input
           id={ids.duration}
           type="number"
-          value={duration}
-          onChange={e => onDuration(Number(e.target.value))}
+          value={Number.isNaN(duration) ? '' : duration}
+          onChange={e => onDuration(e.target.valueAsNumber)}
           min="1" max="240" step="1"
           className="w-full px-3 py-2 bg-[var(--card)] border-2 border-[var(--border)] rounded-lg text-[var(--text)] focus:outline-none focus:border-[var(--focus)] focus:ring-2 focus:ring-[var(--focus)]"
         />
@@ -192,8 +192,8 @@ const DendroForm: React.FC<DendroFormProps> = ({
           <input
             id={ids.duration}
             type="number"
-            value={duration}
-            onChange={e => onDuration(Number(e.target.value))}
+            value={Number.isNaN(duration) ? '' : duration}
+            onChange={e => onDuration(e.target.valueAsNumber)}
             min="1" max="240" step="1"
             className="w-full px-3 py-2 bg-[var(--card)] border-2 border-[var(--border)] rounded-lg text-[var(--text)] focus:outline-none focus:border-[var(--focus)] focus:ring-2 focus:ring-[var(--focus)]"
           />
@@ -345,6 +345,7 @@ export const ScheduleSection: React.FC<ScheduleSectionProps> = ({
     }
   };
 
+  // A blank number field holds NaN, which fails these checks.
   const activeDuration = schedulerType === 'DENDRO' ? dendroDuration : swtDuration;
   const canSave = Number.isFinite(activeDuration) && Number.isInteger(activeDuration) && activeDuration >= 1 && activeDuration <= 240
     && (schedulerType === 'DENDRO' || (Number.isFinite(threshold) && threshold > 0 && threshold <= 300));
