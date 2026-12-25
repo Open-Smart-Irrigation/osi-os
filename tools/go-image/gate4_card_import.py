@@ -436,6 +436,7 @@ class Emulator(Bench):
         vm.send(b'sync && reboot\n')
         vm.wait_for_reboot()
         vm.stop()
+        vm.require_restart()
         vm.reach(cloud.port)
         vm.start()
         guest.sample(vm)

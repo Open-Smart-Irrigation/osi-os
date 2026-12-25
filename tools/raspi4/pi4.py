@@ -129,8 +129,10 @@ class Pi4(Guest):
             remaining = deadline - time.monotonic()
             if remaining <= 0 or not select.select([self.process.stdout], [], [], remaining)[0]:
                 raise TimeoutError('guest did not reboot')
-            if not os.read(self.process.stdout.fileno(), 65536):
+            chunk = os.read(self.process.stdout.fileno(), 65536)
+            if not chunk:
                 break
+            self.capture(chunk)     # the kernel's last line says whether this was a restart
         code = self.process.wait(timeout=max(0.1, deadline - time.monotonic()))
         if code:
             raise RuntimeError(f'QEMU exited with status {code} during guest reboot')

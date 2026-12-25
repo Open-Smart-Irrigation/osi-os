@@ -4,7 +4,9 @@
 Offline. The root filesystem is unpacked from the image itself, so the check
 covers what is shipped and not what the build left in its staging directory.
 scripts/verify-go-image.sh judges what it covers; this adds a walk over the
-whole tree and over every package name, digits included.
+whole tree and over every package name, digits included. It also reads the boot
+partition, because the other gates start the kernel without the board's firmware
+and with a device tree the emulator has changed.
 """
 import os
 from pathlib import Path
@@ -14,6 +16,7 @@ import struct
 import subprocess
 import sys
 
+import boot_partition
 from gatelib import BOARDS, Gate, NotJudged, REPO, arguments, check_target
 
 sys.path.insert(0, str(REPO/'tools/raspi5'))
@@ -48,6 +51,12 @@ def root_partition(image):
     if not start or not count or magic != b'hsqs':
         raise NotJudged('the second partition is not a SquashFS')
     return start * 512
+
+
+def boot_offset(image):
+    """Byte offset of the first MBR partition, which the board's firmware reads."""
+    with image.open('rb') as f:
+        return struct.unpack_from('<I', f.read(512), 454)[0] * 512
 
 
 def unpack(image, offset, rootfs, log):
@@ -139,9 +148,11 @@ def body(gate, source, go, manifest):
         disk, rootfs = work/'image.img', work/'rootfs'
         expand_image(gate.image, disk)
         count = unpack(disk, root_partition(disk), rootfs, gate.out)
+        odd = boot_partition.problems(disk, boot_offset(disk), gate.board.name)
         disk.unlink()
         gate.keep(gate.out/'rootfs-listing.txt')
         check_target(gate, rootfs)
+        gate.check('the boot partition has the settings and the device tree of the board', not odd, '; '.join(odd)[:600])
 
         names = packages(rootfs)
         if manifest:

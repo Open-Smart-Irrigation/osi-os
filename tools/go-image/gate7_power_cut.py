@@ -93,7 +93,10 @@ class Bench:
         return self.rows
 
     def cut(self):
+        if self.vm.process.poll() is not None:
+            raise RuntimeError('the emulator ended before the cut')
         self.vm.stop(cut=True)
+        self.vm.require_qemu_exit(-9)
 
     def boot(self):
         self.vm.start()

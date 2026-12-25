@@ -43,7 +43,7 @@ jobs:
           # tests run exits 0 too, so each step also asks for the number of tests it had when this was written.
           if grep -E '\.\.\. skipped|^Ran 0 tests' "$OSI_TEST_SCRATCH/gates.log"; then exit 1; fi
           grep -x OK "$OSI_TEST_SCRATCH/gates.log"
-          [ "$(sed -n 's/^Ran \([0-9]*\) tests in .*/\1/p' "$OSI_TEST_SCRATCH/gates.log")" -ge 284 ]
+          [ "$(sed -n 's/^Ran \([0-9]*\) tests in .*/\1/p' "$OSI_TEST_SCRATCH/gates.log")" -ge 289 ]
       - name: Launcher of the 64-bit Pi 4 image
         working-directory: tools/go-image/pi4-arm64
         run: |
@@ -103,7 +103,7 @@ jobs:
           at_least 91 'chirpstack-api-key: \([0-9]*\) passed, 0 failed'
           at_least 28 'TAILSCALE_OFF_WITHOUT_LOGIN_OK (\([0-9]*\) cases)'
           at_least 93 'osi-bootstrap-fresh: \([0-9]*\) passed, 0 failed'
-          at_least 119 'verify-go-image test: .* checks in the whole stand-in, \([0-9]*\) cases passed, 0 failed'
+          at_least 149 'verify-go-image test: .* checks in the whole stand-in, \([0-9]*\) cases passed, 0 failed'
       - name: Tailscale scripts, in the shell family of the image
         run: |
           set -o pipefail

@@ -43,13 +43,14 @@ SQLITE='	$(call Build/Compile/Cargo,chirpstack,--no-default-features --features 
 RELEASE=25.12.6
 KERNEL_PATCHES=openwrt/target/linux/bcm27xx/patches-6.12
 MOVED=25.12.7
-# Two public prime256v1 keys: any two points in the right form will do.
+# Two public prime256v1 keys: one made for this test, whose private half was
+# never kept, and the one OpenWrt signs 25.12 with.
 KEY_START=MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE
 pem() {
 	printf '%s\n' '-----BEGIN PUBLIC KEY-----' "$(printf '%s' "$1" | cut -c1-64)" "$(printf '%s' "$1" | cut -c65-)" '-----END PUBLIC KEY-----'
 }
-OWN_KEY=$(pem "${KEY_START}EREREREREREREREREREREREREREREREREREREREREREiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIg==")
-OPENWRT_KEY=$(pem "${KEY_START}MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzNERERERERERERERERERERERERERERERERERERERERERA==")
+OWN_KEY=$(pem "${KEY_START}A9nZiMifx3uSoY9q8iYh7E4g8zTJW5RArtF9Y1d/RGOtekQsTLODZX7NCIAzaoS2Pv6b2nQcRo0ijW8PytlsFg==")
+OPENWRT_KEY=$(pem "${KEY_START}CqruC4JU7pfpnkQuueBaT29I1dFxXbc7xYsY5R2+r3Hg3SO3B2QLpMaghA9Uzx/E2PGaNkYe24uPPg/n7Q9Jeg==")
 
 # make_source DIR: the files the verifier reads from a source tree.
 make_source() {
@@ -116,7 +117,7 @@ make_rootfs() {
 	printf '%s\n' '#!/bin/sh' 'uci -q batch <<EOF' 'set osi-server.cloud.firmware_version=1.0.0' 'commit osi-server' 'EOF' \
 		>"$r/etc/uci-defaults/96_osi_server_config"
 	mkdir -p "$r/usr/lib"
-	printf '%s\n' 'NAME="OSI OS"' 'PRETTY_NAME="OSI OS 1.0.0"' >"$r/usr/lib/os-release"
+	printf '%s\n' 'NAME="OSI OS"' 'PRETTY_NAME="OSI OS 1.0.0"' 'OPENWRT_BOARD="bcm27xx/bcm2712"' >"$r/usr/lib/os-release"
 	cp "$s/$OVERLAY/etc/banner" "$r/etc/"
 	printf 'stand-in seed database\n' >"$r/usr/share/db/farming.db"
 	cp "$s/database/migrations/ordered/CHECKSUMS.json" "$r/usr/share/osi-edge/CHECKSUMS.json"
@@ -124,6 +125,8 @@ make_rootfs() {
 	cp -R "$s/$GUI/." "$r/usr/lib/node-red/gui/"
 	cp "$s/feeds/chirpstack-openwrt-feed/apps/node-red/files/node-red.nginx" "$r/etc/nginx/conf.d/node-red.locations"
 	cp "$s/$OVERLAY/etc/nginx/conf.d/luci.locations" "$r/etc/nginx/conf.d/"
+	ln -s tmp "$r/var" # as in the image; the next link leads there
+	ln -s /var/lib/nginx/uci.conf "$r/etc/nginx/uci.conf"
 	chmod 755 "$r/usr/lib/node-red" "$r/usr/lib/node-red/gui" "$r/usr/lib/node-red/gui/assets"
 	chmod 644 "$r/usr/lib/node-red/gui/index.html" "$r/usr/lib/node-red/gui/assets/app.js"
 	chmod 700 "$r/srv/node-red"
@@ -146,6 +149,12 @@ make_rootfs() {
 	mkdir -p "$r/etc/apk/keys" "$r/etc/apk/repositories.d" "$r/tmp" "$r/sbin"
 	printf '%s\n' "$OWN_KEY" >"$r/etc/apk/keys/public-key.pem"
 	printf '%s\n' "$OPENWRT_KEY" >"$r/etc/apk/keys/openwrt-25.12.pem"
+	printf '%s\n' "DISTRIB_TARGET='bcm27xx/bcm2712'" "DISTRIB_ARCH='aarch64_cortex-a76'" >"$r/etc/openwrt_release"
+	echo aarch64_cortex-a76 >"$r/etc/apk/arch"
+	printf '%s\n' '# add your custom package feeds here' '#' >"$r/etc/apk/repositories.d/customfeeds.list"
+	printf "https://downloads.openwrt.org/releases/$RELEASE/%s/packages.adb\n" targets/bcm27xx/bcm2712/packages \
+		packages/aarch64_cortex-a76/base packages/aarch64_cortex-a76/luci packages/aarch64_cortex-a76/packages \
+		packages/aarch64_cortex-a76/routing >"$r/etc/apk/repositories.d/distfeeds.list"
 	# Links as the image has them: relative, and into folders of the gateway.
 	ln -s /tmp/resolv.conf "$r/etc/resolv.conf"
 	ln -s ../bin/busybox "$r/sbin/reboot"
@@ -217,6 +226,13 @@ case_defect package-list-of-something-else 1 'rootfs: package list' 'printf "P:m
 case_defect package-list-without-versions 1 'rootfs: package list' 'sed -i "/^V:/d" "$rootfs/lib/apk/db/installed"'
 case_defect package-list-is-a-link 1 'rootfs: package list' 'mv "$rootfs/lib/apk/db/installed" "$rootfs/lib/apk/db/list"; ln -s list "$rootfs/lib/apk/db/installed"'
 case_defect package-list-in-opkg-form 1 'rootfs: package list' 'sed -i "s/^P:/Package: /; s/^V:/Version: /" "$rootfs/lib/apk/db/installed"'
+# One package's name must not be read with the version of another.
+case_defect package-list-name-without-version 1 'rootfs: package list' 'printf "P:osi-edge\nA:x\n\nV:1.0.0-r1\nA:x\n\nP:busybox\nV:1-r1\n\n" >"$rootfs/lib/apk/db/installed"'
+only 'rootfs: package list'
+case_defect package-list-two-names 1 'rootfs: package list' 'printf "P:osi-extra\nP:osi-other\nV:1-r1\n\n" >>"$rootfs/lib/apk/db/installed"'
+case_defect package-list-two-versions 1 'rootfs: package list' 'sed -i "s/^V:1.0.0-r1$/&\nV:1.0.0-r2/" "$rootfs/lib/apk/db/installed"'
+case_defect package-list-name-twice 1 'rootfs: package list' 'printf "P:osi-edge\nV:1.0.0-r2\n\n" >>"$rootfs/lib/apk/db/installed"'
+case_defect package-list-without-last-empty-line 0 '' 'sed -i "\$d" "$rootfs/lib/apk/db/installed"'
 case_defect apk-missing 1 'rootfs: package manager: usr/bin/apk' 'rm "$rootfs/usr/bin/apk"'
 only 'rootfs: package manager'
 case_defect opkg-program 1 'rootfs: package manager: bin/opkg' ': >"$rootfs/bin/opkg"'
@@ -238,6 +254,12 @@ case_defect gui-file-missing 1 'rootfs: GUI' 'rm "$rootfs/usr/lib/node-red/gui/a
 case_defect nginx-changed 1 'rootfs: nginx locations' 'printf "location /x {}\n" >>"$rootfs/etc/nginx/conf.d/node-red.locations"'
 case_defect luci-locations-of-package 1 'rootfs: nginx /ubus' 'printf "location /cgi-bin/luci {}\n" >"$rootfs/etc/nginx/conf.d/luci.locations"'
 case_defect ubus-open 1 'rootfs: nginx /ubus' 'printf "location /ubus {\n\tubus_interpreter;\n}\n" >"$rootfs/etc/nginx/conf.d/other.locations"'
+case_defect ubus-open-on-one-line 1 'rootfs: nginx /ubus' 'printf "server { listen 80; location /ubus { ubus_interpreter; } }\n" >"$rootfs/etc/nginx/conf.d/other.conf"'
+only 'rootfs: nginx /ubus'
+case_defect ubus-open-over-two-lines 1 'rootfs: nginx /ubus' 'printf "location\n\t/ubus\n{ return 200; }\n" >"$rootfs/etc/nginx/conf.d/other.conf"'
+case_defect ubus-under-another-address 1 'rootfs: nginx /ubus' 'printf "location /calls { ubus_socket_path /var/run/ubus.sock; }\n" >"$rootfs/etc/nginx/conf.d/other.conf"'
+case_defect nginx-file-is-a-link 1 'rootfs: nginx /ubus' 'ln -s /usr/share/other.conf "$rootfs/etc/nginx/conf.d/other.conf"'
+case_defect ubus-in-a-comment 0 '' 'printf "# location /ubus { ubus_interpreter; }\nserver { listen 80; } # no location /ubus {\n" >"$rootfs/etc/nginx/conf.d/other.conf"'
 case_defect firmware-old 1 'rootfs: firmware_version' 'sed -i "s/1.0.0/0.9.0/" "$rootfs/etc/uci-defaults/96_osi_server_config"'
 case_defect seed-changed 1 'rootfs: seed database' 'printf "changed\n" >>"$rootfs/usr/share/db/farming.db"'
 case_defect manifest-changed 1 'rootfs: migration manifest' 'printf "{}\n" >"$rootfs/usr/share/osi-edge/CHECKSUMS.json"'
@@ -276,9 +298,16 @@ case_defect key-of-rsa 1 'rootfs: package keys: .*public-key.pem' 'openssl genrs
 case_defect key-is-private 1 'rootfs: package keys: .*public-key.pem' 'openssl ecparam -name prime256v1 -genkey -noout -out "$rootfs/etc/apk/keys/public-key.pem"'
 case_defect key-with-the-private-one 1 'rootfs: package keys: .*public-key.pem' 'openssl ecparam -name prime256v1 -genkey -noout >>"$rootfs/etc/apk/keys/public-key.pem"'
 case_defect key-private-beside-it 1 'rootfs: package keys: .*private-key.pem' 'openssl ecparam -name prime256v1 -genkey -noout -out "$rootfs/etc/apk/keys/private-key.pem"'
+# The right form and length, but no point of the curve; and a good key that is not OpenWrt's.
+case_defect key-off-the-curve 1 'rootfs: package keys: .*public-key.pem' 'pem "${KEY_START}EREREREREREREREREREREREREREREREREREREREREREiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIg==" >"$rootfs/etc/apk/keys/public-key.pem"'
+only 'rootfs: package keys'
+case_defect key-in-the-place-of-openwrts 1 'rootfs: package keys: .*not OpenWrt' 'cp "$rootfs/etc/apk/keys/public-key.pem" "$rootfs/etc/apk/keys/openwrt-25.12.pem"'
+only 'rootfs: package keys'
 case_defect key-made-as-the-build-does 0 '' 'openssl ecparam -name prime256v1 -genkey -noout | openssl ec -pubout >"$rootfs/etc/apk/keys/public-key.pem"'
 case_defect key-cut-short 1 'rootfs: package keys' 'sed -i "3d" "$rootfs/etc/apk/keys/public-key.pem"'
 case_defect key-under-another-name 1 'rootfs: package keys: .*public-key.pub' 'cp "$rootfs/etc/apk/keys/public-key.pem" "$rootfs/etc/apk/keys/public-key.pub"'
+case_defect key-of-somebody-else 1 'rootfs: package keys: .*other.pem' 'openssl ecparam -name prime256v1 -genkey -noout | openssl ec -pubout >"$rootfs/etc/apk/keys/other.pem"'
+only 'rootfs: package keys'
 case_defect key-of-the-build-missing 1 'rootfs: package keys: etc/apk/keys/public-key.pem is missing' 'rm "$rootfs/etc/apk/keys/public-key.pem"'
 only 'rootfs: package keys'
 case_defect keys-missing 1 'rootfs: package keys' 'rm "$rootfs/etc/apk/keys/"*'
@@ -287,6 +316,23 @@ case_defect apk-folder-is-a-link 1 'rootfs: package keys: etc/apk is missing or 
 case_defect second-key-folder 1 'rootfs: package trust: present: lib/apk/keys' 'mkdir "$rootfs/lib/apk/keys"'
 only 'rootfs: package trust'
 case_defect apk-told-to-trust-all 1 'rootfs: package trust: present: etc/apk/config' 'echo allow-untrusted >"$rootfs/etc/apk/config"'
+# ---- where the gateway takes later packages from
+FEEDS=etc/apk/repositories.d
+case_defect feeds-of-another-release 1 'rootfs: package addresses: distfeeds.list' 'sed -i "s/$RELEASE/$MOVED/" "$rootfs/$FEEDS/distfeeds.list"'
+only 'rootfs: package addresses'
+case_defect feeds-of-the-other-board 1 'rootfs: package addresses: distfeeds.list' 'sed -i "s/a76/a72/; s/bcm2712/bcm2711/" "$rootfs/$FEEDS/distfeeds.list"'
+case_defect feeds-from-elsewhere 1 'rootfs: package addresses: distfeeds.list' 'sed -i "s/downloads.openwrt.org/mirror.example/" "$rootfs/$FEEDS/distfeeds.list"'
+case_defect feeds-one-more 1 'rootfs: package addresses: distfeeds.list' 'echo https://mirror.example/packages.adb >>"$rootfs/$FEEDS/distfeeds.list"'
+case_defect feeds-one-missing 1 'rootfs: package addresses: distfeeds.list' 'sed -i "/luci/d" "$rootfs/$FEEDS/distfeeds.list"'
+case_defect feeds-missing 1 'rootfs: package addresses: distfeeds.list' 'rm "$rootfs/$FEEDS/distfeeds.list"'
+case_defect feeds-custom 1 'rootfs: package addresses: customfeeds.list' 'echo https://mirror.example/packages.adb >>"$rootfs/$FEEDS/customfeeds.list"'
+case_defect feeds-another-file 1 'rootfs: package addresses: etc/apk/repositories.d/x.list' 'echo https://mirror.example/packages.adb >"$rootfs/$FEEDS/x.list"'
+case_defect feeds-old-file 1 'rootfs: package addresses: etc/apk/repositories is' ': >"$rootfs/etc/apk/repositories"'
+case_defect feeds-of-another-cpu 1 'rootfs: package addresses: etc/apk/arch' 'echo aarch64_generic >"$rootfs/etc/apk/arch"'
+case_defect feeds-for-no-board-of-ours 1 'rootfs: package addresses: etc/openwrt_release' 'sed -i "s/bcm2712/bcm2709/" "$rootfs/etc/openwrt_release"'
+case_defect feeds-of-the-pi4 0 '' 'sed -i "s/a76/a72/; s/bcm2712/bcm2711/" "$rootfs/$FEEDS/distfeeds.list" "$rootfs/etc/apk/arch" "$rootfs/etc/openwrt_release" "$rootfs/usr/lib/os-release"'
+case_defect board-of-the-other-file 1 'rootfs: board' 'sed -i "s/bcm2712/bcm2711/" "$rootfs/usr/lib/os-release"'
+only 'rootfs: board'
 case_defect chirpstack-missing 1 'rootfs: chirpstack' 'rm "$rootfs/usr/bin/chirpstack"'
 case_defect wrong-goarch 1 'usage' ':' mips
 

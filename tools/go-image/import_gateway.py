@@ -432,7 +432,7 @@ while :; do sleep 1; done
 SMALL = {
     'sbin/logread': '#!/bin/sh\ncat /tmp/log 2>/dev/null\n',
     'usr/bin/logger': '#!/bin/sh\n. /standin/lib\n[ "$1" = -t ] && { t=$2; shift 2; }\nsay "${t:-root}" "$*"\n',
-    'sbin/reboot': '#!/bin/sh\nkill -9 -1; kill -9 1\n',
+    'sbin/reboot': '#!/bin/sh\n: >/air/restart\nkill -9 -1; kill -9 1\n',
     'bin/date': '''#!/bin/sh
 [ "$1" = -u ] && { export TZ=UTC; shift; }
 o=$(cat /air/offset 2>/dev/null); o=${o:-0}; now=$(($(busybox date +%s) + o))
@@ -639,7 +639,7 @@ class Gateway(Guest):
             raise RuntimeError('previous guest has not been reaped')
         self.boots += 1
         self.unwire()
-        for name in ('net', 'edge', 'clock', 'offset', 'traffic'):      # of the last boot; the shell answers before init runs
+        for name in ('net', 'edge', 'clock', 'offset', 'traffic', 'restart'):      # of the last boot; the shell answers before init runs
             (self.air/name).unlink(missing_ok=True)
         self.buf, self.started = b'', time.monotonic()
         upper, work = self.card/'upper', self.card/'work'
@@ -703,6 +703,11 @@ class Gateway(Guest):
 
     def wait_for_reboot(self):
         self.process.wait(timeout=60)
+
+    def require_restart(self):
+        """No kernel writes a last line here: the stand-in's reboot leaves a file."""
+        if not (self.air/'restart').exists():
+            raise RuntimeError(f'boot {self.boots}: missing guest restart receipt')
 
     def stop(self, cut=False):
         if self.server is not None:

@@ -68,6 +68,9 @@ GPIO_PATCH=$source/openwrt/target/linux/bcm27xx/patches-6.12/950-0501-gpiolib-Ov
 GPIO_LINE='+	id = of_alias_get_id(to_of_node(gpiochip_choose_fwnode(gc)), "gpiochip");'
 # How the base64 body of every uncompressed public key on prime256v1 begins.
 EC_KEY_START=MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE
+# OpenWrt's public key for the packages of 25.12, as the tree's own package
+# openwrt-keyring installs it.
+OPENWRT_KEY=27d61d827d64ccf2f46dce5f52aec6279404d4a00686dafb22f52f3b4ee675f8
 # node_lines FILE...: prints "FILE:LINE:TEXT" for every line that starts node
 # as a command, and for a node shebang on the first line. Comment lines are
 # skipped, and leading NAME=value assignments are not part of the command.
@@ -133,13 +136,65 @@ node_lines() {
 
 # public_key FILE: a regular file that holds one public prime256v1 key in PEM
 # form and nothing else. OpenSSL writes such a key as 91 bytes, 124 in base64.
+# The two numbers in it must also be a point of the curve.
 public_key() {
 	local body
 	[ -f "$1" ] && [ ! -L "$1" ] || return 1
 	case $1 in *.pem) ;; *) return 1 ;; esac
 	[ "$(sed -n 1p "$1")" = '-----BEGIN PUBLIC KEY-----' ] && [ "$(sed -n '$p' "$1")" = '-----END PUBLIC KEY-----' ] || return 1
 	body=$(sed '1d;$d' "$1" | tr -d '\n')
-	case $body in *[!A-Za-z0-9+/=]*) return 1 ;; "$EC_KEY_START"*==) [ "${#body}" = 124 ] ;; *) return 1 ;; esac
+	case $body in *[!A-Za-z0-9+/=]*) return 1 ;; "$EC_KEY_START"*==) [ "${#body}" = 124 ] || return 1 ;; *) return 1 ;; esac
+	openssl pkey -pubin -in "$1" -pubcheck -noout >/dev/null 2>&1
+}
+
+# feed_problems: what is wrong with the addresses the image takes later
+# packages from. They follow from the release of the tree and the board.
+feed_problems() {
+	local release target arch want have path
+	release=$(tree_release)
+	target=$(sed -n "s/^DISTRIB_TARGET='\(.*\)'$/\1/p" "$rootfs/etc/openwrt_release" 2>/dev/null)
+	case $target in
+	bcm27xx/bcm2711) arch=aarch64_cortex-a72 ;;
+	bcm27xx/bcm2712) arch=aarch64_cortex-a76 ;;
+	*) echo "etc/openwrt_release names no board of this release: ${target:-none}"; return ;;
+	esac
+	[ "$(cat "$rootfs/etc/apk/arch" 2>/dev/null)" = "$arch" ] || echo "etc/apk/arch is not $arch"
+	want=$(printf "https://downloads.openwrt.org/releases/${release:-unknown}/%s/packages.adb\n" "targets/$target/packages" \
+		"packages/$arch/base" "packages/$arch/luci" "packages/$arch/packages" "packages/$arch/routing" | sort)
+	have=$(active_lines "$rootfs/etc/apk/repositories.d/distfeeds.list" | sort)
+	[ "$have" = "$want" ] || echo "distfeeds.list is not the five addresses of OpenWrt ${release:-unknown} for $target"
+	path=$(active_lines "$rootfs/etc/apk/repositories.d/customfeeds.list")
+	[ -z "$path" ] || echo "customfeeds.list names an address: $path"
+	# apk reads every *.list file of three folders, and one file beside them.
+	for path in $(cd "$rootfs" && ls -d etc/apk/repositories etc/apk/repositories.d/* lib/apk/repositories.d/* usr/lib/apk/repositories.d/* 2>/dev/null); do
+		case $path in
+		etc/apk/repositories.d/distfeeds.list | etc/apk/repositories.d/customfeeds.list)
+			[ -f "$rootfs/$path" ] && [ ! -L "$rootfs/$path" ] || echo "$path is no regular file" ;;
+		*) echo "$path is not part of the image" ;;
+		esac
+	done
+}
+
+# active_lines FILE: its lines without comments and empty ones.
+active_lines() {
+	sed 's/^[[:space:]]*//; s/[[:space:]]*$//; /^#/d; /^$/d' "$1" 2>&1
+}
+
+# tree_release: the OpenWrt release the source tree is.
+tree_release() {
+	sed -n 's/^VERSION_NUMBER:=$(if $(VERSION_NUMBER),$(VERSION_NUMBER),\([0-9.]*\))$/\1/p' "$source/openwrt/include/version.mk" 2>/dev/null
+}
+
+# nginx_ubus: every nginx file with a directive that serves /ubus, wherever in
+# a line it stands. Comments go first, then each directive gets a line.
+# 173 and 175 are the braces: find takes a second pair of them for its own.
+nginx_ubus() {
+	# uci.conf is written at the start of nginx from /etc/config/nginx.
+	find "$rootfs/etc/nginx" -type l ! -path "$rootfs/etc/nginx/uci.conf"
+	find "$rootfs/etc/nginx" -type f -exec sh -c 'for f; do
+		sed "s/^#.*//; s/[[:space:]]#.*//" "$f" | tr "\n\t;\173\175" "  \n\n\n" |
+			grep -qE "^ *(location .*ubus|ubus_)" && echo "$f"
+	done' sh {} + 2>&1
 }
 
 # pin NAME: the digest the Go source pins under NAME.
@@ -196,7 +251,7 @@ check_source() {
 		[ "$(sed -n 's/^ *OSI OS v//p' "$source/web/react-gui/src/pages/Login.tsx" 2>/dev/null)" = "${version:-unknown}" ] &&
 		ok "source: the banner and the login page say OSI OS $version" ||
 		fail 'source: shown version' "the banner or the login page does not say OSI OS ${version:-unknown}, the version the gateway reports"
-	release=$(sed -n 's/^VERSION_NUMBER:=$(if $(VERSION_NUMBER),$(VERSION_NUMBER),\([0-9.]*\))$/\1/p' "$source/openwrt/include/version.mk" 2>/dev/null)
+	release=$(tree_release)
 	for profile in $PROFILES; do
 		local config=$source/conf/$profile/.config name
 		name=${profile##*bcm27xx_}
@@ -294,14 +349,19 @@ check_rootfs() {
 		return ;;
 	esac
 	# Packages and executables
-	# apk's list of installed packages: "P:name", then "V:version". A list that
-	# is missing, empty or without this image's own package proves nothing.
+	# apk's list of installed packages: an empty line ends a package, and each
+	# has one "P:name" and one "V:version". A list that is missing, empty,
+	# damaged or without this image's own package proves nothing.
 	local database=$rootfs/lib/apk/db/installed
 	if [ ! -f "$database" ] || [ -L "$database" ]; then
 		fail 'rootfs: package list' 'lib/apk/db/installed is missing or no regular file'
-	elif ! awk '/^P:/ { name = substr($0, 3) } /^V:./ && name != "" { seen[name] = 1; name = "" }
-		END { exit !(("osi-edge" in seen) && ("busybox" in seen)) }' "$database"; then
-		fail 'rootfs: package list' "lib/apk/db/installed does not list osi-edge and busybox with a version ($(grep -c '^P:' "$database") names)"
+	elif ! awk 'function done_with() {
+			if (lines && (names != 1 || versions != 1 || seen[name]++)) bad = 1
+			lines = names = versions = 0; name = ""
+		}
+		/^$/ { done_with(); next } { lines++ } /^P:./ { names++; name = substr($0, 3) } /^V:./ { versions++ }
+		END { done_with(); exit !(!bad && ("osi-edge" in seen) && ("busybox" in seen)) }' "$database"; then
+		fail 'rootfs: package list' "lib/apk/db/installed is not a list with one name and one version for each package, osi-edge and busybox among them ($(grep -c '^P:' "$database") names)"
 	else
 		ok "rootfs: apk lists $(grep -c '^P:' "$database") installed packages, osi-edge among them"
 		n=$(grep -E '^P:node[a-z0-9._-]*$' "$database")
@@ -361,12 +421,18 @@ check_rootfs() {
 	[ -z "$n" ] && ok 'rootfs: etc/apk and its keys folder are real folders' ||
 		fail 'rootfs: package keys' "$(printf '%s\n' "$n" | tr '\n' ';')"
 	n=$(ls -A "$rootfs/etc/apk/keys" 2>&1 | while IFS= read -r path; do
+		case $path in public-key.pem | openwrt-25.12.pem) ;; *) echo "$path"; continue ;; esac
 		public_key "$rootfs/etc/apk/keys/$path" || echo "$path"
 	done)
-	[ -z "$n" ] && ok 'rootfs: the package keys are public prime256v1 keys in regular files' ||
+	[ -z "$n" ] && ok 'rootfs: the package keys are the two of this image, public prime256v1 keys in regular files' ||
 		fail 'rootfs: package keys' "no regular file with a public prime256v1 key: $(printf '%s' "$n" | tr '\n' ' ')"
 	[ -f "$rootfs/etc/apk/keys/public-key.pem" ] && ok 'rootfs: the key of this build is among them' ||
 		fail 'rootfs: package keys' 'etc/apk/keys/public-key.pem is missing'
+	[ "$(sha256 "$rootfs/etc/apk/keys/openwrt-25.12.pem" 2>/dev/null)" = "$OPENWRT_KEY" ] && ok "rootfs: OpenWrt's own key is the one of 25.12" ||
+		fail 'rootfs: package keys' "etc/apk/keys/openwrt-25.12.pem is not OpenWrt's key for 25.12"
+	n=$(feed_problems)
+	[ -z "$n" ] && ok 'rootfs: later packages come from the matching OpenWrt release alone' ||
+		fail 'rootfs: package addresses' "$(printf '%s' "$n" | tr '\n' ';')"
 	# apk reads trusted keys from a second folder, and options such as
 	# allow-untrusted from two files. The build writes none of them.
 	n=$(for path in lib/apk/keys etc/apk/config lib/apk/config; do
@@ -387,8 +453,7 @@ check_rootfs() {
 		fail 'rootfs: nginx locations' 'etc/nginx/conf.d/node-red.locations differs or is missing'
 	# LuCI uses admin/ubus. The package's first-boot script adds /ubus unless this file is ours
 	if cmp -s "$OVERLAY/etc/nginx/conf.d/luci.locations" "$rootfs/etc/nginx/conf.d/luci.locations" &&
-		grep -q ubus "$rootfs/etc/nginx/conf.d/luci.locations" &&
-		! grep -rqE '^[[:space:]]*(location[^{]*/ubus|ubus_)' "$rootfs/etc/nginx"; then
+		grep -q ubus "$rootfs/etc/nginx/conf.d/luci.locations" && [ -z "$(nginx_ubus)" ]; then
 		ok 'rootfs: nginx does not serve /ubus'
 	else
 		fail 'rootfs: nginx /ubus' 'etc/nginx/conf.d/luci.locations is not ours, or a file serves /ubus'
@@ -457,6 +522,10 @@ check_rootfs() {
 	[ -z "$n" ] && [ -z "$(grep -rl 'flash' "$rootfs/usr/lib/lua/luci/controller" 2>/dev/null)" ] &&
 		ok 'rootfs: no other LuCI menu entry leads to the flash page' ||
 		fail 'rootfs: LuCI flash page' "another entry leads to it: $n"
+	# Both release files name one board: gate 1 goes by the first, the package addresses by the second.
+	n=$(sed -n 's/^OPENWRT_BOARD="\(.*\)"$/\1/p' "$rootfs/usr/lib/os-release" 2>/dev/null)
+	[ -n "$n" ] && grep -qxF "DISTRIB_TARGET='$n'" "$rootfs/etc/openwrt_release" 2>/dev/null &&
+		ok "rootfs: both release files name $n" || fail 'rootfs: board' "usr/lib/os-release names ${n:-none}, etc/openwrt_release does not"
 	# The version, and ChirpStack itself
 	grep -qx 'set osi-server.cloud.firmware_version=1.0.0' "$rootfs/etc/uci-defaults/96_osi_server_config" 2>/dev/null &&
 		ok 'rootfs: firmware_version is 1.0.0' || fail 'rootfs: firmware_version' 'not 1.0.0 in 96_osi_server_config'

@@ -54,6 +54,8 @@ class CutCase(GateCase):
         self.gate.facts[gate6.SERVICE] = ['same']
         self.vm.stop = mock.Mock(side_effect=lambda cut=False: self.after_cut())
         self.vm.start = mock.Mock()
+        self.vm.require_qemu_exit = mock.Mock()
+        self.vm.process = mock.Mock(**{'poll.return_value': None})
         self.vm.send = mock.Mock()
         self.after_cut = lambda: None
         self.sensor, self.valve = mock.Mock(), mock.Mock(frames=[], counter=0, heard=0)

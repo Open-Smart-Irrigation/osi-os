@@ -13,9 +13,9 @@ The exit status is 0 only when all seven gates passed on the unchanged image. It
 
 | Gate | Script | Guest |
 |---|---|---|
-| 1 Zero-Node | `gate1_zero_node.py` | none, reads the root filesystem |
+| 1 Zero-Node | `gate1_zero_node.py` | none, reads the root filesystem and the boot partition |
 | extra: names on the card sheet | `check_card_sheet.py` | none |
-| 2 Fresh boot | `gate2_fresh_boot.py` | blank card up to one stored uplink; LuCI without its flash and reset page |
+| 2 Fresh boot | `gate2_fresh_boot.py` | blank card up to one stored uplink; LuCI without its flash and reset page; no `/ubus` |
 | extra: card sizes | `check_card_sizes.py` | first and second boot on three sizes of card |
 | 3 Outbound connections and link | `gate3_outbound_and_link.py` | blank card, the state of Tailscale, then the test server |
 | 4 Card import | `gate4_card_import.py` | imported 0.9 cards, one per row |
@@ -93,9 +93,15 @@ Every frame that does not carry one of the emulator's own hardware addresses, un
 
 The result lists the calls of that `tailscaled` as a fact. Only three kinds count as its own, all read in the source of 1.104.6: port 443 of the relay servers compiled into the program, the port mapping request to the router, and the kernel's answer to the program's test of its own network device. The init script switches the log upload off with `TS_NO_LOGS_NO_SUPPORT=true`, so a lookup of `log.tailscale.com` is red. Any other call in that time is red, and so is one of these three before the start. An image that runs Tailscale from the start gets no allowance; the gate then asks for the state without starting anything.
 
+## The boot partition in gate 1
+
+The emulators do not show whether the image's device tree is good. `tools/raspi5/raspi5b.c` builds the nodes behind the RP1 chip anew, among them GPIO, PWM, Ethernet and the name `gpiochip0`. `tools/raspi4/pi4.py` sets others. Both start the kernel with a first program of their own, whatever `config.txt` names. So gate 1 reads `config.txt` and the board's device trees from the image: the devices the gateway needs have to be there under their names, network, storage and GPIO switched on, SPI and I2C switched on by `config.txt`. A setting that replaces the start program, the kernel or the tree is red. Whether the firmware of a real board accepts the partition stays open until the bench test.
+
 ## LuCI's flash page in gate 2
 
 The page "Backup / Flash Firmware" flashes or resets the gateway, and both lose the farm data. The gate logs in to LuCI, asks for the page and reads the menu. The same login has to get the reboot page and its menu entry, otherwise the check is not judged. LuCI's menu data still holds the hidden entry, marked `"satisfied": false`; its own menu leaves such entries out, and so does the gate. An image built before `da784e87e` lacks the file that hides the page and is red here.
+
+LuCI's pages send their calls to `admin/ubus`, and nginx does not serve `/ubus`. With the same login the gate sends LuCI's own list request to both addresses: the first has to answer it, the second has to answer 404.
 
 ## The Gateway ID in gate 2
 

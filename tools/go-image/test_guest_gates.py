@@ -8,6 +8,7 @@ import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
+import itertools
 import json
 import os
 import re
@@ -69,7 +70,7 @@ def menu_data(**entries):
 
 GOOD2 |= {'luci login': '302\ncookie', 'no flash file': '', 'luci reboot page': VIEW % 'system/reboot',
           'luci flash page': NO_PAGE, 'luci menu': menu_data(reboot=True, flash=False),
-          'luci radio page': f'200\nGateway ID: {EUI.lower()}', 'luci logout': ''}
+          'luci calls': '200 1\n404 0', 'luci radio page': f'200\nGateway ID: {EUI.lower()}', 'luci logout': ''}
 
 
 def sent_body(script):
@@ -134,6 +135,9 @@ class StandInGuest:
     def stop(self):
         pass
 
+    def require_restart(self):
+        pass
+
     def start(self):
         self.boots += 1
         if self.after:
@@ -161,6 +165,43 @@ class Case(unittest.TestCase):
         self.red = [c['name'] for c in self.result['checks'] if not c['ok']]
         self.open = [u['name'] + ': ' + u['reason'] for u in self.result['not_judged']]
         return gate
+
+
+class Restart(Case):
+    """What ends a boot, with the launcher's own class and a program in place of QEMU."""
+
+    def end(self, script, judge, cut=False, board='pi5'):
+        guest = gatelib.BOARDS[board].guest()
+        vm = guest.__new__(guest)
+        vm.receipts = vm.work = Path(tempfile.mkdtemp(dir=self.dir))
+        vm.private, vm.boots, vm.radio, vm.bridge, vm.buf = False, 1, None, None, b''
+        vm.side_processes = []      # of the Pi 4 launcher
+        vm.start = mock.Mock()
+        vm.process = subprocess.Popen(['sh', '-c', script], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        if cut == 'late':
+            vm.process.wait(10)
+        judge(vm)
+        return vm
+
+    def test_only_a_restart_of_the_guest_starts_the_next_boot(self):
+        for board in gatelib.BOARDS:
+            # The line comes while the launcher waits, as from a guest that has been told to restart.
+            self.end('sleep 0.3; echo "[ 9.1] reboot: Restarting system"; sleep 0.3', gatelib.restarted,
+                     board=board).start.assert_called_once_with()
+        for board, (name, script) in itertools.product(gatelib.BOARDS, (('the emulator crashed', 'echo "[ 9.1] reboot: Restarting system"; kill -SEGV $$'),
+                             ('the emulator gave up', 'exit 1'), ('no line of the kernel', 'exit 0'),
+                             ('the guest switched itself off', 'echo "[ 9.1] reboot: Power down"'))):
+            with self.subTest(name, board=board), self.assertRaisesRegex(
+                    RuntimeError, 'expected QEMU exit 0|missing guest restart|QEMU exited with status'):
+                self.end(script, gatelib.restarted, board=board)
+
+    def test_a_cut_needs_a_running_emulator(self):
+        import gate7_power_cut
+        cut = lambda vm: gate7_power_cut.Bench.cut(mock.Mock(vm=vm))    # noqa: E731
+        self.end('exec sleep 30', cut, cut=True)
+        for script in ('exit 0', 'kill -SEGV $$', 'kill -KILL $$'):     # the last one is what the host does when memory runs out
+            with self.subTest(script), self.assertRaisesRegex(RuntimeError, 'ended before the cut'):
+                self.end(script, cut, cut='late')
 
 
 class SystemLog(Case):
@@ -259,6 +300,7 @@ class Gate2(Case):
             'env app_sensors': (UUID, 'thirteen ChirpStack ids'),
             'luci flash page': (VIEW % 'system/flash', 'does not serve the page'),
             'luci menu': (menu_data(reboot=True, flash=True), 'does not offer that page'),
+            'luci calls': ('200 1\n200 1', 'does not serve /ubus'),
             'chirpstack ids': (GOOD2['chirpstack ids'].replace('LoRain=', 'LoRain 2='), 'thirteen ChirpStack ids'),
         }
         for label, (answer, name) in wrong.items():
@@ -341,18 +383,26 @@ class Gate2(Case):
 
     def luci(self, **options):
         with Luci(self.dir, **options) as luci:
-            self.gate(lambda g: gate2.flash_page(g, luci.shell))
+            self.gate(lambda g: gate2.luci_pages(g, luci.shell))
             self.assertEqual([p.name for p in luci.folder.glob('osi-gate*')], [])
         self.assertNotIn('SESSION', json.dumps(self.result) + ''.join(luci.shell.outputs))
         return self.result['exit'], len(self.red), len(self.open)
 
     def test_the_flash_page_is_gone(self):
         self.assertEqual(self.luci(), (0, 0, 0), self.result)
-        self.assertEqual(len(self.result['checks']), 2)
+        self.assertEqual(len(self.result['checks']), 3)
+
+    def test_an_open_ubus_address_is_red(self):
+        self.assertEqual(self.luci(calls=('admin/ubus', 'ubus')), (1, 1, 0))
+        self.assertEqual(self.red, ['nginx does not serve /ubus'])
+        # A gateway that answers no such request anywhere has not shown that the address is closed.
+        self.assertEqual(self.luci(calls=()), (2, 0, 1))
+        self.run2(**{'luci calls': '200 1\n000 0'})
+        self.assertEqual((self.result['exit'], self.red), (2, []))
 
     def test_without_the_new_file_the_flash_page_is_red(self):
         self.assertEqual(self.luci(hidden=False), (1, 2, 0))
-        for check in self.result['checks']:
+        for check in self.result['checks'][:2]:
             self.assertIn(f'the image has no {gate2.NO_FLASH}', check['detail'])
         # The file is there, but a later one shows the page again, or another entry leads to it.
         again = {'admin/system/flash': {'depends': {}}}
@@ -399,7 +449,7 @@ class Gate2(Case):
     def test_the_login_to_luci_never_stays(self):
         """Not after an error, and a removal that fails is no pass."""
         name = 'the LuCI login of the gate is removed'
-        for look in (gate2.gateway_id_on_page, gate2.flash_page):
+        for look in (gate2.gateway_id_on_page, gate2.luci_pages):
             with self.subTest(look.__name__), Luci(self.dir) as luci, mock.patch.object(gate2, 'must', return_value=EUI):
                 real = gate2.ask
 
@@ -438,7 +488,7 @@ class Gate2(Case):
             # Another password, a login that keeps no session, and one whose session ends at once.
             for change in ({'password': 'set'}, {'cookie': False}, {'expired': True}):
                 with self.subTest(change, hidden=hidden):
-                    self.assertEqual(self.luci(hidden=hidden, **change), (2, 0, 2), self.result)
+                    self.assertEqual(self.luci(hidden=hidden, **change), (2, 0, 3), self.result)
         # A login that may not see the reboot page may not see the flash page either.
         self.assertEqual(self.luci(groups=['luci-base']), (2, 0, 2))
 
@@ -576,8 +626,8 @@ class Luci:
                  'depends': {'acl': [f'luci-mod-system-{name}']}} for name in ('flash', 'reboot')}}
 
     def __init__(self, folder, hidden=True, extra=None, password='', cookie=True, expired=False,
-                 groups=('luci-mod-system-flash', 'luci-mod-system-reboot'), footer=''):
-        self.footer = footer
+                 groups=('luci-mod-system-flash', 'luci-mod-system-reboot'), footer='', calls=('admin/ubus',)):
+        self.footer, self.calls = footer, calls
         self.folder = Path(tempfile.mkdtemp(dir=folder))
         self.password, self.cookie, self.expired, self.groups = password, cookie, expired, groups
         menu = self.folder/'menu.d'
@@ -613,6 +663,10 @@ class Luci:
     def answer(self, method, path, body, cookie):
         """(status, headers, text) for one request below /cgi-bin/luci."""
         session = 'sysauth_https=SESSION' in cookie and not self.expired
+        if path.strip('/') in self.calls and method == 'POST' and (session or path == '/ubus'):
+            return 200, {}, json.dumps({'jsonrpc': '2.0', 'id': json.loads(body)['id'], 'result': {}})
+        if path == '/ubus':
+            return 404, {}, '<html>404 Not Found'
         if path == '/admin/menu':
             return 200, {}, json.dumps(self.tree(self.groups if session else ()))
         if not session:
@@ -649,7 +703,7 @@ class Luci:
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True).start()
         self.shell = HostShell(self.folder, **{
-            'https://127.0.0.1/cgi-bin': f'http://127.0.0.1:{self.server.server_port}/cgi-bin',
+            'https://127.0.0.1/': f'http://127.0.0.1:{self.server.server_port}/',
             str(Path(gate2.NO_FLASH).parent): self.menu})
         return self
 
