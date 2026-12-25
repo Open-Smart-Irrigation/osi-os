@@ -70,12 +70,13 @@ class Pi4Arm64(Pi4):
                 left -= len(block)
         try:
             subprocess.run(['mcopy', '-i', boot, '::kernel8.img', kernel], check=True)
-            with kernel.open('rb') as image:
-                if image.read(64)[56:60] != b'ARM\x64':
-                    raise ValueError('kernel8.img is not an arm64 Linux image')
             subprocess.run(['mcopy', '-o', '-i', boot, kernel, '::kernel7l.img'], check=True)
             # Pi4.load_boot also writes the AArch32 stub; nothing here loads it.
             Pi4.load_boot(boot, work, dtmerge, quiet=quiet)
+            # config.txt may name another kernel, so look at the one that will start.
+            with (work/'kernel.img').open('rb') as image:
+                if image.read(64)[56:60] != b'ARM\x64':
+                    raise ValueError('the kernel the boot partition selects is not an arm64 Linux image')
         finally:
             boot.unlink(missing_ok=True)
             kernel.unlink(missing_ok=True)

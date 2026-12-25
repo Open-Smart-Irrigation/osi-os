@@ -37,6 +37,7 @@ def apk_list(*names):
 
 def good_rootfs(root):
     write(root, 'lib/apk/db/installed', apk_list('busybox', 'osi-edge', 'sqlite3-cli'))
+    write(root, 'usr/lib/os-release', 'ID="openwrt"\nOPENWRT_BOARD="bcm27xx/bcm2712"\n')
     write(root, 'usr/bin/osi-edge', b'\x7fELF gateway', 0o755)
     write(root, 'usr/bin/sqlite3', b'\x7fELF command line', 0o755)
     write(root, 'usr/lib/node-red/gui/index.html', '<html>')
@@ -114,11 +115,11 @@ class Offline(unittest.TestCase):
               f'[ -e "$4/usr/bin/osi-edge" ] && [ "$6" = arm64 ] || exit 9\n'
               f'[ {code} = 0 ] || echo "FAIL rootfs: stand-in"\necho "verify: done"\nexit {code}\n')
 
-    def run_gate(self, main, *extra, compressed=False):
+    def run_gate(self, main, *extra, compressed=False, board='pi5'):
         image, out = self.dir/'image.img', self.dir/f'out{len(list(self.dir.glob("out*")))}'
         make_image(self.root, image, compressed)
         with contextlib.redirect_stdout(io.StringIO()):
-            code = main(['--image', str(image), '--board', 'pi5', '--out', str(out), *extra])
+            code = main(['--image', str(image), '--board', board, '--out', str(out), *extra])
         result = json.loads((out/'result.json').read_text())
         self.assertEqual(result['exit'], code)
         self.assertFalse((out/'work').exists())
@@ -134,7 +135,22 @@ class Offline(unittest.TestCase):
     def test_good_image_passes(self):
         for compressed in (False, True):
             code, result = self.gate1(compressed=compressed)
-            self.assertEqual((code, self.red(result), len(result['checks'])), (0, [], 4))
+            self.assertEqual((code, self.red(result), len(result['checks'])), (0, [], 5))
+
+    def test_image_of_the_other_board(self):
+        """Both offline checks look at files that the two boards' images share, so the image itself has to name the board."""
+        name = 'the image is built for this board'
+        source = '--source', str(self.dir/'source'), '--go', 'true'
+        for main, extra in ((gate1_zero_node.main, source), (check_card_sheet.main, ())):
+            for found, board, red in (('bcm2712', 'pi4', [name]), ('bcm2711', 'pi4', []), ('bcm2711', 'pi5', [name])):
+                with self.subTest(main=main.__module__, found=found, board=board):
+                    write(self.root, 'usr/lib/os-release', f'OPENWRT_BOARD="bcm27xx/{found}"\n')
+                    code, result = self.run_gate(main, *extra, board=board)
+                    self.assertEqual((code, self.red(result)), (1 if red else 0, red))
+            write(self.root, 'usr/lib/os-release', 'ID="openwrt"\n')
+            self.assertEqual(self.red(self.run_gate(main, *extra)[1]), [name])
+            (self.root/'usr/lib/os-release').unlink()
+            self.assertEqual(self.run_gate(main, *extra)[0], 2)
 
     def test_node_in_the_tree_is_red(self):
         def link(root):

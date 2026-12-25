@@ -51,6 +51,7 @@ class Board:
     radio_regions: tuple
     qemu: Path
     ram: int    # GiB
+    target: str = ''    # OpenWrt's name for the board's image
 
     def guest(self):
         """The launcher class: suite_vm.Guest or a subclass of it."""
@@ -68,12 +69,23 @@ BOARDS = {
     # The regions raspi5/wm1302-spi.h can calibrate, CALIBRATE_IMAGE. An emulator built before EU868 was added there needs
     # --qemu with a newer one; check_radio_model.py tells them apart.
     'pi5': Board('pi5', 'arm64', ('EU868', 'US915'),
-                 Path.home()/'.cache/osi-os/raspi5/qemu-system-aarch64', 4),
+                 Path.home()/'.cache/osi-os/raspi5/qemu-system-aarch64', 4, 'bcm27xx/bcm2712'),
     # The launcher writes a memory map of 2 GiB into the device tree, and starts only where it sees no network:
     # run the gates of this board through pi4-arm64/run.sh or another closed network namespace.
     'pi4': Board('pi4', 'arm64', ('EU868', 'US915'),
-                 Path.home()/'.cache/osi-os/raspi4/qemu-system-aarch64', 2),
+                 Path.home()/'.cache/osi-os/raspi4/qemu-system-aarch64', 2, 'bcm27xx/bcm2711'),
 }
+
+
+def check_target(gate, rootfs):
+    """The image names the board it was built for. Without this an offline check of the other board's image could pass."""
+    try:
+        text = (Path(rootfs)/'usr/lib/os-release').read_text()
+    except OSError as error:
+        raise NotJudged(f'the image does not say which board it is for: {error}')
+    found = [line.split('=', 1)[1].strip('"') for line in text.splitlines() if line.startswith('OPENWRT_BOARD=')]
+    gate.check('the image is built for this board', found == [gate.board.target],
+               f'{", ".join(found) or "no OPENWRT_BOARD"}, wanted {gate.board.target}')
 
 
 class Gate:

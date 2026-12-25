@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pi4_arm64  # puts tools/raspi4 and tools/raspi5 on the path
 import pi4
 from pi4_arm64 import DTB, Ethernet, Pi4, Pi4Arm64, reap
+import boot_config
 from suite_vm import Guest
 
 ONLY_LO = mock.patch.object(pi4_arm64.socket, 'if_nameindex', return_value=[(1, 'lo')])
@@ -113,21 +114,38 @@ class Launcher(unittest.TestCase):
         out.mkdir()
 
         def load(boot, work, dtmerge, *, quiet):
-            self.assertEqual(subprocess.check_output(['mtype', '-i', boot, '::kernel7l.img']), kernel)
+            (work/'kernel.img').write_bytes(subprocess.check_output(['mtype', '-i', boot, '::kernel7l.img']))
 
         with mock.patch.object(Pi4, 'load_boot', side_effect=load) as shared:
             Pi4Arm64.load_arm64(volume, out, Path('dtmerge'))
         shared.assert_called_once()
         self.assertEqual(disk.read_bytes(), before)
-        self.assertEqual(list(out.iterdir()), [])
+        self.assertEqual([(p.name, p.read_bytes()) for p in out.iterdir()], [('kernel.img', kernel)])
 
     def test_refuses_a_32_bit_kernel(self):
-        _, volume = self.image(bytes(200))
-        out = self.work/'out'
-        out.mkdir()
-        with mock.patch.object(Pi4, 'load_boot') as shared, self.assertRaisesRegex(ValueError, 'arm64'):
-            Pi4Arm64.load_arm64(volume, out, Path('dtmerge'))
-        shared.assert_not_called()
+        """Also when a good kernel8.img lies there and config.txt names another one. The shared reader is the real one."""
+        good, bad = bytes(56) + b'ARM\x64' + bytes(100), bytes(200)
+        for number, (kernel, config, accepted) in enumerate((
+                (good, '', True), (bad, '', False), (good, 'kernel=other.img\n', False), (bad, 'kernel=fine.img\n', True))):
+            with self.subTest(number=number):
+                _, volume = self.image(kernel)
+                out = self.work/f'out{number}'
+                out.mkdir()
+                for name, data in (('config.txt', config.encode()), ('other.img', bad), ('fine.img', good),
+                                   (DTB, b'tree'), ('cmdline.txt', b'root=x')):
+                    (self.work/'file').write_bytes(data)
+                    subprocess.run(['mcopy', '-i', volume, self.work/'file', f'::{name}'], check=True)
+
+                def load(boot, work, dtmerge, *, quiet):
+                    boot_config.load(boot, work, dtmerge, board='pi4', quiet=quiet)
+
+                with mock.patch.object(Pi4, 'load_boot', side_effect=load):
+                    if accepted:
+                        Pi4Arm64.load_arm64(volume, out, Path('dtmerge'))
+                        self.assertEqual((out/'kernel.img').read_bytes(), good)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'not an arm64'):
+                            Pi4Arm64.load_arm64(volume, out, Path('dtmerge'))
 
 
 class EthernetIdentity(unittest.TestCase):
@@ -158,7 +176,7 @@ class EthernetIdentity(unittest.TestCase):
             f.write(bytes(454) + struct.pack('<II', 1, 1) + bytes(48) + b'\x55\xaa' + bytes(512))
 
         def run(args, **_options):
-            if args[0] == 'mcopy' and args[-1] == self.work/'kernel8.img':
+            if args[0] == 'mcopy' and args[-1] == self.work/'kernel.img':
                 args[-1].write_bytes(bytes(56) + b'ARM\x64')
             return mock.Mock(returncode=0)
 

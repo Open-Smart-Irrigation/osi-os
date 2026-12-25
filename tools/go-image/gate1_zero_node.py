@@ -14,7 +14,7 @@ import struct
 import subprocess
 import sys
 
-from gatelib import BOARDS, Gate, NotJudged, REPO, arguments
+from gatelib import BOARDS, Gate, NotJudged, REPO, arguments, check_target
 
 sys.path.insert(0, str(REPO/'tools/raspi5'))
 from run import expand_image  # noqa: E402
@@ -141,6 +141,7 @@ def body(gate, source, go, manifest):
         count = unpack(disk, root_partition(disk), rootfs, gate.out)
         disk.unlink()
         gate.keep(gate.out/'rootfs-listing.txt')
+        check_target(gate, rootfs)
 
         names = packages(rootfs)
         if manifest:

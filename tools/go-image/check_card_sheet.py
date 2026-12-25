@@ -100,6 +100,7 @@ def body(gate):
         rootfs = work/'rootfs'
         unpack(work/'image.img', root_partition(work/'image.img'), rootfs, gate.out)
         judge(gate, rootfs)
+        gatelib.check_target(gate, rootfs)
     finally:
         for top, _, _ in os.walk(work):
             os.chmod(top, 0o700)
