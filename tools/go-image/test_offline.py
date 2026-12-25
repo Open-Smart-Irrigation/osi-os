@@ -69,17 +69,97 @@ def page():
     return (FEED/'luci-app-chirpstack-concentratord/htdocs/luci-static/resources/chirpstack-concentratord.js').read_text()
 
 
-def make_image(root, path, compressed=False):
+CONFIG = """# a comment, armstub=no.bin
+include distroconfig.txt
+[all]
+dtparam=spi=on
+dtparam=i2c1=on
+dtparam=i2c_arm=on
+dtparam=cooling_fan=okay
+"""
+
+
+def device_tree(nodes):
+    """A flattened device tree of {path: {property: text}}, parents before their children."""
+    names, body, depth = b'', b'', []
+
+    def name(text):
+        nonlocal names
+        names += text.encode() + b'\0'
+        return len(names) - len(text) - 1
+
+    def padded(data):
+        return data.ljust(len(data) + 3 & ~3, b'\0')
+    for path, properties in nodes.items():
+        parts = [''] + [p for p in path.split('/') if p]
+        while depth != parts[:len(depth)] or len(depth) >= len(parts):
+            depth.pop()
+            body += struct.pack('>I', 2)
+        for part in parts[len(depth):]:
+            depth.append(part)
+            body += struct.pack('>I', 1) + padded(part.encode() + b'\0')
+        for key, value in properties.items():
+            value = value.encode() + b'\0'
+            body += struct.pack('>III', 3, len(value), name(key)) + padded(value)
+    body += struct.pack('>I', 2) * len(depth) + struct.pack('>I', 9)
+    return struct.pack('>10I', 0xd00dfeed, 40 + len(body) + len(names), 40, 40 + len(body), 40, 17, 16, 0,
+                       len(names), len(body)) + body + names
+
+
+def board_tree():
+    """The part of the Pi 5's tree that the gate reads."""
+    bus = '/axi/pcie@1000120000/rp1'
+    return {'/': {}, '/aliases': {'gpiochip0': f'{bus}/gpio@d0000', 'ethernet0': f'{bus}/ethernet@100000',
+                                  'mmc0': '/soc/mmc@fff000', 'spi0': f'{bus}/spi@50000', 'i2c1': f'{bus}/i2c@74000'},
+            '/axi': {}, '/axi/pcie@1000120000': {'status': 'okay'}, bus: {},
+            f'{bus}/gpio@d0000': {'compatible': 'raspberrypi,rp1-gpio', 'status': 'okay'},
+            f'{bus}/ethernet@100000': {'compatible': 'raspberrypi,rp1-gem', 'status': 'okay'},
+            f'{bus}/spi@50000': {'compatible': 'snps,dw-apb-ssi', 'status': 'disabled'},
+            f'{bus}/spi@50000/spidev@0': {'compatible': 'spidev'},
+            f'{bus}/i2c@74000': {'compatible': 'snps,designware-i2c', 'status': 'disabled'},
+            '/soc': {}, '/soc/mmc@fff000': {'compatible': 'brcm,bcm2712-sdhci'},
+            '/cooling_fan': {'compatible': 'pwm-fan', 'status': 'disabled'},
+            '/__overrides__': dict.fromkeys(('spi', 'i2c_arm', 'cooling_fan'), 'x')}
+
+
+def boot_files(board='pi5'):
+    if board == 'pi4':
+        tree = device_tree({
+            '/': {}, '/aliases': {'gpio': '/soc/gpio', 'ethernet0': '/ethernet', 'mmc0': '/mmc', 'spi0': '/soc/spi', 'i2c1': '/soc/i2c'},
+            '/soc': {}, '/soc/gpio': {'compatible': 'brcm,bcm2711-gpio'}, '/soc/spi': {'compatible': 'brcm,bcm2835-spi'},
+            '/soc/spi/spidev@0': {'compatible': 'spidev'}, '/soc/i2c': {'compatible': 'brcm,bcm2711-i2c'},
+            '/ethernet': {'compatible': 'brcm,bcm2711-genet-v5'}, '/mmc': {'compatible': 'brcm,bcm2711-emmc2'},
+            '/__overrides__': {'spi': 'x', 'i2c_arm': 'x'}})
+        return {'config.txt': CONFIG, 'distroconfig.txt': '[pi4]\ndtoverlay=disable-bt\n', 'bcm2711-rpi-4-b.dtb': tree,
+                'start4.elf': 'x', 'fixup4.dat': 'x'}
+    tree = device_tree(board_tree())
+    return {'config.txt': CONFIG, 'distroconfig.txt': '[pi4]\ndtoverlay=disable-bt\n',
+            'bcm2712-rpi-5-b.dtb': tree, 'bcm2712d0-rpi-5-b.dtb': tree}
+
+
+def boot_partition(folder, files):
+    volume = folder/'boot.fat'
+    volume.unlink(missing_ok=True)
+    subprocess.run(['mformat', '-C', '-i', volume, '-f', '1440', '::'], check=True)
+    for name, content in files.items():
+        (folder/'boot.file').write_bytes(content if isinstance(content, bytes) else content.encode())
+        subprocess.run(['mcopy', '-i', volume, folder/'boot.file', f'::{name}'], check=True)
+    return volume.read_bytes()
+
+
+def make_image(root, path, compressed=False, boot=None):
     squash = path.with_suffix('.squashfs')
     subprocess.run(['mksquashfs', root, squash, '-all-root', '-noappend', '-no-progress', '-quiet'], check=True,
                    stdout=subprocess.DEVNULL)
     data = squash.read_bytes()
     squash.unlink()
     mbr = bytearray(512)
-    struct.pack_into('<II', mbr, 454, 8, 8)
-    struct.pack_into('<II', mbr, 470, 64, (len(data) + 511) // 512)
+    fat = boot_partition(path.parent, boot_files() if boot is None else boot)
+    start = 8 + len(fat) // 512
+    struct.pack_into('<II', mbr, 454, 8, len(fat) // 512)
+    struct.pack_into('<II', mbr, 470, start, (len(data) + 511) // 512)
     mbr[510:] = b'\x55\xaa'
-    image = bytes(mbr).ljust(64 * 512, b'\0') + data
+    image = bytes(mbr).ljust(8 * 512, b'\0') + fat + data
     path.write_bytes(gzip.compress(image) if compressed else image)
 
 
@@ -109,6 +189,7 @@ class Offline(unittest.TestCase):
         good_rootfs(self.root)
         # Stands in for scripts/verify-go-image.sh, which has its own controls.
         self.verifier(0)
+        self.boot = boot_files()
 
     def verifier(self, code):
         write(self.dir, 'source/scripts/verify-go-image.sh',
@@ -117,7 +198,7 @@ class Offline(unittest.TestCase):
 
     def run_gate(self, main, *extra, compressed=False, board='pi5'):
         image, out = self.dir/'image.img', self.dir/f'out{len(list(self.dir.glob("out*")))}'
-        make_image(self.root, image, compressed)
+        make_image(self.root, image, compressed, self.boot)
         with contextlib.redirect_stdout(io.StringIO()):
             code = main(['--image', str(image), '--board', board, '--out', str(out), *extra])
         result = json.loads((out/'result.json').read_text())
@@ -135,7 +216,7 @@ class Offline(unittest.TestCase):
     def test_good_image_passes(self):
         for compressed in (False, True):
             code, result = self.gate1(compressed=compressed)
-            self.assertEqual((code, self.red(result), len(result['checks'])), (0, [], 5))
+            self.assertEqual((code, self.red(result), len(result['checks'])), (0, [], 6))
 
     def test_image_of_the_other_board(self):
         """Both offline checks look at files that the two boards' images share, so the image itself has to name the board."""
@@ -145,6 +226,7 @@ class Offline(unittest.TestCase):
             for found, board, red in (('bcm2712', 'pi4', [name]), ('bcm2711', 'pi4', []), ('bcm2711', 'pi5', [name])):
                 with self.subTest(main=main.__module__, found=found, board=board):
                     write(self.root, 'usr/lib/os-release', f'OPENWRT_BOARD="bcm27xx/{found}"\n')
+                    self.boot = boot_files(board)       # which has a check of its own
                     code, result = self.run_gate(main, *extra, board=board)
                     self.assertEqual((code, self.red(result)), (1 if red else 0, red))
             write(self.root, 'usr/lib/os-release', 'ID="openwrt"\n')
@@ -221,6 +303,49 @@ class Offline(unittest.TestCase):
         manifest.write_text(manifest.read_text() + 'node - 20.18.3\n')
         code, result = self.gate1('--manifest', str(manifest))
         self.assertEqual((code, len(self.red(result))), (1, 2))
+
+    def test_boot_partition(self):
+        """The emulator changes the device tree and brings its own first program, so only this check sees these."""
+        bus, tree = '/axi/pcie@1000120000/rp1', 'bcm2712-rpi-5-b.dtb'
+
+        def changed(path, **values):
+            nodes = board_tree()
+            nodes[path] = {k: v for k, v in (nodes.get(path, {}) | values).items() if v}
+            return {tree: device_tree(nodes)}
+        for name, change, word in (
+                ('network off', changed(f'{bus}/ethernet@100000', status='disabled'), 'ethernet0 is switched off'),
+                ('the bus above it off', changed('/axi/pcie@1000120000', status='disabled'), 'spi0 is switched off'),
+                ('no GPIO name', changed('/aliases', gpiochip0=''), 'gpiochip0 is no device'),
+                ('another GPIO chip', changed('/aliases', gpiochip0='/soc/mmc@fff000'), 'gpiochip0 is brcm,bcm2712-sdhci'),
+                ('no device for the radio', changed(f'{bus}/spi@50000/spidev@0', compatible='other'), 'no spidev@0'),
+                ('fan of another kind', changed('/cooling_fan', compatible='gpio-fan'), '/cooling_fan is no pwm-fan'),
+                ('SPI cannot be switched on', changed('/__overrides__', spi=''), 'cannot set spi'),
+                ('tree cut short', {tree: self.boot[tree][:300]}, f'{tree} is no device tree'),
+                ('no tree', {tree: ''}, f'{tree} is missing or empty'),
+                ('the later chip has none', {'bcm2712d0-rpi-5-b.dtb': ''}, 'bcm2712d0-rpi-5-b.dtb is missing'),
+                ('another start program', {'config.txt': CONFIG + 'armstub=broken.bin\n'}, 'replaces a file: armstub=broken.bin'),
+                ('for one board alone', {'distroconfig.txt': '[pi5]\nkernel=old.img\n'}, 'distroconfig.txt replaces a file'),
+                ('no SPI', {'config.txt': CONFIG.replace('dtparam=spi', '#dtparam=spi')}, 'does not set dtparam=spi=on'),
+                ('SPI for another board', {'config.txt': CONFIG.replace('[all]', '[pi4]')}, 'does not set dtparam=spi=on'),
+                ('no settings', {'config.txt': ''}, 'config.txt is missing or empty'),
+                ('include without a file', {'distroconfig.txt': ''}, 'distroconfig.txt is missing or empty')):
+            with self.subTest(name):
+                good, self.boot = self.boot, self.boot | change
+                code, result = self.gate1()
+                self.boot = good
+                self.assertEqual((code, self.red(result)),
+                                 (1, ['the boot partition has the settings and the device tree of the board']))
+                self.assertIn(word, next(c['detail'] for c in result['checks'] if not c['ok']))
+
+    def test_boot_partition_of_the_pi4(self):
+        write(self.root, 'usr/lib/os-release', 'OPENWRT_BOARD="bcm27xx/bcm2711"\n')
+        for change, word in (({}, ''), ({'start4.elf': ''}, 'start4.elf is missing'),
+                             ({'config.txt': CONFIG + 'armstub=x.bin\n'}, 'armstub=x.bin')):
+            with self.subTest(word):
+                self.boot = boot_files('pi4') | change
+                code, result = self.run_gate(gate1_zero_node.main, '--source', str(self.dir/'source'), '--go', 'true', board='pi4')
+                self.assertEqual((code, len(self.red(result))), (int(bool(word)),) * 2)
+                self.assertIn(word, json.dumps(result))
 
     def test_verifier_is_heard(self):
         self.verifier(1)

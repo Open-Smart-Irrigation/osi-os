@@ -13,7 +13,7 @@ The exit status is 0 only when all seven gates passed on the unchanged image. It
 
 | Gate | Script | Guest |
 |---|---|---|
-| 1 Zero-Node | `gate1_zero_node.py` | none, reads the root filesystem |
+| 1 Zero-Node | `gate1_zero_node.py` | none, reads the root filesystem and the boot partition |
 | extra: names on the card sheet | `check_card_sheet.py` | none |
 | 2 Fresh boot | `gate2_fresh_boot.py` | blank card up to one stored uplink; LuCI without its flash and reset page; no `/ubus` |
 | extra: card sizes | `check_card_sizes.py` | first and second boot on three sizes of card |
@@ -92,6 +92,10 @@ Every frame that does not carry one of the emulator's own hardware addresses, un
 `osi-tailscale-login.sh` in the image waits for the bare word `NeedsLogin` from `tailscale status --json | jsonfilter -e '@.BackendState'`. Gate 3 runs the same line and accepts no other answer. Tailscale is off on a blank card, so the gate starts `tailscaled` itself, but only after it has judged the capture of the unlinked gateway, and stops it again. This is an agreed change too.
 
 The result lists the calls of that `tailscaled` as a fact. Only three kinds count as its own, all read in the source of 1.104.6: port 443 of the relay servers compiled into the program, the port mapping request to the router, and the kernel's answer to the program's test of its own network device. The init script switches the log upload off with `TS_NO_LOGS_NO_SUPPORT=true`, so a lookup of `log.tailscale.com` is red. Any other call in that time is red, and so is one of these three before the start. An image that runs Tailscale from the start gets no allowance; the gate then asks for the state without starting anything.
+
+## The boot partition in gate 1
+
+The emulators do not show whether the image's device tree is good. `tools/raspi5/raspi5b.c` builds the nodes behind the RP1 chip anew, among them GPIO, PWM, Ethernet and the name `gpiochip0`. `tools/raspi4/pi4.py` sets others. Both start the kernel with a first program of their own, whatever `config.txt` names. So gate 1 reads `config.txt` and the board's device trees from the image: the devices the gateway needs have to be there under their names, network, storage and GPIO switched on, SPI and I2C switched on by `config.txt`. A setting that replaces the start program, the kernel or the tree is red. Whether the firmware of a real board accepts the partition stays open until the bench test.
 
 ## LuCI's flash page in gate 2
 
