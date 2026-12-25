@@ -4,6 +4,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -406,4 +407,73 @@ func TestHistoryExportLog10(t *testing.T) {
 			t.Errorf("%g kPa: want pF cell %s, got %v", kPa, want, lines)
 		}
 	}
+}
+
+// Scoped access off keeps another user's device in the caller's zone out of
+// both zone and all-zones CSV exports; scoped access on includes it, and the
+// daily archive stays complete even with scoped access off (#438).
+func TestHistoryExportLegacyOwnerDevices(t *testing.T) {
+	const foreignEUI = "A840410000000003"
+	const seed = `UPDATE irrigation_zones SET timezone='UTC' WHERE id=1;
+INSERT INTO devices(deveui,name,type_id,user_id,irrigation_zone_id,created_at,updated_at) VALUES
+('A840410000000003','Row C','KIWI_SENSOR',2,1,'2026-01-01','2026-01-01');
+INSERT INTO device_data(deveui,recorded_at,swt_1) VALUES
+('A840410000000001','2026-06-02T10:00:00.000Z',100),
+('A840410000000003','2026-06-02T10:00:00.000Z',1000)`
+	line := func(at, eui, label, channel, unit, value string) string {
+		return historyExportLineOf(at, historyExportTestSite, `"'=Plot, ""A"""`, label, "soil",
+			historyExportKey("soil", eui), channel, "", "", unit, value)
+	}
+	own := func(at string) string {
+		return line(at, historyExportKiwiA, "Row A - Soil tension (S1)", "swt_1", "kPa", "100") +
+			line(at, historyExportKiwiA, "Row A - Soil tension (S1) (pF)", "swt_1_pf", "pF", "3.0")
+	}
+	foreign := func(at string) string {
+		return line(at, foreignEUI, "Row C - Soil tension (S1)", "swt_1", "kPa", "1000") +
+			line(at, foreignEUI, "Row C - Soil tension (S1) (pF)", "swt_1_pf", "pF", "4.0")
+	}
+	rawAt := "2026-06-02T10:00:00.000Z"
+	dayAt := "2026-06-02T00:00:00.000Z"
+	query := "from=2026-06-02&to=2026-06-02&granularity=raw&channels=swt_1"
+
+	for _, tc := range []struct {
+		scoped string
+		want   string
+	}{
+		{"0", own(rawAt)},
+		{"1", foreign(rawAt) + own(rawAt)},
+	} {
+		t.Run("scoped="+tc.scoped, func(t *testing.T) {
+			b := newHistoryExportBackend(t, tc.scoped, seed)
+			unchanged := historyExportReadOnly(t, b)
+			t.Run("zone", func(t *testing.T) {
+				historyExportCheck(t, historyExportGet(t, b, historyExportZoneTarget(1, query)),
+					"zone-1-2026-06-02_2026-06-02-raw.csv", historyExportTop+tc.want)
+			})
+			t.Run("allZones", func(t *testing.T) {
+				historyExportCheck(t, historyExportGet(t, b, historyExportAllTarget(query)),
+					"all-zones-2026-06-02_2026-06-02-raw.csv", historyExportTop+tc.want)
+			})
+			unchanged()
+		})
+	}
+
+	t.Run("daily_archive_complete_when_scoped_off", func(t *testing.T) {
+		b := newHistoryExportBackend(t, "0", seed)
+		b.exportDir = filepath.Join(t.TempDir(), "exports")
+		result := historyRollupRun(t, b, historyRollupTestNow)
+		if result.CsvZonesWritten != 2 || len(result.Errors) != 0 {
+			t.Fatalf("summary = %+v", result)
+		}
+		zone := filepath.Join(b.exportDir, "zone-one")
+		for name, want := range map[string]string{
+			"raw/2026-06-02.csv":    historyExportTop + foreign(rawAt) + own(rawAt),
+			"hourly/2026-06-02.csv": historyExportTop + foreign(rawAt) + own(rawAt),
+			"daily.csv":             historyExportTop + foreign(dayAt) + own(dayAt),
+		} {
+			if got := historyRollupRead(t, filepath.Join(zone, name)); got != want {
+				t.Errorf("%s =\n%q\nwant\n%q", name, got, want)
+			}
+		}
+	})
 }

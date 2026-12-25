@@ -588,3 +588,10 @@ In `devices.json`, `stregaValve.quickActionNote` explains how to open the valve
 for a set time and where to close it. Both controls use English until a human
 Luganda translation is ready. Keep `{{closeButton}}` so the text names
 the actual button in valve settings.
+
+## STREGA close reports
+
+In `devices.json`, `stregaValve.actuationFeedback.closeStillOpen` and
+`stregaValve.actuationFeedback.closeWaiting` use English until a Luganda
+translator checks the distinction between a valve reporting open and a
+valve that has yet to report.
