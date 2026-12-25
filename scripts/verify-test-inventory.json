@@ -92,6 +92,10 @@
   ],
   "excluded": [
     {
+      "path": "tools/go-image/pi4-arm64/test_pi4_arm64.py",
+      "reason": "host tests of the 64-bit Pi 4 emulator launcher; needs mtools. go-image.yml runs it with python3 -m unittest in its folder, a form this check does not recognise"
+    },
+    {
       "path": "tools/raspi5/test-registers.py",
       "reason": "Local QEMU board-model diagnostic. It needs the built raspi5b machine and kernel and DTB extracted from a Pi 5 factory image."
     },

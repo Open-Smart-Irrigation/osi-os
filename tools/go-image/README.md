@@ -7,6 +7,8 @@ export GO=/path/to/go            # gate 1 reads the build settings of osi-edge w
 nice python3 tools/go-image/run_gates.py --image IMAGE.img.gz --board pi5 --out NEW_FOLDER
 ```
 
+For a Pi 4 image use `--board pi4`. That board has 2 GiB in the emulator, and its launcher starts only where it sees no network, so run the command through [pi4-arm64/run.sh](pi4-arm64/README.md), which ends it after `CHECK_SECONDS`.
+
 The exit status is 0 only when all seven gates passed on the unchanged image. It is 3 when all seven passed and at least one changed something in the guest, which is no proof for the shipped image. It is 4 when all seven passed and at least one of gates 5 to 7 did so with the test link. A gate without a script is listed as "not run", and the run is then no pass. `--only 1,2` runs a selection; `--gate-args '3:--trust-test-server'` hands options to one gate.
 
 | Gate | Script | Guest |
@@ -101,7 +103,7 @@ The card sheet has a person reload the radio page after Save & Apply and read th
 
 ## The emulator
 
-`tools/raspi5/build.sh` builds it. Two scripts check a built emulator through its registers, without guest code, in about a second each. Run them from a folder on disk:
+`tools/raspi5/build.sh` builds the one for the Pi 5, `tools/raspi4/build.sh` the one for the Pi 4. Two scripts check a built Pi 5 emulator through its registers, without guest code, in about a second each. Run them from a folder on disk:
 
 ```bash
 python3 tools/go-image/check_radio_model.py --qemu QEMU --image ANY_PI5_IMAGE
@@ -133,4 +135,4 @@ The rest is retired for 1.0. The files stay, because 0.9 uses them.
 | `TailscaleBootTests`, but for three | a boot of 0.9 in which Tailscale's cleanup hangs, judged by the start of Node-RED; `test-tailscale-init.js` tests the limit in the start script itself |
 | `BootTimingTests`, `BootTimingReadTests` | `boot_timing.py`, which reads start times of Node-RED from the system log; no gate uses it |
 | `Pi5M1Tests`, `Pi5R8Tests`, but for one each | cuts during a 0.9 deploy and in `flows.json`; two of them need a function `osi-bootstrap` no longer has. Gate 2 tests the first account and the first boot, gate 7 the power cut |
-| `tools/raspi4/test_acceptance.py` | the 32-bit Pi 4 model and its launcher; the 1.0 image for the Pi 4 is 64-bit. The checks of its fixed network address come back with the 64-bit launcher |
+| `tools/raspi4/test_acceptance.py` | the 32-bit Pi 4 model and its launcher; the 1.0 image for the Pi 4 is 64-bit. The checks of its fixed network address are in `tools/go-image/pi4-arm64/test_pi4_arm64.py` |
