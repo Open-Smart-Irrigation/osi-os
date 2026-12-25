@@ -71,6 +71,12 @@ def menu_data(**entries):
 GOOD2 |= {'luci login': '302\ncookie', 'no flash file': '', 'luci reboot page': VIEW % 'system/reboot',
           'luci flash page': NO_PAGE, 'luci menu': menu_data(reboot=True, flash=False),
           'luci calls': '200 1\n404 0', 'luci radio page': f'200\nGateway ID: {EUI.lower()}', 'luci logout': ''}
+CLIENTS = ['chirpstack', 'chirpstack', 'chirpstack-mqtt-forwarder', 'osi-edge']
+
+
+GOOD2 |= {'broker addresses': '127.0.0.1 200 accepted\n192.0.2.15 200 Error: Connection refused\n'
+                              'fd00::1 200 Error: Connection refused',
+          'broker clients': '\n'.join(CLIENTS), 'redis again': '4321 6 yes'}
 
 
 def sent_body(script):
@@ -301,6 +307,9 @@ class Gate2(Case):
             'luci flash page': (VIEW % 'system/flash', 'does not serve the page'),
             'luci menu': (menu_data(reboot=True, flash=True), 'does not offer that page'),
             'luci calls': ('200 1\n200 1', 'does not serve /ubus'),
+            'broker addresses': ('127.0.0.1 200 accepted\n192.0.2.15 200 accepted\nfd00::1 200 Error: Connection refused',
+                                 'refuses every other address'),
+            'redis again': ('none 40 yes', 'Redis is started again'),
             'chirpstack ids': (GOOD2['chirpstack ids'].replace('LoRain=', 'LoRain 2='), 'thirteen ChirpStack ids'),
         }
         for label, (answer, name) in wrong.items():
@@ -316,6 +325,33 @@ class Gate2(Case):
         self.assertEqual(self.result['exit'], 1)
         self.run2(**{'first account': '500\n{}'})
         self.assertIn('the first account can be created before provisioning', self.red)
+
+    def test_the_broker_on_each_address(self):
+        red, refused = 'the broker refuses every other address', 'Error: Connection refused'
+        for answer, reds, opened in (
+                (f'127.0.0.1 200 {refused}\n192.0.2.15 200 {refused}', ['the broker accepts local clients'], 0),
+                (f'127.0.0.1 200 accepted\n192.0.2.15 200 {refused}\nfd00::1 200 accepted', [red], 0),
+                ('127.0.0.1 200 accepted', [], 1),                                    # no other address to ask
+                (f'127.0.0.1 200 accepted\n192.0.2.15 000 {refused}', [], 1),         # nobody answers there at all
+                ('127.0.0.1 200 accepted\n192.0.2.15 200 Error: Lookup error.', [], 1)):
+            with self.subTest(answer):
+                self.run2(**{'broker addresses': answer})
+                self.assertEqual((self.red, len(self.open)), (reds, opened), self.open)
+                self.assertNotEqual(self.result['exit'], 0)
+
+    def test_every_client_has_to_be_connected(self):
+        for name in sorted(set(CLIENTS)):
+            rest = list(CLIENTS)
+            rest.remove(name)
+            for answer in ('\n'.join(rest), ''):
+                with self.subTest(name, answer=answer), mock.patch.object(gate2.gatelib, 'poll', lambda test, *_: test()):
+                    self.run2(**{'broker clients': answer})
+                    self.assertEqual(self.red, ['every client of the broker is connected'])
+
+    def test_redis_that_was_not_there_is_not_judged(self):
+        for answer in ('no Redis to stop', ''):
+            self.run2(**{'redis again': answer})
+            self.assertEqual((self.result['exit'], self.red, len(self.open)), (2, [], 1))
 
     def test_the_growth_is_judged_when_it_has_ended(self):
         early = {'growth state': '/etc/osi-rootfs-grow-needs-resize'}

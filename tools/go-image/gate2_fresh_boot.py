@@ -4,7 +4,8 @@
 First boot without a radio and its own storage restart; dashboard and first
 account before ChirpStack is provisioned; no LuCI page that flashes or resets
 the gateway; radio switched on as the settings page does it; one restart,
-which completes the provisioning; one simulated uplink stored.
+which completes the provisioning; the broker answers local clients alone;
+Redis comes back after its process ends; one simulated uplink stored.
 """
 from contextlib import contextmanager
 import json
@@ -336,6 +337,57 @@ sqlite3 -readonly {CHIRPSTACK_DB} "SELECT count(*) FROM $t"; done | tr '\\n' ' '
                not wrong and len(set(seen)) == len(IDS), ', '.join(wrong) or f'{len(set(seen))} different ids')
 
 
+# Program -> the connections it keeps to the broker: ChirpStack has one for its integration and one for its region.
+CLIENTS = {'chirpstack': 2, 'chirpstack-mqtt-forwarder': 1, 'osi-edge': 1}
+
+
+def broker(gate, vm):
+    """Port 1883 on each address of the gateway. The dashboard's port on the same address shows that it is reachable."""
+    names = ('the broker accepts local clients', 'the broker refuses every other address',
+             'every client of the broker is connected')
+    out = ask(vm, 'broker addresses', """for a in 127.0.0.1 $(ip addr show scope global | sed -n 's/^ *inet6\\{0,1\\} \\([^/ ]*\\).*/\\1/p'); do
+case $a in *:*) url="[$a]" ;; *) url=$a ;; esac
+page=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://$url:1880/gui/")
+said=$(mosquitto_pub -h "$a" -t osi-gate/reach -m x 2>&1 </dev/null) && said=accepted
+echo "$a $page $said"; done; true""", 180)[1]
+    rows = [line.split(' ', 2) for line in out.splitlines() if line.count(' ') >= 2]
+    said = {address: text for address, page, text in rows if page == '200'}
+    local = said.pop('127.0.0.1', None)
+    gate.check(names[0], local == 'accepted', f'127.0.0.1: {local}')
+    refused = {address for address, text in said.items() if 'refused' in text}
+    if 'accepted' in said.values() or (said and refused == set(said)):
+        gate.check(names[1], refused == set(said), '; '.join(f'{a}: {text}' for a, text in said.items()))
+    else:
+        gate.cannot_judge(names[1], f'no address with a clear answer: {out!r}')
+
+    def missing():
+        # netstat cuts the names short, so each program is named by its process.
+        seen[:] = ask(vm, 'broker clients', '''netstat -tnp 2>/dev/null |
+awk '$5 == "127.0.0.1:1883" && $6 == "ESTABLISHED" { print $7 + 0 }' |
+while read -r pid; do path=$(readlink "/proc/$pid/exe"); echo "${path##*/}"; done; true''')[1].split()
+        return [name for name, count in CLIENTS.items() if seen.count(name) < count]
+    seen = []
+    gatelib.poll(lambda: not missing(), 60, 3)
+    gate.check(names[2], not missing(), ', '.join(sorted(seen)) or 'none')
+
+
+def redis(gate, vm):
+    """Before the uplink on purpose: ChirpStack then has to receive it with the Redis that was started again."""
+    name = 'Redis is started again after its process ends'
+    out = ask(vm, 'redis again', """old=$(pidof redis-server); chirpstack=$(pidof chirpstack)
+[ "$(redis-cli ping 2>&1)" = PONG ] && kill -9 $old || { echo 'no Redis to stop'; exit 0; }
+for second in $(seq 1 40); do sleep 1; new=$(pidof redis-server)
+[ -n "$new" ] && [ "$new" != "$old" ] && [ "$(redis-cli ping 2>&1)" = PONG ] && break; new=none; done
+[ "$(pidof chirpstack)" = "$chirpstack" ] && same=yes || same=no
+echo $new $second $same""", 120)[1]
+    if not re.fullmatch(r'(\d+|none) \d+ (yes|no)', out):
+        gate.cannot_judge(name, out or 'no answer')
+        return
+    new, seconds, same = out.split(' ')
+    gate.check(name, new != 'none', f'after {seconds} s' if new != 'none' else f'not within {seconds} s')
+    gate.fact('ChirpStack kept running while Redis was away', same)
+
+
 def lost_uplink(gate, vm, received):
     """Keep where a frame that was not stored was last seen: the card is gone after the run."""
     parts = [('Concentratord', received)]
@@ -430,6 +482,8 @@ def judge(gate, vm, override=False, first_boot=gatelib.first_boot, send=uplink):
     if not usable or not radio_and_restarts(gate, vm, password, region):
         return
     provisioned_content(gate, vm)
+    broker(gate, vm)
+    redis(gate, vm)
     if gate.check('the first account can log in after provisioning', login(vm, password)):
         send(gate, vm, region, override)
 

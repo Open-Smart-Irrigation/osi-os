@@ -64,6 +64,8 @@ make_source() {
 	mkdir -p "$1/$OVERLAY/etc/nginx/conf.d"
 	cp "$REPO/$OVERLAY/etc/nginx/conf.d/luci.locations" "$1/$OVERLAY/etc/nginx/conf.d/"
 	cp "$REPO/$OVERLAY/etc/uci-defaults/96_osi_server_config" "$1/$OVERLAY/etc/uci-defaults/"
+	mkdir -p "$1/$OVERLAY/etc/mosquitto"
+	cp "$REPO/$OVERLAY/etc/mosquitto/mosquitto.conf" "$1/$OVERLAY/etc/mosquitto/"
 	cp "$REPO/web/react-gui/src/pages/Login.tsx" "$1/web/react-gui/src/pages/"
 	printf 'define Build/Compile\n%s\nendef\n' "$SQLITE" >"$1/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack/Makefile"
 	mkdir -p "$1/openwrt/include"
@@ -127,6 +129,10 @@ make_rootfs() {
 	cp "$s/$OVERLAY/etc/nginx/conf.d/luci.locations" "$r/etc/nginx/conf.d/"
 	ln -s tmp "$r/var" # as in the image; the next link leads there
 	ln -s /var/lib/nginx/uci.conf "$r/etc/nginx/uci.conf"
+	mkdir -p "$r/etc/mosquitto" "$r/etc/config"
+	cp "$s/$OVERLAY/etc/mosquitto/mosquitto.conf" "$r/etc/mosquitto/"
+	printf '%s\n' 'config owrt owrt' "	option use_uci 0" >"$r/etc/config/mosquitto"
+	cp "$REPO/$OVERLAY/etc/init.d/redis" "$r/etc/init.d/"
 	chmod 755 "$r/usr/lib/node-red" "$r/usr/lib/node-red/gui" "$r/usr/lib/node-red/gui/assets"
 	chmod 644 "$r/usr/lib/node-red/gui/index.html" "$r/usr/lib/node-red/gui/assets/app.js"
 	chmod 700 "$r/srv/node-red"
@@ -260,6 +266,17 @@ case_defect ubus-open-over-two-lines 1 'rootfs: nginx /ubus' 'printf "location\n
 case_defect ubus-under-another-address 1 'rootfs: nginx /ubus' 'printf "location /calls { ubus_socket_path /var/run/ubus.sock; }\n" >"$rootfs/etc/nginx/conf.d/other.conf"'
 case_defect nginx-file-is-a-link 1 'rootfs: nginx /ubus' 'ln -s /usr/share/other.conf "$rootfs/etc/nginx/conf.d/other.conf"'
 case_defect ubus-in-a-comment 0 '' 'printf "# location /ubus { ubus_interpreter; }\nserver { listen 80; } # no location /ubus {\n" >"$rootfs/etc/nginx/conf.d/other.conf"'
+case_defect broker-without-address 1 'rootfs: broker' 'sed -i "s/^listener 1883.*/listener 1883 /" "$repo/$OVERLAY/etc/mosquitto/mosquitto.conf"; cp "$repo/$OVERLAY/etc/mosquitto/mosquitto.conf" "$rootfs/etc/mosquitto/"'
+only 'rootfs: broker'
+case_defect broker-second-listener 1 'rootfs: broker' 'printf "listener 1884\n" >>"$repo/$OVERLAY/etc/mosquitto/mosquitto.conf"; cp "$repo/$OVERLAY/etc/mosquitto/mosquitto.conf" "$rootfs/etc/mosquitto/"'
+case_defect broker-other-folder 1 'rootfs: broker' 'printf "include_dir /etc/mosquitto/conf.d\n" >>"$repo/$OVERLAY/etc/mosquitto/mosquitto.conf"; cp "$repo/$OVERLAY/etc/mosquitto/mosquitto.conf" "$rootfs/etc/mosquitto/"'
+case_defect broker-of-package 1 'rootfs: broker' 'printf "listener 1883\n" >"$rootfs/etc/mosquitto/mosquitto.conf"'
+case_defect broker-other-config 1 'rootfs: broker' 'sed -i "s/0/1/" "$rootfs/etc/config/mosquitto"'
+case_defect broker-no-config 1 'rootfs: broker' 'rm "$rootfs/etc/config/mosquitto"'
+case_defect redis-once 1 'rootfs: Redis' 'sed -i "/respawn/d" "$rootfs/etc/init.d/redis"'
+only 'rootfs: Redis'
+case_defect redis-gives-up 1 'rootfs: Redis' 'sed -i "s/ 3600 5 -1//" "$rootfs/etc/init.d/redis"'
+case_defect redis-in-a-comment 1 'rootfs: Redis' 'sed -i "s/procd_set_param respawn/# &/" "$rootfs/etc/init.d/redis"'
 case_defect firmware-old 1 'rootfs: firmware_version' 'sed -i "s/1.0.0/0.9.0/" "$rootfs/etc/uci-defaults/96_osi_server_config"'
 case_defect seed-changed 1 'rootfs: seed database' 'printf "changed\n" >>"$rootfs/usr/share/db/farming.db"'
 case_defect manifest-changed 1 'rootfs: migration manifest' 'printf "{}\n" >"$rootfs/usr/share/osi-edge/CHECKSUMS.json"'
