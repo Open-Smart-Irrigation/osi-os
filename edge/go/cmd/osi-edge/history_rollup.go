@@ -447,7 +447,7 @@ func (b *backend) historyRollupUpsert(ctx context.Context, zoneID any, card, key
 func (b *backend) historyRollupExport(ctx context.Context, zone analysisChannelsRow, loc *time.Location, now time.Time, counts *historyRollupCounts) error {
 	dayEnd := historyLocalDayStart(now, loc)
 	day := time.UnixMilli(dayEnd - 1).In(loc).Format("2006-01-02")
-	scope, err := b.historyExportScope(ctx, zone["id"].number(), historyExportQuery{
+	scope, err := b.historyExportScope(ctx, zone["id"].number(), nil, historyExportQuery{
 		granularity: "raw", from: day, to: day, site: historyExportSite(), now: time.UnixMilli(dayEnd),
 	}, false)
 	if err != nil {

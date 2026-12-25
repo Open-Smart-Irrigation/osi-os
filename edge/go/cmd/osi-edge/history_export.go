@@ -384,9 +384,11 @@ func historyExportCardSources(card historyCard, requested map[string]bool) (hist
 	return out, true
 }
 
-// historyExportScope is resolveZoneExportScope. Its devices are every live
-// device of the zone, whoever owns them: the routes decide zone access.
-func (b *backend) historyExportScope(ctx context.Context, zoneID float64, q historyExportQuery, allowFuture bool) (*historyExportZone, error) {
+// historyExportScope is resolveZoneExportScope. Scoped access off passes the
+// caller's owner slice so only its own devices are exported (#438); scoped
+// access on and the daily archive pass nil so every live device in the zone
+// is included.
+func (b *backend) historyExportScope(ctx context.Context, zoneID float64, owner []any, q historyExportQuery, allowFuture bool) (*historyExportZone, error) {
 	if !(zoneID > 0) || zoneID != math.Trunc(zoneID) {
 		return nil, historyExportBadRequest("zoneId is required")
 	}
@@ -414,7 +416,8 @@ func (b *backend) historyExportScope(ctx context.Context, zoneID float64, q hist
 	}
 	lastDay := zoneEnvAddDays(to, 1)
 	zone.start, zone.end = historyExportDayStart(from, loc), historyExportDayStart(lastDay, loc)
-	devices, err := analysisChannelsDevices(ctx, b.db, " AND d.irrigation_zone_id = ?", zoneID)
+	args := append([]any{zoneID}, owner...)
+	devices, err := analysisChannelsDevices(ctx, b.db, " AND d.irrigation_zone_id = ?"+rainOwnerSQL("d", owner), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -993,7 +996,7 @@ func (b *backend) exportZoneHistory(w http.ResponseWriter, r *http.Request, path
 		writeHistoryExportError(w, err, false)
 		return
 	}
-	body, err := b.historyZoneCSV(ctx, zoneID, q)
+	body, err := b.historyZoneCSV(ctx, zoneID, historyCardsOwner(session), q)
 	if err != nil {
 		writeHistoryExportError(w, err, false)
 		return
@@ -1004,8 +1007,8 @@ func (b *backend) exportZoneHistory(w http.ResponseWriter, r *http.Request, path
 
 // historyZoneCSV is buildZoneExportCsv: every refusal that needs no samples
 // comes before the first read of them.
-func (b *backend) historyZoneCSV(ctx context.Context, zoneID float64, q historyExportQuery) (string, error) {
-	zone, err := b.historyExportScope(ctx, zoneID, q, false)
+func (b *backend) historyZoneCSV(ctx context.Context, zoneID float64, owner []any, q historyExportQuery) (string, error) {
+	zone, err := b.historyExportScope(ctx, zoneID, owner, q, false)
 	if err != nil {
 		return "", err
 	}
@@ -1145,7 +1148,7 @@ func (b *backend) historyAllZonesCSV(ctx context.Context, session auth.Session, 
 	for _, row := range rows {
 		scoped := q
 		scoped.from, scoped.to = from, to
-		zone, err := b.historyExportScope(ctx, row["id"].number(), scoped, true)
+		zone, err := b.historyExportScope(ctx, row["id"].number(), owner, scoped, true)
 		if err != nil {
 			return "", err
 		}
