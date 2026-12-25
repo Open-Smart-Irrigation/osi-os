@@ -545,8 +545,36 @@ describe('plain CLOSE feedback', () => {
         expect(screen.queryByText('Translated queued')).toBeNull();
     });
 
+    it.each(['2026-05-29T09:59:59Z', '2026-05-29T10:00:00Z', undefined])(
+        'keeps OPEN and waits when last_seen is %s, no later than CLOSE', (last_seen) => {
+            renderCard({ current_state: 'OPEN', target_state: 'CLOSED', last_seen }, {
+                irrigationActuations: [close()],
+            });
+            expect(screen.getByText('stregaValve.open')).toBeInTheDocument();
+            expect(screen.getByText('Close requested · waiting for the valve to report')).toBeInTheDocument();
+            expect(screen.queryByText(/still reporting open/)).toBeNull();
+        },
+    );
+
+    it('clears a failed CLOSE after a newer report without crediting a closure', () => {
+        renderCard({ current_state: 'OPEN', target_state: 'CLOSED', last_seen: '2026-05-29T10:01:00Z' }, {
+            irrigationActuations: [close({ status: 'COMMAND_FAILED' })],
+        });
+        expect(screen.getByText('stregaValve.open')).toBeInTheDocument();
+        expect(screen.queryByText(/Command failed|Translated closed|Close requested/)).toBeNull();
+    });
+
+    it('shows credited closure even when the CLOSE command says failed', () => {
+        renderCard({ current_state: 'CLOSED', last_seen: '2026-05-29T10:01:00Z' }, {
+            irrigationActuations: [close({ status: 'COMMAND_FAILED', reconciliationState: 'OBSERVED_CLOSED',
+                observedCloseAt: '2026-05-29T10:01:00Z' })],
+        });
+        expect(screen.getByText(/Translated closed at/)).toBeInTheDocument();
+        expect(screen.queryByText(/Command failed|Close requested/)).toBeNull();
+    });
+
     it('shows an unconfirmed close while the valve still reports OPEN', () => {
-        renderCard({ current_state: 'OPEN', target_state: 'CLOSED' }, {
+        renderCard({ current_state: 'OPEN', target_state: 'CLOSED', last_seen: '2026-05-29T10:01:00Z' }, {
             irrigationActuations: [close({ status: 'OPEN_TIMEOUT', reconciliationState: 'STALE_NO_OBSERVATION' })],
         });
         expect(screen.getByText('stregaValve.open')).toBeInTheDocument();
