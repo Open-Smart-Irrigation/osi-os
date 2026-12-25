@@ -5,6 +5,113 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [1.0.0] - DRAFT, no date
+
+OSI OS 1.0 is a new image. A Go program, `osi-edge`, takes the place of Node-RED.
+There is no Node.js on the gateway any more. The farm dashboard stays.
+
+### Upgrade notes
+- **1.0 goes onto a new card.** `deploy.sh` cannot bring a 0.9 gateway to 1.0. The
+  import tool copies farm, radio and network data from the old card to the new one.
+  The old card stays unchanged. Clear the valve programs on the running 0.9 gateway
+  first; the tool refuses a card with watering work left on it. Steps:
+  [card import](scripts/card-import/README.md).
+- **After an import the gateway is on hold.** It does not water, use the radio or
+  talk to the cloud until an administrator confirms on the gateway that the old card
+  is retired. From then on, a cloud command that opens a valve or changes a schedule
+  directly runs only if it was given more than one minute after that confirmation.
+  Automatic watering stays off until you switch it on again. Once the gateway has refused a
+  schedule change for a zone, it also refuses the same or an older version of
+  that schedule when a force sync sends it again.
+- **The import tool accepts no image yet.** It gets the entry for the released image
+  after that image has passed its checks and a trial on spare cards.
+- **There is no tested way yet to update a 1.0 gateway in place.** `sysupgrade`
+  loses the farm data and is not supported. The page "Backup / Flash Firmware" is
+  hidden for that reason.
+- **Boards:** Raspberry Pi 5 and Raspberry Pi 4 Model B, each with its own 64-bit
+  image. Other boards, among them Pi 400, Pi 500 and Compute Modules, are not tested
+  and not supported. 0.9 is the last version for the Pi 2 and Pi 3. The radio region is EU868.
+
+### Changed
+- The system is now called OSI OS 1.0.0. The login banner, the login page and the
+  image file carry this name and number. A gateway without a configured firmware
+  version reports `1.0.0` to the cloud and in support reports.
+- The base is ChirpStack Gateway OS 4.13.0 with OpenWrt 25.12.6 and Linux 6.12.
+  ChirpStack is 4.20.2, Concentratord 4.7.2 and the MQTT Forwarder 4.6.1.
+- Packages are installed with `apk`. `opkg` is gone.
+- If the clock is corrected by more than 5 seconds, a 06:00 irrigation check that was
+  due is dropped. The next check is the first 06:00 after the corrected time. For
+  zones that water by soil tension, the check also skips watering when soil readings,
+  or the last watering, carry a time that does not fit the gateway's clock.
+- The gateway refuses a timed close given on the gateway itself (`400`,
+  `timed_close_not_allowed`), because the valve can open again after it. Use a plain
+  close. A timed opening works as before.
+- Plain closes no longer appear as openings in the list of recent irrigations. On the
+  valve card, a waiting close says "Close requested · waiting for the valve to report",
+  or "Close requested · still reporting open" if a newer report from the valve still
+  shows it open.
+- Removing a valve from the dashboard asks the valve to stop its schedules. The warning
+  before it now says that the request may not reach the valve. Keep the water supply
+  shut off until you have confirmed on site that the valve is closed and its schedules
+  are off.
+- Cancelling an opening never puts a command back into the queue that can open a
+  valve. The answer gives the number of other waiting openings and timed closes that
+  were dropped. If the queue cannot be read, everything waiting for the valve is
+  dropped and the answer says that the number is not known.
+- Before a command that may open a valve is sent, its record is written to the card.
+  If that fails, nothing is sent.
+- A cloud command for a device that is not registered on the gateway is refused for
+  good (`device_not_found`). Register the device, then give the command again. A plain
+  close is still sent.
+- Every valve opening from the cloud keeps its expiry time on the way to the valve, so
+  an overdue one does not water late. A plain close never expires.
+- A schedule change from the cloud that names its zone by UUID changes that zone only.
+  If the gateway does not know the UUID, it refuses the change.
+- A manual fan speed that is still set when the gateway starts goes back to automatic
+  control at once. If the temperature cannot be read during manual control, the fan is
+  set to full speed and handed back to automatic control.
+- A sensor or valve message that arrives twice is stored once, also when the gateway restarted
+  in between.
+- Clearing a number field in the irrigation policy, schedule or soil-tension settings
+  leaves the field empty while you edit it. Before, it filled in `0`.
+- When scoped access is off, the history CSV exports for one zone and for all zones
+  contain only the signed-in user's own sensors, like the history cards. With scoped
+  access on, exports still cover the whole account. The daily archive on the gateway
+  still contains every sensor of the zone.
+- Irrigation events now carry their time when the gateway links to the cloud and on a
+  manual force sync.
+- Linking an account is refused if the server names a broker address with a user name
+  and password in it, because the gateway would never connect to it. 0.9 accepted
+  such an address.
+
+### Left out
+- The statistics pages of ChirpStack Gateway OS 4.13.0 are not in the image, as in
+  every earlier version of OSI OS.
+
+### Known limits
+- **Interrupted close.** After a restart, check every valve that was being closed or
+  cancelled and close it again. If the gateway restarts during a close, it does not send
+  the close again. If it restarts during a cancel, other commands that were waiting for
+  the same valve, also a close, can be lost. The answer to the cancel does not mention
+  such a loss. If the valve stays open, the dashboard keeps showing it as open and marks
+  it with "Attention" after about an hour, provided the gateway's clock was synchronised
+  when the close was given.
+- **Cloud shows a valve as open.** If an open command expires while it waits for the
+  valve, the cloud can show the valve as open although it stayed closed. The gateway's
+  own dashboard shows the command as pending at first. After that the valve is marked
+  "Attention" until 24 hours after the command, and the list of recent irrigations shows
+  "Open timeout".
+- **Lost reading.** A gateway that stalls for more than about 200 ms can lose a single
+  sensor message. 0.9 has the same limit.
+- **Late start of the local message broker.** If it is not ready within 30 seconds,
+  `osi-edge` restarts until it is. The cloud can then show `crash_looping` for up to 5
+  minutes after the last restart.
+- **Gateway Mesh** is off and not tested. It does not start without a `root_key`.
+- **Tailscale** sends no logs to its maker, who then gives no support. In a tailnet
+  with network flow logs, Tailscale can refuse to run; this has not been tried.
+
+---
+
 ## [Unreleased]
 
 ### Changed
