@@ -29,6 +29,8 @@ FOOTER_TAG = '<footer class="mobile-hide">'       # the shipped one; the theme h
 HEARD = '/tmp/osi-gate-heard'
 RADIO_PAGE = 'admin/chirpstack/concentratord/slot1'
 FLASH_PAGE, OTHER_PAGE = 'admin/system/flash', 'admin/system/reboot'
+CALLS_PAGE = 'admin/ubus'
+LIST_CALL = '{"jsonrpc":"2.0","id":"init","method":"list"}'      # what LuCI sends on every page
 NO_FLASH = '/usr/share/luci/menu.d/zz-osi-no-flash-page.json'
 # The thirteen ids of edge/go/internal/provision/fresh_catalog.go:
 # UCI option -> (ChirpStack table, name of its row).
@@ -205,9 +207,10 @@ rm -f /tmp/osi-gate-reply""", 120)[1].strip()
         gate.check(name, seen[-1].upper() == want, f'{seen[-1]!r} after {len(seen)} tries')
 
 
-def flash_page(gate, vm):
-    """LuCI's "Backup / Flash Firmware" flashes or resets the gateway; both lose the farm data."""
-    names = 'LuCI does not serve the page that flashes or resets the gateway', 'the LuCI menu does not offer that page'
+def luci_pages(gate, vm):
+    """What LuCI must not serve. Its "Backup / Flash Firmware" flashes or resets the gateway; both lose the farm data."""
+    names = ('LuCI does not serve the page that flashes or resets the gateway', 'the LuCI menu does not offer that page',
+             'nginx does not serve /ubus')
     failed = luci_login(vm)
     if failed:
         for name in names:
@@ -215,6 +218,23 @@ def flash_page(gate, vm):
         return
     with luci_logout(gate, vm):
         judge_flash_page(gate, vm, names)
+        judge_calls(gate, vm, names[2])
+
+
+def judge_calls(gate, vm, name):
+    """The same request goes to LuCI's own page, which has to answer it, and to /ubus."""
+    out = ask(vm, 'luci calls', f"""umask 077
+for page in {LUCI}/{CALLS_PAGE} https://127.0.0.1/ubus; do
+curl -sk --max-time 60 -b {LUCI_COOKIES} -H 'Content-Type: application/json' --data '{LIST_CALL}' \\
+    -o /tmp/osi-gate-reply -w '%{{http_code}} ' "$page"; grep -c '"result"' /tmp/osi-gate-reply
+rm -f /tmp/osi-gate-reply; done; true""", 180)[1]
+    own, _, direct = out.partition('\n')
+    if own != '200 1':
+        gate.cannot_judge(name, f'LuCI does not answer the request on its own page either: {own!r}')
+    elif direct.startswith('000'):
+        gate.cannot_judge(name, 'no answer from nginx')
+    else:
+        gate.check(name, direct.split(' ')[0] == '404', f'HTTP status and results: {direct}')
 
 
 def judge_flash_page(gate, vm, names):
@@ -406,7 +426,7 @@ def judge(gate, vm, override=False, first_boot=gatelib.first_boot, send=uplink):
     region = gatelib.radio_region(gate.board)
     growth(gate, vm, first_boot(vm))
     usable = dashboard(gate, vm, password)
-    flash_page(gate, vm)
+    luci_pages(gate, vm)
     if not usable or not radio_and_restarts(gate, vm, password, region):
         return
     provisioned_content(gate, vm)

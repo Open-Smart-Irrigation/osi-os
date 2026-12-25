@@ -266,9 +266,13 @@ GROWTH_SECONDS = 600
 
 
 def restarted(vm):
-    """The guest is restarting: QEMU ends (-no-reboot); start the next boot on the same card."""
+    """The guest is restarting: QEMU ends (-no-reboot); start the next boot on the same card.
+
+    An emulator that ended for another reason raises, which the gate reports as not judged.
+    """
     vm.wait_for_reboot()
     vm.stop()
+    vm.require_restart()
     vm.start()
 
 

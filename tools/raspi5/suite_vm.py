@@ -16,6 +16,7 @@ from run import prepare
 
 
 FLOWS_COMMITTED = rb'node-red\.init: committed flows\.json digest=(?P<digest>[0-9a-f]{64}) stamp=(?P<stamp>[A-Za-z0-9_-]+)\r?\n'
+RESTARTING = rb'reboot: Restarting system'
 POWER_DOWN = (
     rb'(?m)^(?:\[[^\r\n]+\][ \t]*'
     rb'|root@[A-Za-z0-9_.-]+:~#[ \t]+\[[ \t]*[0-9]+\.[0-9]+\][ \t]+)?reboot: Power down\r?\n'
@@ -449,6 +450,16 @@ class Guest:
         serial = (self.receipts/f'qemu-{self.boots}.serial').read_bytes()
         if not re.search(POWER_DOWN, serial):
             raise RuntimeError(f'boot {self.boots}: missing guest power-down receipt')
+
+    def require_restart(self):
+        """The guest's own restart ended this boot: QEMU (-no-reboot) exited 0 after the kernel's last line.
+
+        An emulator that crashed or was killed ends too, and so does a guest that switched itself off.
+        """
+        self.require_qemu_exit(0)
+        serial = self.receipts/f'qemu-{self.boots}.serial'      # absent when the console stayed silent
+        if not serial.exists() or not re.search(RESTARTING, serial.read_bytes()):
+            raise RuntimeError(f'boot {self.boots}: missing guest restart receipt')
 
     # launch_only returns once the next boot runs, before any console
     # marker: a boot that is held before its shell needs its console read

@@ -15,7 +15,7 @@ The exit status is 0 only when all seven gates passed on the unchanged image. It
 |---|---|---|
 | 1 Zero-Node | `gate1_zero_node.py` | none, reads the root filesystem |
 | extra: names on the card sheet | `check_card_sheet.py` | none |
-| 2 Fresh boot | `gate2_fresh_boot.py` | blank card up to one stored uplink; LuCI without its flash and reset page |
+| 2 Fresh boot | `gate2_fresh_boot.py` | blank card up to one stored uplink; LuCI without its flash and reset page; no `/ubus` |
 | extra: card sizes | `check_card_sizes.py` | first and second boot on three sizes of card |
 | 3 Outbound connections and link | `gate3_outbound_and_link.py` | blank card, the state of Tailscale, then the test server |
 | 4 Card import | not written, waits for the import design | |
@@ -96,6 +96,8 @@ The result lists the calls of that `tailscaled` as a fact. Only three kinds coun
 ## LuCI's flash page in gate 2
 
 The page "Backup / Flash Firmware" flashes or resets the gateway, and both lose the farm data. The gate logs in to LuCI, asks for the page and reads the menu. The same login has to get the reboot page and its menu entry, otherwise the check is not judged. LuCI's menu data still holds the hidden entry, marked `"satisfied": false`; its own menu leaves such entries out, and so does the gate. An image built before `da784e87e` lacks the file that hides the page and is red here.
+
+LuCI's pages send their calls to `admin/ubus`, and nginx does not serve `/ubus`. With the same login the gate sends LuCI's own list request to both addresses: the first has to answer it, the second has to answer 404.
 
 ## The Gateway ID in gate 2
 

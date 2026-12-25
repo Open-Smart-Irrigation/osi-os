@@ -94,6 +94,7 @@ class Bench:
 
     def cut(self):
         self.vm.stop(cut=True)
+        self.vm.require_qemu_exit(-9)           # an emulator that had ended before this was not cut
 
     def boot(self):
         self.vm.start()
