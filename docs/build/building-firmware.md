@@ -214,11 +214,11 @@ The images of `foundation/1.0` carry the Go runtime and no Node payload. Their t
 
 - `openwrt/` and `feeds/chirpstack-openwrt-feed` are tracked trees, not submodules. `make init` and `make update` cannot run: their submodule steps name the upstream repositories for both paths.
 - The Pi 5 overlay carries no Node payload. Six of the seven checks under Pre-Build Checks read it, or the parity of the two Node-RED profiles, and fail on this branch. See [Known red on foundation/1.0](#known-red-on-foundation10-and-why). Do not run `deploy.sh` or `scripts/deploy-bundle.sh` from this branch: 1.0 reaches a gateway on a fresh card (owner ruling, 6 December 2026), and 213 of the 231 Pi 5 files that `deploy.sh` names were removed.
-- `openwrt/` is OpenWrt 25.12.6, the base of ChirpStack Gateway OS 4.13.0. Packages are `.apk` files, and the image carries `apk` where 24.10 had `opkg`. The packages feed is used as pinned, without a patch.
+- `openwrt/` is OpenWrt 25.12.6, the base of ChirpStack Gateway OS 4.13.0. Packages are `.apk` files, and the image carries `apk` where 24.10 had `opkg`. The packages feed is used at its pinned commit with one patch, for the mosquitto recipe (step 1).
 - The image is called OSI OS 1.0.0. `VERSION_NUMBER` in both profiles, `etc/banner` and the login page of the GUI carry the number that `96_osi_server_config` reports to the server; `scripts/verify-go-image.sh` fails when one of them differs. The base stays named beside it, in the login banner and in `/etc/openwrt_release`, which LuCI shows as the firmware version: based on ChirpStack Gateway OS 4.13.0, OpenWrt 25.12.6. The file is `osi-os-1.0.0-bcm27xx-bcm2712-rpi-5-squashfs-factory.img.gz`, for the Pi 4 the same with `bcm2711-rpi-4`.
 - Node is only a build tool here, for ChirpStack's web interface, and no profile can select it for an image. The 0.9 images need Node in the image, so they are built from `main`.
 
-A Pi 5 image was built from this section on 23 December 2026, on the earlier base, OpenWrt 24.10.7. Nothing has been built on 25.12.6 yet: what is new below is read from the source, and the first build corrects it.
+The first Pi 5 image on 25.12.6 was built on 25 December 2026: a development image, signed with the test key. This section is corrected from that build. The Pi 4 image has not been built on this base yet.
 
 Targets, in this order: `full_raspberrypi_bcm27xx_bcm2712` (Pi 5), then `full_raspberrypi_bcm27xx_bcm2711` (Pi 4, 64-bit). The second's `files/` is a link to the first's.
 
@@ -230,7 +230,7 @@ Targets, in this order: `full_raspberrypi_bcm27xx_bcm2712` (Pi 5), then `full_ra
 - **The `osi-edge` binary.** Cross-compiled in a sealed run from the merged commit, with the Go lane's pinned toolchain: in `edge/go`, `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags='-s -w' ./cmd/osi-edge`. It stays outside the repository. Record its sha256 and its `go version -m` output with the build. Before the image build uses it, run `edge/package/test/staging-recipe.test.sh` with it: six cases, and the last line is `STAGING_RECIPE_OK (6 cases)`. The package recipe checks the binary with `go version -m`, so the build container needs a `go` command on its path.
 - **The GUI.** The `osi-edge` package installs what lies in `feeds/chirpstack-openwrt-feed/apps/node-red/files/gui`. The files committed there are an older build (0.8.3). Build the GUI from `web/react-gui` at the build commit (`npm ci`, `npm run test:unit`, `npm run build`), replace that folder with `web/react-gui/build`, and record the hash of each file. After the build, compare the files in the image with those hashes.
 - **The builder image.** The build runs in the builder guest, inside a container from the image `osi-image-builder`. The recipe is `tools/firmware-image-builder/builder/Dockerfile`, the same file as for 0.9, so the 0.9 image `osi-image-builder:0.1.52-candidate` serves. It is Debian 13 with GCC 14 and has everything OpenWrt 25.12.6 asks for in `include/prereq-build.mk`. OpenWrt builds CMake, Ninja, Meson and `apk` itself. Two things are missing: a `go` command on the path, which the `osi-edge` recipe needs, and `swig`, which only U-Boot needs and no bcm27xx image builds.
-- **The Rust compiler, and its memory.** Rust 1.96.0 accepts an installed LLVM only from version 21, and the image has 19. The feed's recipe does not look for one: it builds the LLVM 22.1.2 that comes with Rust's source, as ChirpStack's own build does. That compiles about 3,600 more C and C++ files. An estimate, not a measurement, is 4 to 6 CPU hours on top of the compiler. Rust's build starts one job per CPU it can see, whatever `make -j` says, and a job can take about 2 GB. In a container that sees 32 CPUs under a 20 GB limit it would run out of memory. Give the container for this step fewer CPUs, for example `docker run --cpus 8`. Record the time and the peak memory of the first run here.
+- **The Rust compiler, and its memory.** Rust 1.96.0 accepts an installed LLVM only from version 21, and the image has 19. The feed's recipe does not look for one: it builds the LLVM 22.1.2 that comes with Rust's source, as ChirpStack's own build does. That compiles about 3,600 more C and C++ files. Rust's build starts one job per CPU it can see, whatever `make -j` says, and a job can take about 2 GB. In a container that sees 32 CPUs under a 20 GB limit it would run out of memory. Give the container for this step fewer CPUs, for example `docker run --cpus 8`. Measured with 8 CPUs and a 20 GB limit on 24 and 25 December: 53 and 56 minutes. The container reached its limit, file cache included, and nothing was killed for lack of memory.
 - **One package version for each package that leaves the build.** `apk` calls a package newer by its version alone. Raise `PKG_RELEASE` in `openwrt/package/utils/osi-edge/Makefile` by one for every later `osi-edge` of the same `PKG_VERSION`: 1.0.0-r1, then 1.0.0-r2. A new `PKG_VERSION` starts at 1 again.
 
 ### Steps
@@ -252,6 +252,8 @@ All paths are from the repository root. Every command below runs inside the 1.0 
    The patch is OpenWrt's own repair of the mosquitto recipe. The mosquitto project replaced its 2.0.23 archive after the pinned commit, and without the patch the build refuses the download. If `git apply` fails, stop. The patch goes when the pinned feed has both commits that its header names.
 
    `scripts/feeds` turns the `src-link` line into a link inside `openwrt/feeds`, so its path starts from there: `../../feeds/chirpstack-openwrt-feed`. `feeds.conf` takes precedence over the tracked `openwrt/feeds.conf.default`, git ignores it, and `switch-env` leaves it alone.
+
+   Fetch the feeds before the first `make switch-env`. `feeds update` runs `defconfig` on `openwrt/.config`, which `switch-env` turns into a link to the committed profile; without the feeds' packages in OpenWrt's list, `defconfig` drops their settings from that profile. To fetch the feeds again later, first run `rm -f openwrt/.config` and `git checkout -- conf`.
 
    `git -C openwrt/feeds/packages rev-parse HEAD` must print `edfb777ba8f968e7b937bc887ec9016441145f1a`. That commit already has Node 22.23.4 and Rust 1.96.0, so the mosquitto patch is the only one. `feeds install` prints `WARNING: Not overriding core package 'parted'`, as it should: OSI's `parted` in `openwrt/package/utils/parted` is the one that gets built, and it has to be, because the feed's copy changes the disk ID when the image grows its partition.
 
@@ -306,13 +308,13 @@ All paths are from the repository root. Every command below runs inside the 1.0 
    mkdir -p tmp
    cd openwrt
    make defconfig
-   git diff --exit-code -- ../conf/full_raspberrypi_bcm27xx_bcm2712/.config
+   diff <(git show HEAD:conf/full_raspberrypi_bcm27xx_bcm2712/.config | grep '^CONFIG_' | sort) <(grep '^CONFIG_' .config | sort)
    make OSI_EDGE_BINARY=/path/to/osi-edge download
    CARGO_BUILD_JOBS=2 make OSI_EDGE_BINARY=/path/to/osi-edge -j4 > ../tmp/build-pi5-1.0.log 2>&1
    cd ..
    ```
 
-   `openwrt/.config` is a link to the profile's committed `.config`, and `make defconfig` writes through it. Comparing the two files compares one with itself, so the check asks git. If it shows a difference, stop: the committed profile is not in `defconfig` form. Read the diff, commit it as the profile's `.config`, and start again from a clean tree. Neither 1.0 profile has been through `make defconfig` on 25.12.6 yet, so expect a difference the first time.
+   `openwrt/.config` is a link to the profile's committed `.config`, and `make defconfig` writes through it. Comparing the two files compares one with itself, so the check takes the committed one from git. It compares the settings only: `defconfig` also adds lines of the form `# CONFIG_... is not set`, which change nothing. If the check prints a line, stop: a setting was lost or added. Find out why before you build. Both 1.0 profiles passed this check on 25 December.
 
    The host job that starts the guest and runs that flow holds the heavy gate, in the background class, as the 0.9 job does.
 
