@@ -17,8 +17,8 @@ cannot authorize a different build.
 Use the tool and its release file from the same reviewed checkout. Anyone
 who can edit that file can change which builds the tool accepts.
 
-Only the OS lead may add an image, with the CTO's agreement after the image
-passes its release checks. Record the source revision and hashes for the
+Only the maintainer of the gateway software may add an image, with a second
+maintainer's agreement, after the image passes its release checks. Record the source revision and hashes for the
 image, installed guards, gateway program and matching host checker. Verify
 that the same build includes the startup guards, copy check, hold and
 confirmation, command age check, replay protection after a forced sync and

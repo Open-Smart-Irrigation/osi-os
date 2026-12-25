@@ -31,7 +31,7 @@ cd /tmp/quilt-0.68
 ./configure --prefix="$HOME/.local"
 make -j2
 make install
-cd /home/phil/Repos/osi-os
+cd /path/to/osi-os
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
@@ -182,14 +182,14 @@ cd ../bcm2709
 sha256sum -c sha256sums
 ```
 
-Then inspect the generated rootfs. Paths differ by target:
+Then inspect the generated rootfs, from the root of the checkout. Paths differ by target:
 
 ```bash
 # Pi 5
-ROOT=/home/phil/Repos/osi-os/openwrt/build_dir/target-aarch64_cortex-a76_musl/root-bcm27xx
+ROOT=$PWD/openwrt/build_dir/target-aarch64_cortex-a76_musl/root-bcm27xx
 
 # Pi 4 / 400 / 3 / 2
-ROOT=/home/phil/Repos/osi-os/openwrt/build_dir/target-arm_cortex-a7+neon-vfpv4_musl_eabi/root-bcm27xx
+ROOT=$PWD/openwrt/build_dir/target-arm_cortex-a7+neon-vfpv4_musl_eabi/root-bcm27xx
 ```
 
 For each target:
@@ -224,7 +224,7 @@ Targets, in this order: `full_raspberrypi_bcm27xx_bcm2712` (Pi 5), then `full_ra
 
 ### Before the build
 
-- **The Go side.** `edge/rewrite` is merged forward into `foundation/1.0` first. The first such merge is `dda592c6`; with it the image verifier passes 9 of 9. A build that takes newer Go code needs the merge again. When it reports a modify/delete conflict under a path that `27632c3d` removed from `conf/full_raspberrypi_bcm27xx_bcm2712/files`, it resolves as the deletion. Any other conflict is a real one: it goes to the CTO and the Go lead, and nothing is built until it is settled.
+- **The Go side.** `edge/rewrite` is merged forward into `foundation/1.0` first. The first such merge is `dda592c6`; with it the image verifier passes 9 of 9. A build that takes newer Go code needs the merge again. When it reports a modify/delete conflict under a path that `27632c3d` removed from `conf/full_raspberrypi_bcm27xx_bcm2712/files`, it resolves as the deletion. Any other conflict is a real one: the maintainers of the image and of the Go code settle it, and nothing is built before that.
 - **The Node archives.** The feed's own recipe installs the official binary from nodejs.org, checked against a hash. Keep `node-v22.23.4-linux-x64.tar.gz` (sha256 `b8492284c76a54baf58d61668dd0e41ee0fc98adabf9503d30f05d08f55b4406`) with the other build inputs. The recipe also names the source archive `node-v22.23.4.tar.gz` (sha256 `4dd79de8cdc85d65cb32f48a75aee1067bf00bf94b96ecc8e4c2f82f6f0272c2`), which nothing here compiles: keep it too. Copy both into `openwrt/dl`, so that a rebuild does not depend on that site.
 - **Only tested Go code.** The image takes `edge/go` only from a commit whose Edge Go run on GitHub is green. A forward merge has another commit id, so compare the trees: `git rev-parse <build commit>:edge/go` must equal `git rev-parse <green commit>:edge/go`. Record both commits and the run's address with the build.
 - **The `osi-edge` binary.** Cross-compiled in a sealed run from the merged commit, with the Go lane's pinned toolchain: in `edge/go`, `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags='-s -w' ./cmd/osi-edge`. It stays outside the repository. Record its sha256 and its `go version -m` output with the build. Before the image build uses it, run `edge/package/test/staging-recipe.test.sh` with it: six cases, and the last line is `STAGING_RECIPE_OK (6 cases)`. The package recipe checks the binary with `go version -m`, so the build container needs a `go` command on its path.
