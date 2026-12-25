@@ -35,7 +35,7 @@ test('page step runs under lock before activation and repeats the warning at the
 });
 
 for (const scenario of ['stock', 'fixed', 'custom', 'link', 'duplicate', 'fixed duplicate', 'other master',
-  'dump refused', 'changed master', 'test refused', 'signal refused', 'old response', 'no response', 'unhealthy']) {
+  'dump refused', 'changed master', 'test refused', 'signal refused', 'fifth', 'old response', 'restore refused', 'no response', 'unhealthy']) {
   test('page defaults / ' + scenario, t => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'page-'));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -57,16 +57,23 @@ nginx() {
         echo "# configuration file $PWD/luci.locations:"; cat luci.locations
         case "$CASE" in *duplicate*) echo 'location /other { ubus_interpreter; }';; esac;;
     -t) if [ "$CASE" = "changed master" ]; then echo other >proc/12345/cmdline; fi
-        cmp luci.locations expected && [ "$CASE" != 'test refused' ];;
+        if grep -q '^signal ' calls; then
+          cmp luci.locations original && [ "$CASE" != 'restore refused' ]
+        else cmp luci.locations expected && [ "$CASE" != 'test refused' ]; fi;;
     *) exit 6;;
   esac
 }
 kill() { echo "signal $*" >>calls; [ "$CASE" != 'signal refused' ]; }
-sleep() { :; }
+sleep() { echo "sleep $*" >>calls; }
 curl() {
   echo "$*" >>calls
   case "$*" in
-    */ubus) case "$CASE" in 'old response') echo 200;; 'no response'|unhealthy) return 7;; *) echo 404;; esac;;
+    */ubus) case "$CASE" in
+        fifth) if [ "$(grep -c '/ubus$' calls)" -lt 5 ]; then echo 200; else echo 404; fi;;
+        'old response'|'restore refused') echo 200;;
+        'no response'|unhealthy) return 7;;
+        *) echo 404;;
+      esac;;
     */) [ "$CASE" != unhealthy ] && echo 200;;
     *) exit 7;;
   esac
@@ -75,6 +82,7 @@ ${source.replaceAll('/etc/nginx/conf.d/luci.locations', dir + '/luci.locations')
     .replaceAll('/var/run/nginx.pid', dir + '/pid').replaceAll('/proc/', dir + '/proc/')
     .replaceAll('/usr/sbin/nginx -', 'nginx -')}
 echo "continued $page_warning"`;
+    fs.writeFileSync(path.join(dir, 'original'), old);
     fs.writeFileSync(path.join(dir, 'expected'), fixed);
     fs.writeFileSync(path.join(dir, 'pid'), '12345\n');
     fs.mkdirSync(path.join(dir, 'proc/12345'), { recursive: true });
@@ -84,16 +92,26 @@ echo "continued $page_warning"`;
     const r = spawnSync('/bin/sh', ['-c', script], { cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH, CASE: scenario } });
     const calls = fs.readFileSync(path.join(dir, 'calls'), 'utf8');
     assert.equal(r.status, scenario === 'unhealthy' ? 1 : 0, r.stderr + calls);
-    assert.equal(fs.readFileSync(file, 'utf8'), scenario === 'stock' ? fixed : initial);
+    assert.equal(fs.readFileSync(file, 'utf8'), ['stock', 'fifth'].includes(scenario) ? fixed : initial);
     assert.equal(fs.statSync(file).mode & 0o777, 0o640);
     assert.ok(!fs.readdirSync(dir).some(name => name.startsWith('.page.')));
     assert.equal(fs.lstatSync(file).isSymbolicLink(), scenario === 'link');
-    const changed = ['stock', 'signal refused', 'old response', 'no response', 'unhealthy'].includes(scenario);
-    assert.equal((calls.match(/^signal -HUP 12345$/gm) || []).length, Number(changed), calls);
-    assert.equal(calls.includes('-t -c /etc/nginx/uci.conf -g daemon off;'), changed || ['test refused', 'changed master'].includes(scenario), calls);
+    const restored = ['old response', 'no response', 'unhealthy', 'restore refused'].includes(scenario);
+    const probes = restored ? 15 : scenario === 'fifth' ? 5 : scenario === 'stock' ? 1 : 0;
+    const signals = Number(probes > 0 || scenario === 'signal refused') + Number(restored && scenario !== 'restore refused');
+    assert.equal((calls.match(/^signal -HUP 12345$/gm) || []).length, signals, calls);
+    assert.equal((calls.match(/^-t -c \/etc\/nginx\/uci.conf -g daemon off;$/gm) || []).length,
+      restored ? 2 : Number(signals > 0 || ['test refused', 'changed master'].includes(scenario)), calls);
+    if (restored) {
+      const tail = calls.slice(calls.lastIndexOf('-t -c')).trim().split('\n');
+      assert.match(tail[0], /^-t -c /);
+      if (scenario !== 'restore refused') assert.equal(tail[1], 'signal -HUP 12345');
+      assert.match(tail.at(-1), /https:\/\/127\.0\.0\.1\/$/);
+    }
+    if (probes) assert.equal((calls.match(/^sleep 1$/gm) || []).length, probes);
     if (scenario === 'unhealthy') assert.doesNotMatch(r.stdout, /continued/);
-    else if (['stock', 'fixed'].includes(scenario)) assert.match(r.stdout, /continued \n$/);
+    else if (['stock', 'fifth', 'fixed'].includes(scenario)) assert.match(r.stdout, /continued \n$/);
     else assert.match(r.stdout, /continued WARN/);
-    assert.equal((calls.match(/https:\/\/127\.0\.0\.1\/ubus$/gm) || []).length, Number(changed && scenario !== 'signal refused'), calls);
+    assert.equal((calls.match(/https:\/\/127\.0\.0\.1\/ubus$/gm) || []).length, probes, calls);
   });
 }

@@ -4843,13 +4843,23 @@ update_page_defaults() (
     page_status() {
         curl -q --proxy '' --noproxy '*' -ks --max-time 5 -o /dev/null -w '%{http_code}' "https://127.0.0.1/$1"
     }
-    if /usr/sbin/nginx -t "$@" && master "$@" && kill -HUP "$pid"; then
-        sleep 1
-        if status=$(page_status ubus) && [ "$status" = 404 ]; then return 0; fi
+    reload_page() { /usr/sbin/nginx -t "$@" && master "$@" && kill -HUP "$pid"; }
+    sent=0
+    if reload_page "$@"; then
+        # The old workers can still answer while the new ones start.
+        sent=1
+        attempts=0
+        while [ "$attempts" -lt 15 ]; do
+            sleep 1
+            if status=$(page_status ubus) && [ "$status" = 404 ]; then return 0; fi
+            attempts=$((attempts + 1))
+        done
     fi
     if ! mv -f "$dir/old" "$file"; then
         trap - EXIT
         echo "WARN: could not restore $file. Saved copy at $dir/old" >&2
+    elif [ "$sent" = 1 ] && ! reload_page "$@"; then
+        echo "WARN: nginx could not reload the restored administration page settings." >&2
     fi
     status=$(page_status '') || return 2
     case "$status" in 200|302) return 1 ;; *) return 2 ;; esac
