@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 import check_card_sheet
+import firewall_rules
 import gate1_zero_node
 
 HERE = Path(__file__).resolve().parent
@@ -180,6 +181,61 @@ class Forwarder(unittest.TestCase):
                 self.assertEqual(written['mqtt']['reconnect_interval'], expected)
 
 
+class Firewall(unittest.TestCase):
+    """The logic around fw4 and nft, with a program in place of each; gate 1 runs the real ones on every image."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(dir=Path.cwd())
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        for name in firewall_rules.OURS:
+            write(self.root, f'{firewall_rules.FOLDER}/{name}', 'accept\n')
+        self.jump, self.hears, self.start = ' iifname "eth0" jump input_lan\n', True, ''
+
+    def run_tool(self, args, **options):
+        done = lambda code, out, err='': subprocess.CompletedProcess(args, code, out, err)
+        if args[0] == 'bwrap':
+            folder = Path(args[args.index(f'/{firewall_rules.FOLDER}') - 1])
+            files = sorted(f.relative_to(folder) for f in folder.rglob('*.nft'))
+            os.lseek(options['pass_fds'][0], 0, os.SEEK_SET)
+            cable = json.loads(os.read(options['pass_fds'][0], 65536))['networks']
+            return done(0, self.start or 'chain input {\n' + (self.jump if cable else '')
+                        + ''.join(f'include "/{firewall_rules.FOLDER}/{f}"\n' for f in files))
+        for path in re.findall(r'include "(.*)"', options['input']):
+            if self.hears and 'no rule' in Path(path).read_text():
+                return done(1, '', f'{path}:1:1-4: Error: syntax error')
+        return done(0, '')
+
+    def problems(self):
+        with mock.patch.object(firewall_rules.subprocess, 'run', self.run_tool), \
+                mock.patch.object(firewall_rules.shutil, 'which', return_value='/bin/true'):
+            return firewall_rules.problems(self.root)
+
+    def test_good(self):
+        self.assertEqual(self.problems(), [])
+
+    def test_a_file_nft_refuses(self):
+        write(self.root, f'{firewall_rules.FOLDER}/chain-pre/input/30-new.nft', 'this is no rule\n')
+        found = self.problems()
+        self.assertEqual(len(found), 2)
+        self.assertTrue(all('30-new.nft' in text for text in found), found)
+
+    def test_rules_that_are_not_used(self):
+        (self.root/firewall_rules.FOLDER/firewall_rules.OURS[1]).unlink()
+        self.assertEqual(len(self.problems()), 2)
+        self.setUp()
+        self.jump = ''
+        self.assertEqual(self.problems(), ['with the cable: nothing leads to the rules of the zone lan'])
+
+    def test_no_answer_is_no_pass(self):
+        self.hears = False                          # nft that accepts everything
+        self.assertRaisesRegex(firewall_rules.NoAnswer, 'was not refused', self.problems)
+        self.hears, self.start = True, 'nothing'    # fw4 that renders nothing
+        self.assertRaisesRegex(firewall_rules.NoAnswer, 'did not render', self.problems)
+        with mock.patch.object(firewall_rules.shutil, 'which', return_value=None):
+            self.assertRaisesRegex(firewall_rules.NoAnswer, 'needs bwrap, unshare, nft', firewall_rules.problems, self.root)
+
+
 class Offline(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory(dir=Path.cwd())
@@ -189,6 +245,10 @@ class Offline(unittest.TestCase):
         good_rootfs(self.root)
         # Stands in for scripts/verify-go-image.sh, which has its own controls.
         self.verifier(0)
+        # The stand-in image has no firewall; Firewall below has the controls.
+        firewall = mock.patch.object(firewall_rules, 'problems', return_value=[])
+        self.firewall = firewall.start()
+        self.addCleanup(firewall.stop)
         self.boot = boot_files()
 
     def verifier(self, code):
@@ -348,6 +408,14 @@ class Offline(unittest.TestCase):
                 code, result = self.run_gate(gate1_zero_node.main, '--source', str(self.dir/'source'), '--go', 'true', board='pi4')
                 self.assertEqual((code, len(self.red(result))), (int(bool(word)),) * 2)
                 self.assertIn(word, json.dumps(result))
+
+    def test_firewall_is_heard(self):
+        self.firewall.return_value = ['nft refuses the rules']
+        code, result = self.gate1()
+        self.assertEqual((code, self.red(result)), (1, ['nft takes the whole firewall of the image']))
+        self.firewall.side_effect = firewall_rules.NoAnswer('needs nft')
+        code, result = self.gate1()
+        self.assertEqual((code, self.red(result), result['not_judged'][0]['reason']), (2, [], 'needs nft'))
 
     def test_verifier_is_heard(self):
         self.verifier(1)

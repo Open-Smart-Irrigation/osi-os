@@ -52,6 +52,7 @@ pem() {
 OWN_KEY=$(pem "${KEY_START}A9nZiMifx3uSoY9q8iYh7E4g8zTJW5RArtF9Y1d/RGOtekQsTLODZX7NCIAzaoS2Pv6b2nQcRo0ijW8PytlsFg==")
 OPENWRT_KEY=$(pem "${KEY_START}CqruC4JU7pfpnkQuueBaT29I1dFxXbc7xYsY5R2+r3Hg3SO3B2QLpMaghA9Uzx/E2PGaNkYe24uPPg/n7Q9Jeg==")
 
+IPV6_RULE=usr/share/nftables.d/chain-pre/input_lan/10-osi-ipv6-tcp.nft
 # make_source DIR: the files the verifier reads from a source tree.
 make_source() {
 	mkdir -p "$1/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack" \
@@ -66,6 +67,8 @@ make_source() {
 	cp "$REPO/$OVERLAY/etc/uci-defaults/96_osi_server_config" "$1/$OVERLAY/etc/uci-defaults/"
 	mkdir -p "$1/$OVERLAY/etc/mosquitto"
 	cp "$REPO/$OVERLAY/etc/mosquitto/mosquitto.conf" "$1/$OVERLAY/etc/mosquitto/"
+	mkdir -p "$1/$OVERLAY/${IPV6_RULE%/*}"
+	cp "$REPO/$OVERLAY/$IPV6_RULE" "$1/$OVERLAY/$IPV6_RULE"
 	cp "$REPO/web/react-gui/src/pages/Login.tsx" "$1/web/react-gui/src/pages/"
 	printf 'define Build/Compile\n%s\nendef\n' "$SQLITE" >"$1/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack/Makefile"
 	mkdir -p "$1/openwrt/include"
@@ -133,6 +136,8 @@ make_rootfs() {
 	cp "$s/$OVERLAY/etc/mosquitto/mosquitto.conf" "$r/etc/mosquitto/"
 	printf '%s\n' 'config owrt owrt' "	option use_uci 0" >"$r/etc/config/mosquitto"
 	cp "$REPO/$OVERLAY/etc/init.d/redis" "$r/etc/init.d/"
+	mkdir -p "$r/${IPV6_RULE%/*}"
+	cp "$s/$OVERLAY/$IPV6_RULE" "$r/$IPV6_RULE"
 	chmod 755 "$r/usr/lib/node-red" "$r/usr/lib/node-red/gui" "$r/usr/lib/node-red/gui/assets"
 	chmod 644 "$r/usr/lib/node-red/gui/index.html" "$r/usr/lib/node-red/gui/assets/app.js"
 	chmod 700 "$r/srv/node-red"
@@ -273,6 +278,9 @@ case_defect broker-other-folder 1 'rootfs: broker' 'printf "include_dir /etc/mos
 case_defect broker-of-package 1 'rootfs: broker' 'printf "listener 1883\n" >"$rootfs/etc/mosquitto/mosquitto.conf"'
 case_defect broker-other-config 1 'rootfs: broker' 'sed -i "s/0/1/" "$rootfs/etc/config/mosquitto"'
 case_defect broker-no-config 1 'rootfs: broker' 'rm "$rootfs/etc/config/mosquitto"'
+case_defect ipv6-rule-missing 1 'rootfs: IPv6 rule' 'rm "$rootfs/$IPV6_RULE"'
+only 'rootfs: IPv6 rule'
+case_defect ipv6-rule-open 1 'rootfs: IPv6 rule' 'sed -i "s/fe80/2000/" "$rootfs/$IPV6_RULE"'
 case_defect redis-once 1 'rootfs: Redis' 'sed -i "/respawn/d" "$rootfs/etc/init.d/redis"'
 only 'rootfs: Redis'
 case_defect redis-gives-up 1 'rootfs: Redis' 'sed -i "s/ 3600 5 -1//" "$rootfs/etc/init.d/redis"'

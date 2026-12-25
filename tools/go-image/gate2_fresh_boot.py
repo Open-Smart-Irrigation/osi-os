@@ -5,7 +5,8 @@ First boot without a radio and its own storage restart; dashboard and first
 account before ChirpStack is provisioned; no LuCI page that flashes or resets
 the gateway; radio switched on as the settings page does it; one restart,
 which completes the provisioning; the broker answers local clients alone;
-Redis comes back after its process ends; one simulated uplink stored.
+Redis comes back after its process ends; the firewall refuses new IPv6
+connections from public addresses alone; one simulated uplink stored.
 """
 from contextlib import contextmanager
 import json
@@ -388,6 +389,41 @@ echo $new $second $same""", 120)[1]
     gate.fact('ChirpStack kept running while Redis was away', same)
 
 
+# Addresses only this row uses: (the guest's, another machine's). 2001:db8::/32 is kept for examples and counts as public here.
+PUBLIC, PRIVATE = ('2001:db8:5::15', '2001:db8:5::9'), ('fd05::15', 'fd05::9')
+IPV4 = ('192.0.2.15', '192.0.2.9')
+PORTS = (22, 1880)
+
+
+def senders(gate, vm):
+    """New connections over the cable from a public and a private IPv6 address and from IPv4, and the rules as they run."""
+    names = ('new IPv6 connections from public addresses are refused', 'private IPv6 and IPv4 senders are accepted')
+    code, out = ask(vm, 'cable addresses', f"""set -e
+dev=$(ubus call network.interface.lan status | jsonfilter -e '@.l3_device')
+for a in {PUBLIC[0]} {PRIVATE[0]}; do ip -6 addr add $a/64 dev $dev nodad; done
+cat /sys/class/net/$dev/address""")
+    if code or not re.fullmatch(r'([0-9a-f]{2}:){5}[0-9a-f]{2}', out):
+        for name in names:
+            gate.cannot_judge(name, f'the guest did not take the two addresses: {out!r}')
+    else:
+        gate.allow('test bench', 'the harness gave the guest one more public and private IPv6 address for this row')
+        said = vm.from_the_cable(out, [(theirs, ours, port) for ours, theirs in (PUBLIC, PRIVATE, IPV4) for port in PORTS])
+        text = '; '.join(f'{source} to {port}: {answer or "no answer"}' for (source, port), answer in said.items())
+        for name, wanted, chosen in ((names[0], 'refused', (PUBLIC,)), (names[1], 'accepted', (PRIVATE, IPV4))):
+            answers = [said[theirs, port] for _, theirs in chosen for port in PORTS]
+            if None in answers and set(answers) <= {None, wanted}:
+                gate.cannot_judge(name, text)
+            else:
+                gate.check(name, set(answers) == {wanted}, text)
+    ask(vm, 'cable addresses away', f"""dev=$(ubus call network.interface.lan status | jsonfilter -e '@.l3_device')
+for a in {PUBLIC[0]} {PRIVATE[0]}; do ip -6 addr del $a/64 dev $dev; done; true""")
+    rules = ask(vm, 'firewall rules', 'nft list chain inet fw4 input; nft list chain inet fw4 input_lan')[1]
+    order = [rules.find(text) for text in ('iifname "tailscale0" accept', 'jump input_lan', 'fc00::/7', 'jump accept_from_lan')]
+    gate.check('Tailscale is accepted before the rules of the zone lan', -1 not in order and order == sorted(order), f'{order}')
+    out = ask(vm, 'firewall check', 'fw4 check 2>&1 | tail -n 1')[1]
+    gate.check("the image's own nft takes the rules of the running gateway", out == 'Ruleset passes nftables check.', out)
+
+
 def lost_uplink(gate, vm, received):
     """Keep where a frame that was not stored was last seen: the card is gone after the run."""
     parts = [('Concentratord', received)]
@@ -484,6 +520,7 @@ def judge(gate, vm, override=False, first_boot=gatelib.first_boot, send=uplink):
     provisioned_content(gate, vm)
     broker(gate, vm)
     redis(gate, vm)
+    senders(gate, vm)
     if gate.check('the first account can log in after provisioning', login(vm, password)):
         send(gate, vm, region, override)
 
@@ -496,7 +533,8 @@ def main(argv=None):
     a = p.parse_args(argv)
 
     def body(gate):
-        vm = gatelib.start_guest(gate, a)
+        from cable_sender import sending    # here, because it needs gate 3, and gate 3 needs this file
+        vm = gatelib.start_guest(gate, a, sending(BOARDS[a.board].guest()))
         try:
             judge(gate, vm, a.rewrite_profile_region)
         finally:

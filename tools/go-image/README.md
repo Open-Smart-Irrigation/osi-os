@@ -15,7 +15,7 @@ The exit status is 0 only when all seven gates passed on the unchanged image. It
 |---|---|---|
 | 1 Zero-Node | `gate1_zero_node.py` | none, reads the root filesystem and the boot partition |
 | extra: names on the card sheet | `check_card_sheet.py` | none |
-| 2 Fresh boot | `gate2_fresh_boot.py` | blank card up to one stored uplink; LuCI without its flash and reset page; no `/ubus`; the broker for local clients alone; Redis started again |
+| 2 Fresh boot | `gate2_fresh_boot.py` | blank card up to one stored uplink; LuCI without its flash and reset page; no `/ubus`; the broker for local clients alone; Redis started again; new IPv6 connections from private addresses alone |
 | extra: card sizes | `check_card_sizes.py` | first and second boot on three sizes of card |
 | 3 Outbound connections and link | `gate3_outbound_and_link.py` | blank card, the state of Tailscale, then the test server |
 | 4 Card import | not written, waits for the import design | |

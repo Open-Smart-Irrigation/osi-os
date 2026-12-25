@@ -466,6 +466,9 @@ check_rootfs() {
 	else
 		fail 'rootfs: broker' "etc/mosquitto/mosquitto.conf is not ours or not used, or has other settings: $(printf '%s' "$n" | tr '\n' ';')"
 	fi
+	n=usr/share/nftables.d/chain-pre/input_lan/10-osi-ipv6-tcp.nft
+	cmp -s "$OVERLAY/$n" "$rootfs/$n" && ok 'rootfs: the IPv6 rule is byte-identical to its source' ||
+		fail 'rootfs: IPv6 rule' "$n differs or is missing"
 	# ChirpStack needs Redis, and procd starts a service again only when it is told to.
 	n=$(active_lines "$rootfs/etc/init.d/redis" | grep -x 'procd_set_param respawn .*')
 	[ "$n" = 'procd_set_param respawn 3600 5 -1' ] && ok 'rootfs: Redis is started again whenever it ends' ||
