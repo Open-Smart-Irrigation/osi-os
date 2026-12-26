@@ -27,12 +27,8 @@ replace(arm/'raspi4b.c', 'raspi_base_machine_init(machine, &soc->parent_obj);',
 # On Pi 4 the removable card lives on the dedicated eMMC2 pins.
 replace(arm/'bcm2838_peripherals.c', '"sd-bus", OBJECT(&s->gpio), "sd-bus"',
         '"sd-bus", OBJECT(&s->emmc2), "sd-bus"')
-# The candidate BCM2711 DT maps PCI bus addresses 0x80000000..0xffffffff
-# onto CPU physical 0x600000000, as programmed by its host bridge driver.
-replace(arm/'bcm2838_peripherals.c', 'PCIE_MMIO_OFFSET        0xc0000000',
-        'PCIE_MMIO_OFFSET        0x80000000')
-replace(arm/'bcm2838_peripherals.c', 'PCIE_MMIO_SIZE          0x40000000',
-        'PCIE_MMIO_SIZE          0x80000000')
+# QEMU's own PCIe window (bus 0xc0000000, 1 GiB, at CPU 0x600000000) is the one
+# of the 6.12 device tree. The 6.6 device tree had 0x80000000 and 2 GiB.
 prop = arm.parent/'misc/bcm2835_property.c'
 fields = arm.parents[1]/'include/hw/misc/bcm2835_property.h'
 replace(fields, '    MACAddr macaddr;', '    uint8_t expander[8][5];\n    MACAddr macaddr;')
