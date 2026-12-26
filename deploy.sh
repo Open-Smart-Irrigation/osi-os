@@ -914,6 +914,74 @@ enable_osi_bootstrap() {
     return 0
 }
 
+install_clock_floor() {
+    local init=/etc/init.d/osi-clock-floor helper=/usr/libexec/osi-clock-floor links=/etc/rc.d
+    command -v fsync >/dev/null || return 1
+    fetch_required "Clock checkpoint" "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/libexec/osi-clock-floor" "$helper" 755 || return 1
+    fetch_required "Clock service" "conf/full_raspberrypi_bcm27xx_bcm2712/files/etc/init.d/osi-clock-floor" "$init" 755 || return 1
+    "$init" enable &&
+        [ "$(readlink "$links/S15osi-clock-floor")" = ../init.d/osi-clock-floor ] &&
+        [ "$(readlink "$links/K89osi-clock-floor")" = ../init.d/osi-clock-floor ] &&
+        "$init" start && "$init" running
+}
+
+# Match the effective configuration and the one running procd instance.
+factory_watchcat() {
+    local changes effective
+    node -e 'const st = require("node:fs").lstatSync(process.argv[1]); process.exit(st.isFile() && st.nlink === 1 ? 0 : 1)' "$config" || return 1
+    [ "$(file_sha256 "$config")" = "$factory" ] || return 1
+    [ ! -L "$init" ] && [ -f "$init" ] && [ "$(file_sha256 "$init")" = bcf6e1230539f2ee44ad627b2331b1387a0af88068a57a4d739dd6b61299bcfe ] || return 1
+    [ ! -L "$program" ] && [ -f "$program" ] && [ "$(file_sha256 "$program")" = 3b9189ef134b1f7a8bf77643e54d2c1f44674affc375d7451361c9cb7fc37265 ] || return 1
+    "$init" enabled || return 1
+    changes="$(uci changes watchcat)" && [ -z "$changes" ] || return 1
+    effective="$(uci show watchcat)" && [ "$effective" = "watchcat.@watchcat[0]=watchcat
+watchcat.@watchcat[0].period='6h'
+watchcat.@watchcat[0].mode='ping_reboot'
+watchcat.@watchcat[0].pinghosts='8.8.8.8'
+watchcat.@watchcat[0].forcedelay='30'" ] || return 1
+    watchcat_state factory
+}
+
+watchcat_state() {
+    local state
+    state="$(ubus call service list '{"name":"watchcat"}')" || return 1
+    node -e '
+        const data = JSON.parse(process.argv[1]);
+        const instances = Object.values(data.watchcat?.instances || {});
+        const expected = ["/usr/bin/watchcat.sh","ping_reboot","21600","30","8.8.8.8","60","standard","any"];
+        const match = instances.length === 1 && instances[0].running === true &&
+            JSON.stringify(instances[0].command) === JSON.stringify(expected);
+        process.exit((process.argv[2] === "factory" ? match : instances.length === 0) ? 0 : 1);
+    ' "$state" "$1"
+}
+
+update_watchcat() (
+    config=/etc/config/watchcat init=/etc/init.d/watchcat program=/usr/bin/watchcat.sh
+    backup=/root/watchcat.factory
+    factory=a0d13bff5d150fa9908d373423cedaaa96e13920a66cbcc7f6e06adf691ec299
+    fixed=7795899dec1713a156d7f7485660c8001555b5dff8707e9967f72182d1c08ef9
+    [ ! -L "$config" ] && [ -f "$config" ] || exit 1
+    if [ "$(file_sha256 "$config")" = "$fixed" ]; then
+        # A power cut between publication and stop may have left a live rule.
+        changes="$(uci changes watchcat)" && [ -z "$changes" ] && watchcat_state stopped
+        exit $?
+    fi
+    factory_watchcat || exit 1
+    umask 077
+    stage="$(mktemp "$config.XXXXXX")" || exit 1
+    trap 'rm -f "$stage"' EXIT
+    fetch "conf/full_raspberrypi_bcm27xx_bcm2712/files/etc/config/watchcat" "$stage" &&
+        [ "$(file_sha256 "$stage")" = "$fixed" ] || exit 1
+    [ ! -L "$backup" ] || exit 1
+    if [ ! -e "$backup" ]; then
+        (set -C; cat "$config" >"$backup") || exit 1
+    fi
+    [ -f "$backup" ] && [ "$(file_sha256 "$backup")" = "$factory" ] && fsync "$backup" || exit 1
+    factory_watchcat && publish_boot_file "$stage" "$config" 600 || exit 1
+    "$init" stop && watchcat_state stopped
+)
+# End boot defaults
+
 # tailscale's package init (1.80.3-r1) runs `tailscaled --cleanup` before the
 # daemon, with no time limit, at START=80. A cleanup that does not return
 # then holds every later boot service, ChirpStack and Node-RED included. The
@@ -5347,8 +5415,17 @@ echo "--- Tailscale boot init ---"
 tailscale_init_warning=""
 install_tailscale_init
 
+boot_warning=""
+if ! install_clock_floor; then
+    boot_warning="WARN: clock checkpoint installation incomplete. Check the service before relying on offline time."
+fi
+if ! update_watchcat; then
+    boot_warning="$boot_warning WARN: check Watchcat manually. Custom, disabled or uncertain setup, or update incomplete."
+fi
+
 echo ""
 echo "=== Deploy complete. ==="
+[ -z "$boot_warning" ] || echo "  $boot_warning" >&2
 if [ "$PROBE_OK" = "unverified" ]; then
     echo "  Payload:  /srv/node-red/payloads/$DEPLOY_STAMP (flipped; running, start UNVERIFIED: the next deploy checks it)"
 else
