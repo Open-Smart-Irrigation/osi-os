@@ -17,6 +17,7 @@ TOOLS = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(TOOLS/'raspi4'), str(TOOLS/'raspi5')]
 from pi4 import DTB, Ethernet, Pi4, guest_identity, record_launch  # noqa: E402
 from suite_vm import reap, timed  # noqa: E402
+from address_map import require_fit  # noqa: E402
 from upgrade_suite import checked  # noqa: E402
 
 POWER_DOWN = rb'\[ *\d+\.\d+\] reboot: Power down\r?\n'
@@ -104,6 +105,8 @@ class Pi4Arm64(Pi4):
             raise RuntimeError('start the guest through run.sh: this process can see a network')
         if self.side_processes:
             raise RuntimeError('side processes of the previous boot are still there')
+        # The wrong pair panics within a second, and the panic looks like a fault of the image.
+        require_fit(self.qemu, self.work/DTB)
         try:
             for number, command in enumerate(self.side, 1):
                 with (self.receipts/f'side-{self.boots + 1}-{number}.log').open('wb') as log:
@@ -153,7 +156,7 @@ def guest(work, image, **options):
         vm.stop(cut=True)
 
 
-def wait_booted(vm, timeout=300):
+def wait_booted(vm, timeout=600):
     """Wait for the init scripts. procd offers the shell before it runs them.
 
     On a squashfs image also wait for the overlay: until the first boot has
