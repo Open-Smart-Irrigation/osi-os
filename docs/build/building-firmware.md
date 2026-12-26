@@ -159,6 +159,21 @@ Output: `openwrt/bin/targets/bcm27xx/bcm2711/`. A Pi 4 moves between the
 32-bit and the 64-bit image only by reflashing; a script upgrade cannot
 change the architecture.
 
+To boot a Pi 4 image in the emulator, take the binary that fits its device
+tree. The emulator has one fixed PCIe window, at CPU address 0x600000000, and
+0.9 and 1.0 need different ones:
+
+| Image | Device tree | PCIe window | Emulator |
+|---|---|---|---|
+| 0.9, 32-bit, bcm2709 | Linux 6.6 | bus 0x80000000, 2 GiB | built before commit 8e93a2334 |
+| 1.0, 64-bit, bcm2711 | Linux 6.12 | bus 0xc0000000, 1 GiB | built from commit 8e93a2334 or later |
+
+With the wrong binary the kernel panics in `quirk_usb_early_handoff` less than
+a second after the start. That panic says nothing about the image. The launcher
+of the 64-bit image refuses a wrong pair before the start, see
+[tools/go-image/pi4-arm64](../../tools/go-image/pi4-arm64/README.md#which-emulator);
+the 0.9 launcher in `tools/raspi4` does not check.
+
 ## Monitoring
 
 Low CPU during package install, package index, and image generation stages is

@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pi4_arm64  # puts tools/raspi4 and tools/raspi5 on the path
 import pi4
 from pi4_arm64 import DTB, Ethernet, Pi4, Pi4Arm64, reap
+import address_map
 import boot_config
 from suite_vm import Guest
 
@@ -35,6 +36,9 @@ class Launcher(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.work = Path(scratch.name)
+        fit = mock.patch.object(pi4_arm64, 'require_fit')     # asks the emulator; class AddressMap has its tests
+        self.fit = fit.start()
+        self.addCleanup(fit.stop)
 
     def test_starts_the_64_bit_kernel_with_the_linux_loader(self):
         args = bare(self.work, extra_args=('-name', 'x')).qemu_args(5, 'if=sd', 'root=x', False)
@@ -63,6 +67,15 @@ class Launcher(unittest.TestCase):
             self.assertIsNone(process.poll())
             vm.stop()
         self.assertIsNotNone(process.poll())
+
+    def test_a_wrong_emulator_starts_nothing(self):
+        vm = bare(self.work, side=[['true']])
+        self.fit.side_effect = RuntimeError('does not fit')
+        with ONLY_LO, mock.patch.object(Pi4, 'launch') as launch, self.assertRaisesRegex(RuntimeError, 'does not fit'):
+            vm.launch()
+        self.fit.assert_called_once_with(vm.qemu, self.work/DTB)
+        launch.assert_not_called()
+        self.assertEqual(list(self.work.iterdir()), [])
 
     def test_a_failed_launch_ends_side_processes(self):
         vm = bare(self.work, side=[['sleep', '60']])
@@ -146,6 +159,83 @@ class Launcher(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(ValueError, 'not an arm64'):
                             Pi4Arm64.load_arm64(volume, out, Path('dtmerge'))
+
+
+NEW, OLD = (0x600000000, 0xc0000000, 0x40000000), (0x600000000, 0x80000000, 0x80000000)     # processor, bus, size
+CELLS = {'#address-cells': struct.pack('>I', 1), '#size-cells': struct.pack('>I', 1)}
+
+
+def cells64(*numbers):
+    return struct.pack(f'>{len(numbers)}Q', *numbers)
+
+
+def device_tree(window, moved=None):
+    """A flattened tree with one node of each modelled type; the one called moved sits 0x800 higher."""
+    strings, body = b'', b''
+
+    def begin(name, properties):
+        nonlocal strings, body
+        body += struct.pack('>I', 1) + name.encode() + bytes(4 - len(name) % 4)
+        for key, value in properties.items():
+            body += struct.pack('>III', 3, len(value), len(strings)) + value + bytes(-len(value) % 4)
+            strings += key.encode() + b'\0'
+
+    begin('', {'#address-cells': struct.pack('>I', 2), '#size-cells': struct.pack('>I', 1)})
+    begin('soc', {**CELLS, 'ranges': struct.pack('>4I', 0x7e000000, 0, 0xfe000000, 0x1800000)})
+    for number, kind in enumerate(address_map.MODELLED):
+        address = 0x7e000000 + number * 0x1000 + address_map.INSIDE.get(kind, 0) + (0x800 if kind == moved else 0)
+        node = {'compatible': kind.encode() + b'\0', 'reg': struct.pack('>II', address, 0x100)}
+        if kind == 'brcm,bcm2711-pcie':
+            processor, bus, size = window
+            node['ranges'] = struct.pack('>I', 0x02000000) + cells64(bus, processor, size)
+            node['dma-ranges'] = struct.pack('>I', 0x02000000) + cells64(0, 0, 0x80000000)
+        begin(f'node{number}', node)
+        body += struct.pack('>I', 2)
+    begin('off', {'compatible': b'arm,pl011\0', 'reg': struct.pack('>II', 0x7f000000, 0x100), 'status': b'disabled\0'})
+    body += struct.pack('>4I', 2, 2, 2, 9)
+    return struct.pack('>10I', 0xd00dfeed, 40 + len(body + strings), 40, 40 + len(body), 40, 17, 16, 0, len(strings), len(body)) + body + strings
+
+
+def info_mtree(window):
+    """What the emulator answers, with the regions device_tree() names."""
+    processor, bus, size = window
+    lines = [f'  {0xfe000000 + n * 0x1000:016x}-{0xfe000000 + n * 0x1000 + 0xff:016x} (prio 0, i/o): {region}'
+             for n, region in enumerate(address_map.MODELLED.values())]
+    lines.append(f'  {processor:016x}-{processor + size - 1:016x} (prio 0, container): alias bcm2838_pcie_mmio_alias '
+                 f'@bcm2838_pcie_mmio_window {bus:016x}-{bus + size - 1:016x}')
+    return 'address-space: other\n\naddress-space: memory\n' + '\n'.join(lines) + '\n\naddress-space: I/O\n'
+
+
+class AddressMap(unittest.TestCase):
+    """The emulator has to be the one the image's device tree needs. Trees and answers are stand-ins."""
+
+    def fit(self, tree, emulator):
+        with tempfile.TemporaryDirectory() as scratch, mock.patch.object(address_map, 'ask', return_value=info_mtree(emulator)):
+            (Path(scratch)/DTB).write_bytes(tree)
+            return address_map.require_fit('qemu', Path(scratch)/DTB)
+
+    def test_accepts_the_right_pairs(self):
+        for window in (NEW, OLD):
+            self.assertIn('fits: 20 addresses', self.fit(device_tree(window), window))
+
+    def test_refuses_the_6_6_tree_on_the_new_emulator(self):
+        with self.assertRaisesRegex(RuntimeError, r'\nPCIe window: tree 0x600000000 -> bus 0x80000000.*$'):
+            self.fit(device_tree(OLD), NEW)
+
+    def test_refuses_the_6_12_tree_on_an_old_emulator(self):
+        with self.assertRaisesRegex(RuntimeError, r'\nPCIe window: tree 0x600000000 -> bus 0xc0000000.*$'):
+            self.fit(device_tree(NEW), OLD)
+
+    def test_refuses_each_moved_device(self):
+        for number, (kind, region) in enumerate(address_map.MODELLED.items()):
+            with self.subTest(kind=kind), self.assertRaisesRegex(
+                    RuntimeError, rf':\n/soc/node{number}: the tree says .* has no {region} there$'):
+                self.fit(device_tree(NEW, moved=kind), NEW)
+
+    def test_refuses_a_tree_it_does_not_understand(self):
+        with mock.patch.dict(address_map.MODELLED, {'arm,pl011': 'pl011'}, clear=True), \
+                self.assertRaisesRegex(RuntimeError, 'only 1 addresses compared'):
+            self.fit(device_tree(NEW), NEW)
 
 
 class EthernetIdentity(unittest.TestCase):
