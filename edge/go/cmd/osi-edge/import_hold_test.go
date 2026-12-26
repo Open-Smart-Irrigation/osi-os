@@ -753,7 +753,9 @@ func TestImportHeldRunActive(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			free, err := net.Listen("tcp4", "127.0.0.1:0")
+			// No other test listens on 127.0.0.2, so no test program that
+			// runs at the same time can take the port once it is free.
+			free, err := net.Listen("tcp4", "127.0.0.2:0")
 			if err != nil {
 				t.Fatal(err)
 			}
