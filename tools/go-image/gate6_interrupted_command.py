@@ -336,7 +336,12 @@ for i in $(seq 1 60); do curl -sf --max-time 3 -o /dev/null http://127.0.0.1:808
 
 
 def deliver_queue(vm, valve):
-    """Send reports until ChirpStack holds no command for the valve, so every frame it had is on the air."""
+    """Send reports until ChirpStack holds no command for the valve.
+
+    An empty queue is no proof that a frame went out: ChirpStack drops the
+    command when Concentratord takes it, and Concentratord can still discard
+    it unsent. The rows judge what the simulated valve heard.
+    """
     for _ in range(5):
         valve.send(STREGA)
         valve.listen(WINDOW)
