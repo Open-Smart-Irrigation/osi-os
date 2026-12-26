@@ -135,6 +135,7 @@ make_rootfs() {
 	mkdir -p "$r/etc/mosquitto" "$r/etc/config"
 	cp "$s/$OVERLAY/etc/mosquitto/mosquitto.conf" "$r/etc/mosquitto/"
 	printf '%s\n' 'config owrt owrt' "	option use_uci 0" >"$r/etc/config/mosquitto"
+	cp "$REPO/$OVERLAY/etc/config/watchcat" "$r/etc/config/"
 	cp "$REPO/$OVERLAY/etc/init.d/redis" "$r/etc/init.d/"
 	mkdir -p "$r/${IPV6_RULE%/*}"
 	cp "$s/$OVERLAY/$IPV6_RULE" "$r/$IPV6_RULE"
@@ -281,6 +282,10 @@ case_defect broker-no-config 1 'rootfs: broker' 'rm "$rootfs/etc/config/mosquitt
 case_defect ipv6-rule-missing 1 'rootfs: IPv6 rule' 'rm "$rootfs/$IPV6_RULE"'
 only 'rootfs: IPv6 rule'
 case_defect ipv6-rule-open 1 'rootfs: IPv6 rule' 'sed -i "s/fe80/2000/" "$rootfs/$IPV6_RULE"'
+case_defect watchcat-of-package 1 'rootfs: watchcat' 'printf "\nconfig watchcat\n\toption period '\''6h'\''\n\toption mode '\''ping_reboot'\''\n" >"$rootfs/etc/config/watchcat"'
+only 'rootfs: watchcat'
+case_defect watchcat-rule-added 1 'rootfs: watchcat' 'printf "  config watchcat\n" >>"$rootfs/etc/config/watchcat"'
+case_defect watchcat-missing 1 'rootfs: watchcat' 'rm "$rootfs/etc/config/watchcat"'
 case_defect redis-once 1 'rootfs: Redis' 'sed -i "/respawn/d" "$rootfs/etc/init.d/redis"'
 only 'rootfs: Redis'
 case_defect redis-gives-up 1 'rootfs: Redis' 'sed -i "s/ 3600 5 -1//" "$rootfs/etc/init.d/redis"'
