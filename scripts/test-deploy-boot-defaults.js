@@ -87,3 +87,14 @@ test('deploy warns in its closing report when a step cannot be completed', () =>
   assert.match(tail,/if ! update_watchcat; then\s+boot_warning="\$boot_warning WARN/);
   assert.match(tail,/Deploy complete[^\n]*\n.*echo "  \$boot_warning" >&2/);
 });
+
+test('an explicit site target is kept with one neutral message', t => {
+  const {dir,conf,run} = fixture(t,'site');
+  const site = stock.replace('8.8.8.8','192.0.2.1');
+  fs.writeFileSync(conf,site);
+  const result = run('update_watchcat');
+  assert.equal(result.stdout.trim(), 'Watchcat: kept site rule');
+  assert.equal(result.stderr,'');
+  assert.equal(fs.readFileSync(conf,'utf8'),site);
+  assert.equal(fs.existsSync(path.join(dir,'calls')),false);
+});

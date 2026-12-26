@@ -961,10 +961,23 @@ update_watchcat() (
     factory=a0d13bff5d150fa9908d373423cedaaa96e13920a66cbcc7f6e06adf691ec299
     fixed=7795899dec1713a156d7f7485660c8001555b5dff8707e9967f72182d1c08ef9
     [ ! -L "$config" ] && [ -f "$config" ] || exit 1
-    if [ "$(file_sha256 "$config")" = "$fixed" ]; then
+    digest="$(file_sha256 "$config")" || exit 1
+    if [ "$digest" = "$fixed" ]; then
         # A power cut between publication and stop may have left a live rule.
         changes="$(uci changes watchcat)" && [ -z "$changes" ] && watchcat_state stopped
         exit $?
+    fi
+    if [ "$digest" != "$factory" ]; then
+        changes="$(uci changes watchcat)" && [ -z "$changes" ] || exit 1
+        mode="$(uci get 'watchcat.@watchcat[0].mode' 2>/dev/null)" || exit 1
+        case "$mode" in
+            ping_reboot) target="$(uci get 'watchcat.@watchcat[0].pinghosts' 2>/dev/null)" &&
+                [ -n "$target" ] && [ "$target" != 8.8.8.8 ] || exit 1 ;;
+            periodic_reboot|restart_iface|run_script) ;;
+            *) exit 1 ;;
+        esac
+        echo "Watchcat: kept site rule"
+        exit 0
     fi
     factory_watchcat || exit 1
     umask 077
@@ -5420,7 +5433,7 @@ if ! install_clock_floor; then
     boot_warning="WARN: clock checkpoint installation incomplete. Check the service before relying on offline time."
 fi
 if ! update_watchcat; then
-    boot_warning="$boot_warning WARN: check Watchcat manually. Custom, disabled or uncertain setup, or update incomplete."
+    boot_warning="$boot_warning WARN: check Watchcat manually. Setup uncertain or update incomplete."
 fi
 
 echo ""

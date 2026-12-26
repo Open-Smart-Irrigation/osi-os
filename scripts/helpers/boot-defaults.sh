@@ -26,6 +26,11 @@ file_sha256() {
     esac
 }
 uci() {
+    if [ "$1" = get ]; then
+        [ "$MODE" = site ] || return 1
+        case "$2" in *.mode) echo ping_reboot;; *.pinghosts) echo 192.0.2.1;; *) return 1;; esac
+        return
+    fi
     [ "$MODE" != uci-error ] || return 1
     if [ "$1" = changes ]; then
         if [ "$MODE" = pending ]; then echo pending; fi
