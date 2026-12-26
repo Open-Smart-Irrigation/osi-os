@@ -233,7 +233,7 @@ The images of `foundation/1.0` carry the Go runtime and no Node payload. Their t
 - The image is called OSI OS 1.0.0. `VERSION_NUMBER` in both profiles, `etc/banner` and the login page of the GUI carry the number that `96_osi_server_config` reports to the server; `scripts/verify-go-image.sh` fails when one of them differs. The base stays named beside it, in the login banner and in `/etc/openwrt_release`, which LuCI shows as the firmware version: based on ChirpStack Gateway OS 4.13.0, OpenWrt 25.12.6. The file is `osi-os-1.0.0-bcm27xx-bcm2712-rpi-5-squashfs-factory.img.gz`, for the Pi 4 the same with `bcm2711-rpi-4`.
 - Node is only a build tool here, for ChirpStack's web interface, and no profile can select it for an image. The 0.9 images need Node in the image, so they are built from `main`.
 
-The first Pi 5 image on 25.12.6 was built on 25 December 2026: a development image, signed with the test key. This section is corrected from that build. The Pi 4 image has not been built on this base yet.
+The first Pi 5 image on 25.12.6 was built on 25 December 2026: a development image, signed with the test key. This section is corrected from that build. The first 64-bit Pi 4 image on this base followed on 26 December 2026, also a development image. It has started in the emulator; no real board has run either of them.
 
 Targets, in this order: `full_raspberrypi_bcm27xx_bcm2712` (Pi 5), then `full_raspberrypi_bcm27xx_bcm2711` (Pi 4, 64-bit). The second's `files/` is a link to the first's.
 
