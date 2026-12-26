@@ -1,0 +1,3 @@
+# New IPv6 TCP connections come from the site's own networks. Answers, DHCP and
+# IPv4 do not get here, and tailscale0 is accepted before.
+ip6 saddr != { fc00::/7, fe80::/10 } meta l4proto tcp reject with tcp reset

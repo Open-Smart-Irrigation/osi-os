@@ -52,6 +52,8 @@ test('generated configuration keeps warnings and errors, with capture active at 
   assert.ok(params.includes(`param command /usr/bin/chirpstack -c ${root}/var/etc/chirpstack`));
   assert.ok(params.includes('param respawn 3600 5 -1'));
   const toml = fs.readFileSync(path.join(root, 'var/etc/chirpstack/chirpstack.toml'), 'utf8');
+  // The regions are written into it with sed -i, after its mode is set.
+  assert.equal(fs.statSync(path.join(root, 'var/etc/chirpstack/chirpstack.toml')).mode & 0o777, 0o600);
   const logging = toml.split(/(?=^\[)/m).find((section) => section.startsWith('[logging]\n'));
   assert.ok(logging, 'generated TOML declares logging');
   assert.match(logging, /^level="warn"\s*$/m);

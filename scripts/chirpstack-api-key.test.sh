@@ -217,6 +217,7 @@ rewrite_init() {
 		-e "s|mkdir -p /var/etc/|mkdir -p $1/var/etc/|" \
 		-e "s|-rf /var/etc/|-rf $1/var/etc/|" \
 		-e "s|> /var/etc/|> $1/var/etc/|g" \
+		-e "s|chmod 600 /var/etc/|chmod 600 $1/var/etc/|" \
 		-e "s|cp /etc/\\\$PACKAGE_NAME/|cp $1/etc/\\\$PACKAGE_NAME/|" \
 		-e "s|mkdir -p /srv/chirpstack|mkdir -p $1/srv/chirpstack|" \
 		-e "s|/etc/uci-defaults/90_set_random_api_key|$1/etc/uci-defaults/90_set_random_api_key|g" \
@@ -342,6 +343,11 @@ does_not_start() {
 
 settings_hold() {
 	grep -q "secret=\"$1\"" "$root/var/etc/chirpstack/chirpstack.toml"
+}
+
+settings_for_root() {
+	case "$(ls -l "$root/var/etc/chirpstack/chirpstack.toml")" in -rw-------*) return 0 ;; esac
+	return 1
 }
 
 no_settings() {
@@ -500,6 +506,7 @@ start_chirpstack
 check f10 starts-when-it-is-gone starts
 check f10 starts-with-the-saved-secret settings_hold "$existing"
 check f10 does-not-log-a-refusal not_logged 'not started'
+check f10 keeps-the-settings-for-root settings_for_root
 
 printf 'chirpstack-api-key: %d passed, %d failed\n' "$passed" "$failed"
 [ "$failed" = 0 ]

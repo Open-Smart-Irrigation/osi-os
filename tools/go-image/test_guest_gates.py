@@ -23,6 +23,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import cable_sender
 import capture
 import check_card_sizes
 import cloud_server
@@ -71,6 +72,23 @@ def menu_data(**entries):
 GOOD2 |= {'luci login': '302\ncookie', 'no flash file': '', 'luci reboot page': VIEW % 'system/reboot',
           'luci flash page': NO_PAGE, 'luci menu': menu_data(reboot=True, flash=False),
           'luci calls': '200 1\n404 0', 'luci radio page': f'200\nGateway ID: {EUI.lower()}', 'luci logout': ''}
+RULES = """chain input {
+iif "lo" accept
+iifname "tailscale0" accept
+ct state vmap { established : accept, related : accept }
+iifname "eth0" jump input_lan
+}
+chain input_lan {
+ip6 saddr != { fc00::/7, fe80::/10 } meta l4proto tcp reject with tcp reset
+jump accept_from_lan
+}"""
+CLIENTS = ['chirpstack', 'chirpstack', 'chirpstack-mqtt-forwarder', 'osi-edge']
+
+
+GOOD2 |= {'broker addresses': '127.0.0.1 200 accepted\n192.0.2.15 200 Error: Connection refused\n'
+                              'fd00::1 200 Error: Connection refused',
+          'cable addresses': '02:00:00:00:00:15', 'cable addresses away': '', 'firewall check': 'Ruleset passes nftables check.',
+          'firewall rules': RULES, 'broker clients': '\n'.join(CLIENTS), 'redis again': '4321 6 yes'}
 
 
 def sent_body(script):
@@ -117,6 +135,12 @@ class StandInGuest:
     def __init__(self, answers, work, after_restart=None):
         self.answers, self.work, self.after = dict(answers), Path(work), after_restart
         self.boots, self.scripts, self.radio = 1, [], None
+
+    cable = {}      # sender -> answer, where it differs from the one the image has to give
+
+    def from_the_cable(self, mac, cases):
+        return {(source, port): self.cable.get(source, 'refused' if source == gate2.PUBLIC[1] else 'accepted')
+                for source, _, port in cases}
 
     def command(self, script, timeout=90):
         label = script.partition('\n')[0].removeprefix('# gate:')
@@ -165,6 +189,35 @@ class Case(unittest.TestCase):
         self.red = [c['name'] for c in self.result['checks'] if not c['ok']]
         self.open = [u['name'] + ': ' + u['reason'] for u in self.result['not_judged']]
         return gate
+
+
+class Cable(unittest.TestCase):
+    """The frames of the sender on the cable, and what it reads from the guest's."""
+    GUEST = bytes.fromhex('020000000015')
+
+    def test_frames(self):
+        for ours, theirs in (gate2.PUBLIC, gate2.PRIVATE, gate2.IPV4):
+            me, guest = cable_sender.ipaddress.ip_address(theirs), cable_sender.ipaddress.ip_address(ours)
+            start = 54 if me.version == 6 else 34
+            with self.subTest(theirs):
+                sent = cable_sender.connect(self.GUEST, me, guest, 22, 50000)
+                self.assertEqual((sent[:6], sent[6:12]), (self.GUEST, cable_sender.MAC))
+                # A sum over data with its own checksum in it is zero.
+                self.assertEqual(cable_sender.checksum(me, guest, 6, sent[start:start + 20]), 0)
+                if me.version == 4:
+                    self.assertEqual(cable_sender.header_sum(sent[14:34]), 0)
+                else:
+                    asked = cable_sender.hello(self.GUEST, me, guest)
+                    group = cable_sender.ipaddress.ip_address(asked[38:54])
+                    self.assertEqual((asked[:6].hex(), str(group)), ('3333ff000015', 'ff02::1:ff00:15'))
+                    self.assertEqual((asked[21], cable_sender.checksum(me, group, 58, asked[54:86])), (255, 0))
+                for flags, said in ((0x12, 'accepted'), (0x14, 'refused'), (0x04, 'refused'), (0x10, None), (0x02, None)):
+                    back = cable_sender.connect(cable_sender.MAC, guest, me, 50000, 22, flags)
+                    self.assertEqual(cable_sender.answer(back, me, guest, 22, 50000), said)
+                back = cable_sender.connect(cable_sender.MAC, guest, me, 50000, 22, 0x12)
+                self.assertIsNone(cable_sender.answer(back, me, guest, 1880, 50000))
+                self.assertIsNone(cable_sender.answer(sent, me, guest, 22, 50000))
+                self.assertIsNone(cable_sender.answer(back[:40], me, guest, 22, 50000))
 
 
 class Restart(Case):
@@ -301,6 +354,11 @@ class Gate2(Case):
             'luci flash page': (VIEW % 'system/flash', 'does not serve the page'),
             'luci menu': (menu_data(reboot=True, flash=True), 'does not offer that page'),
             'luci calls': ('200 1\n200 1', 'does not serve /ubus'),
+            'broker addresses': ('127.0.0.1 200 accepted\n192.0.2.15 200 accepted\nfd00::1 200 Error: Connection refused',
+                                 'refuses every other address'),
+            'firewall rules': (RULES.replace('iifname "tailscale0" accept\n', ''), 'Tailscale is accepted before'),
+            'firewall check': ('The rendered ruleset contains errors', "the image's own nft takes the rules"),
+            'redis again': ('none 40 yes', 'Redis is started again'),
             'chirpstack ids': (GOOD2['chirpstack ids'].replace('LoRain=', 'LoRain 2='), 'thirteen ChirpStack ids'),
         }
         for label, (answer, name) in wrong.items():
@@ -316,6 +374,54 @@ class Gate2(Case):
         self.assertEqual(self.result['exit'], 1)
         self.run2(**{'first account': '500\n{}'})
         self.assertIn('the first account can be created before provisioning', self.red)
+
+    def test_the_broker_on_each_address(self):
+        red, refused = 'the broker refuses every other address', 'Error: Connection refused'
+        for answer, reds, opened in (
+                (f'127.0.0.1 200 {refused}\n192.0.2.15 200 {refused}', ['the broker accepts local clients'], 0),
+                (f'127.0.0.1 200 accepted\n192.0.2.15 200 {refused}\nfd00::1 200 accepted', [red], 0),
+                ('127.0.0.1 200 accepted', [], 1),                                    # no other address to ask
+                (f'127.0.0.1 200 accepted\n192.0.2.15 000 {refused}', [], 1),         # nobody answers there at all
+                ('127.0.0.1 200 accepted\n192.0.2.15 200 Error: Lookup error.', [], 1)):
+            with self.subTest(answer):
+                self.run2(**{'broker addresses': answer})
+                self.assertEqual((self.red, len(self.open)), (reds, opened), self.open)
+                self.assertNotEqual(self.result['exit'], 0)
+
+    def test_each_sender_on_the_cable(self):
+        refused, accepted = ('new IPv6 connections from public addresses are refused',
+                             'private IPv6 and IPv4 senders are accepted')
+        public, private, ipv4 = gate2.PUBLIC[1], gate2.PRIVATE[1], gate2.IPV4[1]
+        for cable, reds, opened in (({public: 'accepted'}, [refused], 0), ({private: 'refused'}, [accepted], 0),
+                                    ({ipv4: 'refused'}, [accepted], 0), ({public: None}, [], 1), ({private: None}, [], 1),
+                                    ({private: None, ipv4: 'refused'}, [accepted], 0)):
+            with self.subTest(cable), mock.patch.object(StandInGuest, 'cable', cable):
+                self.run2()
+                self.assertEqual((self.red, len(self.open)), (reds, opened), self.open)
+                self.assertNotEqual(self.result['exit'], 0)
+        for answer in ((1, 'RTNETLINK answers: Permission denied'), ''):
+            self.run2(**{'cable addresses': answer})
+            self.assertEqual((self.result['exit'], self.red, len(self.open)), (2, [], 2))
+
+    def test_rules_in_another_order(self):
+        lines = RULES.split('\n')
+        lines.insert(5, lines.pop(2))
+        self.run2(**{'firewall rules': '\n'.join(lines)})
+        self.assertEqual(self.red, ['Tailscale is accepted before the rules of the zone lan'])
+
+    def test_every_client_has_to_be_connected(self):
+        for name in sorted(set(CLIENTS)):
+            rest = list(CLIENTS)
+            rest.remove(name)
+            for answer in ('\n'.join(rest), ''):
+                with self.subTest(name, answer=answer), mock.patch.object(gate2.gatelib, 'poll', lambda test, *_: test()):
+                    self.run2(**{'broker clients': answer})
+                    self.assertEqual(self.red, ['every client of the broker is connected'])
+
+    def test_redis_that_was_not_there_is_not_judged(self):
+        for answer in ('no Redis to stop', ''):
+            self.run2(**{'redis again': answer})
+            self.assertEqual((self.result['exit'], self.red, len(self.open)), (2, [], 1))
 
     def test_the_growth_is_judged_when_it_has_ended(self):
         early = {'growth state': '/etc/osi-rootfs-grow-needs-resize'}

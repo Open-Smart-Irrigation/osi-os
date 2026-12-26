@@ -1,0 +1,1 @@
+# No rule on purpose: many farms have no internet, and a gateway must not restart because of it. An operator adds one in LuCI under Services, Watchcat.

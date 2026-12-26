@@ -17,6 +17,7 @@ import subprocess
 import sys
 
 import boot_partition
+import firewall_rules
 from gatelib import BOARDS, Gate, NotJudged, REPO, arguments, check_target
 
 sys.path.insert(0, str(REPO/'tools/raspi5'))
@@ -175,6 +176,13 @@ def body(gate, source, go, manifest):
         found = node_paths(rootfs)
         gate.check('no path of the root filesystem belongs to Node.js', not found,
                    '; '.join(found[:8]) or f'{count} paths read')
+
+        name = 'nft takes the whole firewall of the image'
+        try:
+            wrong = firewall_rules.problems(rootfs)
+            gate.check(name, not wrong, '; '.join(wrong) or 'and refuses it with one bad line')
+        except (firewall_rules.NoAnswer, OSError, subprocess.TimeoutExpired) as error:
+            gate.cannot_judge(name, str(error))
 
         verifier = source/'scripts/verify-go-image.sh'
         if not shutil.which(go):
