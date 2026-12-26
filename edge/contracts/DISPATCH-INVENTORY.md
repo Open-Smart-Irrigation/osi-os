@@ -131,7 +131,7 @@ Paths: `NR/` is `conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/
 | [strega-uplink](#strega-uplink) | uplink | `strega` | `GO/valve_uplink.go:25` | device-update, enqueue, flush, outbox, history, valve-state, device-data | 10 ok / 0 open |
 | [outbox-valve-runtime](#outbox-valve-runtime) | shared | `emitPlanRuntime` | `GO/valve_plan_runtime.go:53` | outbox | 3 ok / 0 open |
 | [outbox-valve-archive](#outbox-valve-archive) | shared | `emitValveActuationArchive` | `GO/valve_plan_runtime.go:167` | outbox | 1 ok / 0 open |
-| [startup](#startup) | startup | `main` | `GO/main.go:31` | cloud-mqtt, file-write, history, local-mqtt, outbox, process-start, provision | 9 ok / 0 open |
+| [startup](#startup) | startup | `main` | `GO/main.go:32` | cloud-mqtt, file-write, history, local-mqtt, outbox, process-start, provision | 9 ok / 0 open |
 | [auth-secret](#auth-secret) | shared | `(backend).authSecret` | `GO/secret.go:51` | file-write | 1 ok / 0 open |
 | [valve-runtime-clock](#valve-runtime-clock) | shared | `(backend).checkValveObservationClock` | `GO/valve_observation_clock.go:123` | file-write | 5 ok / 0 open |
 | [auth-register](#auth-register) | http | `POST /auth/register` | `GO/login.go:26` | outbox | 3 ok / 0 open |
@@ -636,7 +636,7 @@ shared `emitValveActuationArchive`, Go `GO/valve_plan_runtime.go:167`. Effects: 
 
 ### startup
 
-startup `main`, Go `GO/main.go:31`. Effects: cloud-mqtt, file-write, history, local-mqtt, outbox, process-start, provision. Process start; cloud broker connect; one-time session secret refresh; boot data statements of sync-init-fn (outbox and history rows through triggers); first-boot ChirpStack provisioning (osi-edge provision fresh); the LoRain configuration query hook (OSI_LORAIN_CONFIG_QUERY=1, local-mqtt) and optional Agroscope forwarder (AGROSCOPE_FORWARD_ENABLED).
+startup `main`, Go `GO/main.go:32`. Effects: cloud-mqtt, file-write, history, local-mqtt, outbox, process-start, provision. Process start; cloud broker connect; one-time session secret refresh; boot data statements of sync-init-fn (outbox and history rows through triggers); first-boot ChirpStack provisioning (osi-edge provision fresh); the LoRain configuration query hook (OSI_LORAIN_CONFIG_QUERY=1, local-mqtt) and optional Agroscope forwarder (AGROSCOPE_FORWARD_ENABLED).
 
 | # | Row | Check | JS | Go | Probe | Status |
 |---|---|---|---|---|---|---|
