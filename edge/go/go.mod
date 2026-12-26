@@ -1,6 +1,6 @@
 module osi-edge
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/chirpstack/chirpstack/api/go/v4 v4.16.2
