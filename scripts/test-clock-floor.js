@@ -39,9 +39,10 @@ esac`,
 /usr/bin/touch -d "@$(cat "$OSI_TEST_ROOT/clock")" "$1"`,
   fsync: `[ ! -e "$OSI_TEST_ROOT/full" ] || exit 1
 /usr/bin/cp -p "$1" "$OSI_TEST_ROOT/card/"`,
-  hwclock: `case "$*" in
-*-s*) cat "$OSI_TEST_ROOT/rtc0" >"$OSI_TEST_ROOT/clock" ;;
-*-w*) cat "$OSI_TEST_ROOT/clock" >"$OSI_TEST_ROOT/rtc0" ;;
+  hwclock: `case "$1" in
+-s) cat "$OSI_TEST_ROOT/rtc0" >"$OSI_TEST_ROOT/clock" ;;
+-w) cat "$OSI_TEST_ROOT/clock" >"$OSI_TEST_ROOT/rtc0" ;;
+*) exit 1 ;;
 esac`,
   // One line of "naps" per sleep that returns; without one the power goes.
   sleep: `echo "$1" >>"$OSI_TEST_ROOT/slept"
