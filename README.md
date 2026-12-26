@@ -60,7 +60,7 @@ Nine `devices.type_id` values are supported in `database/seed-blank.sql` and pro
 | `database/` | Source-of-truth schema (`seed-blank.sql`), 86 ordered `farming.db` migrations (`migrations/ordered/`), `radio.db` migration (`radio-migrations/ordered/`) |
 | `lib/osi-migrate/` | Checksummed SQLite migration runner, ledger, backup/restore, and fingerprint verification library |
 | `feeds/chirpstack-openwrt-feed/` | OpenWrt packages for ChirpStack, Node-RED (`settings.js`, `node-red.init`), and ChirpStack backup/restore scripts |
-| `openwrt/` | OpenWrt 25.12.6 source tree |
+| `openwrt/` | OpenWrt 25.12.7 source tree |
 | `scripts/` | Deploy tooling (`deploy-bundle.sh`, `deploy-push-bundle.sh`, `deploy-offline.sh`, `migrate-cli.js`), verification gates, and unit tests |
 | `deploy.sh` | Live gateway update script (atomic payload switching, deploy-time migrations, DB integrity preflight) |
 | `docs/` | Architecture, operations runbooks, cross-repo contracts, device guides, build docs, ADRs, and historical plans |

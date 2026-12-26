@@ -105,7 +105,7 @@ cursor: an earlier commit-record I/O failure need not increment it, and
 `syncfs` can return zero once that transaction has ended. The new probe
 starts a journal operation and therefore rejects an already-aborted journal,
 even while the cached mount and READY link still appear writable. The pinned
-kernel's [ext4 journal-handle check](https://github.com/gregkh/linux/blob/v6.12.112/fs/ext4/ext4_jbd2.c#L64)
+kernel's [ext4 journal-handle check](https://github.com/gregkh/linux/blob/v6.12.122/fs/ext4/ext4_jbd2.c#L64)
 returns EROFS on this path.
 
 Any flush or probe error poisons the monitor for the rest of the

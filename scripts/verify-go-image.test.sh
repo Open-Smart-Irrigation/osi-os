@@ -40,9 +40,9 @@ GUI=feeds/chirpstack-openwrt-feed/apps/node-red/files/gui
 SQLITE='	$(call Build/Compile/Cargo,chirpstack,--no-default-features --features sqlite)'
 
 # The release both profiles and the OpenWrt tree name, and a later one.
-RELEASE=25.12.6
+RELEASE=25.12.7
 KERNEL_PATCHES=openwrt/target/linux/bcm27xx/patches-6.12
-MOVED=25.12.7
+MOVED=25.12.8
 # Two public prime256v1 keys: one made for this test, whose private half was
 # never kept, and the one OpenWrt signs 25.12 with.
 KEY_START=MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE
@@ -80,7 +80,6 @@ make_source() {
 	mkdir -p "$1/$KERNEL_PATCHES"
 	cp "$REPO/$KERNEL_PATCHES"/950-0501-*.patch "$1/$KERNEL_PATCHES/"
 	cp "$REPO/feeds.conf.default" "$1/"
-	cp -R "$REPO/feed-patches" "$1/"
 	for profile in bcm2711 bcm2712; do
 		mkdir -p "$1/conf/full_raspberrypi_bcm27xx_$profile"
 		cp -R "$REPO/conf/full_raspberrypi_bcm27xx_$profile/patches" "$1/conf/full_raspberrypi_bcm27xx_$profile/"
@@ -398,24 +397,18 @@ only 'source: Rust recipe'
 case_defect source-feed-second-line 1 'source: Rust recipe' 'echo "src-git-full packages https://example.org/packages.git" >>"$repo/feeds.conf.default"'
 case_defect source-feed-forced 1 'source: Rust recipe' 'sed -i "s/^src-git packages/src-git --force packages/" "$repo/feeds.conf.default"'
 case_defect source-feed-unpinned 1 'source: Rust recipe' 'rm "$repo/feeds.conf.default"'
-# rust_recipe EXPRESSION: the feed as the build checks it out, its Rust recipe changed and mosquitto patched.
+# rust_recipe EXPRESSION: the feed as the build checks it out, its Rust recipe changed.
 rust_recipe() {
 	mkdir -p "$repo/openwrt/feeds/packages/lang/rust"
 	printf '%s\n' 'RUST_PKG_LOCKED ?= 1' 'ifeq ($(strip $(RUST_PKG_LOCKED)),1)' '  CARGO_PKG_ARGS+= --locked' 'endif' |
 		sed "$1" >"$repo/openwrt/feeds/packages/lang/rust/rust-package.mk"
-	mkdir -p "$repo/openwrt/feeds/packages/net/mosquitto"
-	sed -n "s/^+PKG_/PKG_/p" "$repo/feed-patches/packages/mosquitto-source.patch" >"$repo/openwrt/feeds/packages/net/mosquitto/Makefile"
 }
 case_defect source-recipe-as-pinned 0 '' 'rust_recipe ""'
 case_defect source-recipe-unlocked 1 'source: Rust recipe' 'rust_recipe "s/^RUST_PKG_LOCKED ?= 1/RUST_PKG_LOCKED ?= 0/"'
 only 'source: Rust recipe'
 case_defect source-recipe-without-option 1 'source: Rust recipe' 'rust_recipe "/--locked/d"'
 case_defect source-recipe-missing 1 'source: Rust recipe' 'mkdir -p "$repo/openwrt/feeds/packages"'
-case_defect source-feed-patch 1 'source: feed patches' 'echo x >"$repo/feed-patches/packages/rust.patch"'
-only 'source: feed patches'
-case_defect source-feed-patch-missing 1 'source: feed patches' 'rm "$repo/feed-patches/packages/mosquitto-source.patch"'
-case_defect source-feed-patch-changed 1 'source: feed patches' 'sed -i "s/dc815cbd/dc815cbe/" "$repo/feed-patches/packages/mosquitto-source.patch"'
-case_defect source-feed-not-patched 1 'source: feed patches' 'rust_recipe ""; sed -n "s/^-PKG_/PKG_/p" "$repo/feed-patches/packages/mosquitto-source.patch" >"$repo/openwrt/feeds/packages/net/mosquitto/Makefile"'
+case_defect source-feed-patch 1 'source: feed patches' 'mkdir -p "$repo/feed-patches/packages"; echo x >"$repo/feed-patches/packages/rust.patch"'
 only 'source: feed patches'
 case_defect source-gpio-old-line 1 'source: GPIO numbers' 'sed -i "s/to_of_node(gpiochip_choose_fwnode(gc))/gdev->dev.of_node/" "$repo/$KERNEL_PATCHES"/950-0501-*.patch'
 only 'source: GPIO numbers'

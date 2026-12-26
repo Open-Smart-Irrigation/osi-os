@@ -55,12 +55,8 @@ SQLITE_LINE='Build/Compile/Cargo,chirpstack,--no-default-features --features sql
 # The packages feed. Its lang/rust/rust-package.mk was read at this commit: it
 # passes --locked to cargo unless a package says otherwise. Read it again
 # before moving the pin.
-PACKAGES_FEED='src-git packages https://git.openwrt.org/feed/packages.git^edfb777ba8f968e7b937bc887ec9016441145f1a'
+PACKAGES_FEED='src-git packages https://git.openwrt.org/feed/packages.git^68f46d5b72031fee03fb43cce1ec09899c4e7dc2'
 RUST_RECIPE=$source/openwrt/feeds/packages/lang/rust/rust-package.mk
-# The one feed patch: OpenWrt's own repair of the mosquitto recipe. It goes
-# when the feed's pin has the repair.
-MOSQUITTO_PATCH=5b4e1b7aa129094145e370553014e2f70be1a01f388aca9843337d26cc70987b
-MOSQUITTO_HASH_LINE='PKG_HASH:=dc815cbd9f27db2fa7fcb06390f7ec1d65b5300827f4c1c7402e62ce9cfd5660'
 # The Pi 5 device tree names its header's GPIO chip gpiochip0, and Concentratord
 # opens /dev/gpiochip0. The kernel patch that reads the name must take it from
 # here: gdev->dev has no device tree node yet when the number is given.
@@ -228,17 +224,9 @@ check_source() {
 	else
 		ok 'source: the pinned Rust recipe builds with --locked by default'
 	fi
-	# One feed patch and no other. Where the feed is checked out, it must be applied.
-	n=$(find "$source/feed-patches" ! -type d 2>/dev/null)
-	if [ "$n" != "$source/feed-patches/packages/mosquitto-source.patch" ] ||
-		[ "$(sha256sum <"$n" | cut -c1-64)" != "$MOSQUITTO_PATCH" ]; then
-		fail 'source: feed patches' "not the recorded mosquitto patch alone: $(printf '%s' "${n:-none}" | head -3 | tr '\n' ';')"
-	elif [ -e "$source/openwrt/feeds/packages" ] &&
-		! grep -qxF "$MOSQUITTO_HASH_LINE" "$source/openwrt/feeds/packages/net/mosquitto/Makefile" 2>/dev/null; then
-		fail 'source: feed patches' 'openwrt/feeds/packages/net/mosquitto/Makefile is not patched'
-	else
-		ok 'source: the mosquitto patch is the only feed patch, and applied where the feed is checked out'
-	fi
+	# The build takes the feeds as they are pinned; nothing applies a patch to them.
+	[ ! -e "$source/feed-patches" ] && ok 'source: no feed patch' ||
+		fail 'source: feed patches' 'feed-patches is there, and no build step applies it'
 	n=$(grep -nE 'RUST_PKG_LOCKED|CARGO_PKG_ARGS|--locked' "$source"/feeds/chirpstack-openwrt-feed/chirpstack/*/Makefile 2>&1)
 	[ -z "$n" ] && ok 'source: no ChirpStack package changes the recipe'\''s --locked' ||
 		fail 'source: ChirpStack --locked' "$(printf '%s' "$n" | head -3 | tr '\n' ';')"

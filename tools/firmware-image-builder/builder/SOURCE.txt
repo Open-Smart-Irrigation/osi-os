@@ -51,9 +51,9 @@ Between 18 and 24 December 2026 the Dockerfile had three more lines, which added
 
 The image's own Rust 1.85.0 and LLVM 19 stay because they are part of the recipe as taken. I found nothing in the firmware build that calls them. OpenWrt's Rust package fetches its own starting compiler.
 
-## What the image lacks for OpenWrt 25.12.6
+## What the image lacks for OpenWrt 25.12
 
-Compared by reading: the package list in the Dockerfile against `openwrt/include/prereq-build.mk` and the host tools the two 1.0 profiles build.
+Compared by reading: the package list in the Dockerfile against `openwrt/include/prereq-build.mk` and the host tools the two 1.0 profiles build. The two images built on 25.12.6 in December 2026 needed nothing more. `prereq-build.mk` is the same file in 25.12.7.
 
 - **`go`.** The `osi-edge` recipe reads the binary with `go version -m`. The build has to put a `go` command on the path. This was so on the 24.10 base too.
 - **`swig`.** Only U-Boot needs it. No bcm27xx image builds U-Boot.
@@ -61,5 +61,5 @@ Compared by reading: the package list in the Dockerfile against `openwrt/include
 
 ## Not checked
 
-- No image has been built on 25.12.6 yet. The first build shows whether the list above is complete.
+- No image has been built on 25.12.7 yet.
 - The wrappers link with `lld`. No `lld` package is named in the recipe, and `clang-19` does not depend on one. I have not followed the whole dependency closure, so I cannot say that the 0.9 image has none. The image's own test only compiles. This is as in 0.9.

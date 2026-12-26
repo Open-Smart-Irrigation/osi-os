@@ -36,7 +36,7 @@ There is no Node.js on the gateway any more. The farm dashboard stays.
 - The system is now called OSI OS 1.0.0. The login banner, the login page and the
   image file carry this name and number. A gateway without a configured firmware
   version reports `1.0.0` to the cloud and in support reports.
-- The base is ChirpStack Gateway OS 4.13.0 with OpenWrt 25.12.6 and Linux 6.12.
+- The base is ChirpStack Gateway OS 4.13.0 with OpenWrt 25.12.7 and Linux 6.12.
   ChirpStack is 4.20.2, Concentratord 4.7.2 and the MQTT Forwarder 4.6.1.
 - Packages are installed with `apk`. `opkg` is gone.
 - If the clock is corrected by more than 5 seconds, a 06:00 irrigation check that was

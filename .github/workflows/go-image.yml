@@ -103,7 +103,7 @@ jobs:
           at_least 92 'chirpstack-api-key: \([0-9]*\) passed, 0 failed'
           at_least 28 'TAILSCALE_OFF_WITHOUT_LOGIN_OK (\([0-9]*\) cases)'
           at_least 93 'osi-bootstrap-fresh: \([0-9]*\) passed, 0 failed'
-          at_least 171 'verify-go-image test: .* checks in the whole stand-in, \([0-9]*\) cases passed, 0 failed'
+          at_least 168 'verify-go-image test: .* checks in the whole stand-in, \([0-9]*\) cases passed, 0 failed'
       - name: Tailscale scripts, in the shell family of the image
         run: |
           set -o pipefail
