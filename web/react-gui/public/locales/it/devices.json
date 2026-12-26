@@ -161,7 +161,7 @@
     "actionClose": "Chiudere",
     "failedToOpen": "Impossibile aprire la valvola",
     "removeDeviceTitle": "Rimuovi dispositivo",
-    "quickActionNote": "Metti in coda un'apertura o chiusura una tantum in secondi, minuti o ore.",
+    "quickActionNote": "Questa azione apre la valvola per il tempo scelto. Per chiuderla, usa «{{closeButton}}» nelle impostazioni della valvola.",
     "seconds": "secondi",
     "minutes": "minuti",
     "hours": "ore",

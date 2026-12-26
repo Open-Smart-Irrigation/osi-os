@@ -217,6 +217,11 @@ if (String(env.get('OSI_SCOPED_ACCESS') || '') === '1') {
     }
   }
 }
+if (parsed.action === 'CLOSE') {
+  msg.statusCode = 400;
+  msg.payload = { code: 'timed_close_not_allowed', message: 'A timed close can reopen the valve. Use plain CLOSE instead.' };
+  return [null, msg];
+}
 return [msg, null];
 })();
 }

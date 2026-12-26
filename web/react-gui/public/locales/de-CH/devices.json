@@ -161,7 +161,7 @@
     "actionClose": "Schliessen",
     "failedToOpen": "Ventil konnte nicht geöffnet werden",
     "removeDeviceTitle": "Gerät entfernen",
-    "quickActionNote": "Einmaliges Öffnen oder Schliessen in Sekunden, Minuten oder Stunden einplanen.",
+    "quickActionNote": "Damit öffnen Sie das Ventil für die gewählte Dauer. Verwenden Sie zum Schliessen «{{closeButton}}» in den Ventileinstellungen.",
     "seconds": "Sekunden",
     "minutes": "Minuten",
     "hours": "Stunden",
