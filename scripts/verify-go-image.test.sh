@@ -69,6 +69,10 @@ make_source() {
 	cp "$REPO/$OVERLAY/etc/mosquitto/mosquitto.conf" "$1/$OVERLAY/etc/mosquitto/"
 	mkdir -p "$1/$OVERLAY/${IPV6_RULE%/*}"
 	cp "$REPO/$OVERLAY/$IPV6_RULE" "$1/$OVERLAY/$IPV6_RULE"
+	mkdir -p "$1/$OVERLAY/usr/libexec" "$1/$OVERLAY/etc/hotplug.d/ntp"
+	for f in usr/libexec/osi-clock-floor etc/init.d/osi-clock-floor etc/hotplug.d/ntp/70-osi-irrigation-clock; do
+		cp "$REPO/$OVERLAY/$f" "$1/$OVERLAY/$f"
+	done
 	cp "$REPO/web/react-gui/src/pages/Login.tsx" "$1/web/react-gui/src/pages/"
 	printf 'define Build/Compile\n%s\nendef\n' "$SQLITE" >"$1/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack/Makefile"
 	mkdir -p "$1/openwrt/include"
@@ -137,6 +141,13 @@ make_rootfs() {
 	printf '%s\n' 'config owrt owrt' "	option use_uci 0" >"$r/etc/config/mosquitto"
 	cp "$REPO/$OVERLAY/etc/config/watchcat" "$r/etc/config/"
 	cp "$REPO/$OVERLAY/etc/init.d/redis" "$r/etc/init.d/"
+	mkdir -p "$r/etc/hotplug.d/ntp"
+	for f in usr/libexec/osi-clock-floor etc/init.d/osi-clock-floor etc/hotplug.d/ntp/70-osi-irrigation-clock; do
+		cp "$s/$OVERLAY/$f" "$r/$f"
+	done
+	cp "$REPO/openwrt/package/base-files/files/etc/init.d/sysfixtime" "$r/etc/init.d/"
+	: >"$r/bin/fsync"
+	for f in S00sysfixtime K90sysfixtime K90umount S15osi-clock-floor K89osi-clock-floor; do : >"$r/etc/rc.d/$f"; done
 	mkdir -p "$r/${IPV6_RULE%/*}"
 	cp "$s/$OVERLAY/$IPV6_RULE" "$r/$IPV6_RULE"
 	chmod 755 "$r/usr/lib/node-red" "$r/usr/lib/node-red/gui" "$r/usr/lib/node-red/gui/assets"
@@ -286,6 +297,15 @@ case_defect watchcat-of-package 1 'rootfs: watchcat' 'printf "\nconfig watchcat\
 only 'rootfs: watchcat'
 case_defect watchcat-rule-added 1 'rootfs: watchcat' 'printf "  config watchcat\n" >>"$rootfs/etc/config/watchcat"'
 case_defect watchcat-missing 1 'rootfs: watchcat' 'rm "$rootfs/etc/config/watchcat"'
+case_defect clock-program-changed 1 'rootfs: clock floor' 'printf "#\n" >>"$rootfs/usr/libexec/osi-clock-floor"'
+only 'rootfs: clock floor'
+case_defect clock-program-mode 1 'rootfs: clock floor' 'chmod 644 "$rootfs/usr/libexec/osi-clock-floor"'
+case_defect clock-hook-old 1 'rootfs: clock floor' 'sed -i "/osi-clock-floor/d" "$rootfs/etc/hotplug.d/ntp/70-osi-irrigation-clock"'
+case_defect clock-saved-after-umount 1 'rootfs: clock floor' 'mv "$rootfs/etc/rc.d/K89osi-clock-floor" "$rootfs/etc/rc.d/K91osi-clock-floor"'
+case_defect clock-not-started 1 'rootfs: clock floor' 'rm "$rootfs/etc/rc.d/S15osi-clock-floor"'
+case_defect clock-sysfixtime-other 1 'rootfs: clock floor' 'sed -i "s/-type f/-name x/" "$rootfs/etc/init.d/sysfixtime"'
+case_defect clock-fsync-missing 1 'rootfs: clock floor' 'rm "$rootfs/bin/fsync"'
+case_defect clock-file-ships 1 'rootfs: clock floor' ': >"$rootfs/etc/osi-clock-floor"'
 case_defect redis-once 1 'rootfs: Redis' 'sed -i "/respawn/d" "$rootfs/etc/init.d/redis"'
 only 'rootfs: Redis'
 case_defect redis-gives-up 1 'rootfs: Redis' 'sed -i "s/ 3600 5 -1//" "$rootfs/etc/init.d/redis"'

@@ -473,6 +473,19 @@ check_rootfs() {
 	n=$(active_lines "$rootfs/etc/config/watchcat")
 	[ -z "$n" ] && ok 'rootfs: no rule restarts a gateway without internet' ||
 		fail 'rootfs: watchcat' "etc/config/watchcat is missing or has a rule: $(printf '%s' "$n" | tr '\n' ';')"
+	# Without network the clock goes on from the newest file under /etc, which sysfixtime finds at start.
+	n=
+	for path in usr/libexec/osi-clock-floor etc/init.d/osi-clock-floor etc/hotplug.d/ntp/70-osi-irrigation-clock; do
+		cmp -s "$OVERLAY/$path" "$rootfs/$path" && [ -x "$rootfs/$path" ] || n="$n $path"
+	done
+	for path in etc/rc.d/S00sysfixtime etc/rc.d/K90sysfixtime etc/rc.d/K90umount etc/rc.d/S15osi-clock-floor \
+		etc/rc.d/K89osi-clock-floor bin/fsync; do
+		[ -e "$rootfs/$path" ] || n="$n $path"
+	done
+	grep -qF 'find /etc -type f' "$rootfs/etc/init.d/sysfixtime" 2>/dev/null || n="$n etc/init.d/sysfixtime"
+	[ ! -e "$rootfs/etc/osi-clock-floor" ] && [ ! -L "$rootfs/etc/osi-clock-floor" ] || n="$n etc/osi-clock-floor"
+	[ -z "$n" ] && ok 'rootfs: the time is saved for a start without network' ||
+		fail 'rootfs: clock floor' "missing, not ours, or must not ship:$n"
 	# ChirpStack needs Redis, and procd starts a service again only when it is told to.
 	n=$(active_lines "$rootfs/etc/init.d/redis" | grep -x 'procd_set_param respawn .*')
 	[ "$n" = 'procd_set_param respawn 3600 5 -1' ] && ok 'rootfs: Redis is started again whenever it ends' ||

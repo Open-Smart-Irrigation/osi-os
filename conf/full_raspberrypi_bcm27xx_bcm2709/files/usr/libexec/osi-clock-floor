@@ -1,0 +1,49 @@
+#!/bin/sh
+# Keeps the time of one file under /etc close to the clock. At start sysfixtime
+# moves the clock forward to the newest file under /etc, so after a power cut
+# without network the clock goes on from here and not from the last change of a
+# setting. Only the time of the file counts. Its content is ignored, and the
+# file never says that the time is right.
+#
+#   save               touch the file now
+#   synced             after NTP: only if the file is missing, ahead or an hour old
+#   loop FIRST EVERY   save after FIRST seconds, then every EVERY seconds
+#
+# A failure is one line in the log and stops nothing.
+set -u
+floor=/etc/osi-clock-floor
+
+is_file() { [ -f "$floor" ] && [ ! -L "$floor" ]; }
+
+save() {
+	is_file || rm -f "$floor" 2>/dev/null
+	umask 077
+	touch "$floor" 2>/dev/null && is_file && chmod 600 "$floor" 2>/dev/null &&
+		fsync "$floor" 2>/dev/null && return 0
+	logger -t osi-clock-floor "cannot save the time in $floor"
+	return 1
+}
+
+synced() {
+	local now saved
+	now=$(date +%s)
+	saved=$(date -r "$floor" +%s 2>/dev/null)
+	is_file && [ "$saved" -le "$now" ] && [ "$((now - saved))" -lt 3600 ] && return 0
+	save
+}
+
+case "${1:-}" in
+save) save ;;
+synced) synced ;;
+loop)
+	sleep "$2"
+	while :; do
+		save
+		sleep "$3"
+	done
+	;;
+*)
+	echo "usage: osi-clock-floor save | synced | loop FIRST EVERY" >&2
+	exit 2
+	;;
+esac
