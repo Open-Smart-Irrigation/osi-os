@@ -84,12 +84,21 @@ jobs:
           at_least 92 'chirpstack-api-key: \([0-9]*\) passed, 0 failed'
           at_least 28 'TAILSCALE_OFF_WITHOUT_LOGIN_OK (\([0-9]*\) cases)'
           at_least 93 'osi-bootstrap-fresh: \([0-9]*\) passed, 0 failed'
-          at_least 160 'verify-go-image test: .* checks in the whole stand-in, \([0-9]*\) cases passed, 0 failed'
+          at_least 171 'verify-go-image test: .* checks in the whole stand-in, \([0-9]*\) cases passed, 0 failed'
       - name: Tailscale scripts, in the shell family of the image
         run: |
           set -o pipefail
           OSI_TEST_SHELL='busybox ash' timeout 120 sh scripts/tailscale-off-without-login.test.sh 2>&1 | tee "$OSI_TEST_SCRATCH/tailscale-ash.log"
           [ "$(sed -n 's/^TAILSCALE_OFF_WITHOUT_LOGIN_OK (\([0-9]*\) cases)$/\1/p' "$OSI_TEST_SCRATCH/tailscale-ash.log")" -ge 28 ]
+      - name: Time of a start without network, in dash and in the shell family of the image
+        run: |
+          set -o pipefail
+          for shell in /bin/sh "$PWD/scripts/ash-with-stand-ins.sh"; do
+            OSI_TEST_SH="$shell" node --test scripts/test-clock-floor.js 2>&1 | tee "$OSI_TEST_SCRATCH/clock.log"
+            grep -E '^(#|ℹ) skipped 0$' "$OSI_TEST_SCRATCH/clock.log"
+            grep -E '^(#|ℹ) cancelled 0$' "$OSI_TEST_SCRATCH/clock.log"
+            [ "$(sed -nE 's/^(#|ℹ) pass ([0-9]+)$/\2/p' "$OSI_TEST_SCRATCH/clock.log")" -ge 12 ]
+          done
       - name: Import start-up tests
         run: |
           set -o pipefail

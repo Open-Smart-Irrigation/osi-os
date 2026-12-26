@@ -35,6 +35,8 @@ case "$action" in
     printf '{"boot_id":"%s","epoch_ms":%s,"uptime_ms":%s,"stratum":%s}\n' "$boot_id" "$epoch_ms" "$uptime_ms" "$stratum" >"$tmp" || exit 0
     mv -f "$tmp" "$marker" || exit 0
     trap - EXIT HUP INT TERM
+    # The time a start without network goes on from. It is not part of the marker's trust.
+    [ ! -x /usr/libexec/osi-clock-floor ] || /usr/libexec/osi-clock-floor synced
     ;;
   *) exit 0 ;;
 esac
