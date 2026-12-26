@@ -398,7 +398,7 @@ case_defect source-lock-off 1 'source: ChirpStack --locked' 'printf "RUST_PKG_LO
 case_defect source-locked-twice 1 'source: ChirpStack --locked' 'mkdir -p "$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack-concentratord"; printf "%s\n" "(call Build/Compile/Cargo,gateway-id,--locked)" >"$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack-concentratord/Makefile"'
 case_defect source-lock-off-other-package 1 'source: ChirpStack --locked' 'mkdir -p "$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack-concentratord"; printf "%s\n" "RUST_PKG_LOCKED:=0" >"$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack-concentratord/Makefile"'
 case_defect source-cargo-arguments-replaced 1 'source: ChirpStack --locked' 'mkdir -p "$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack-concentratord"; printf "%s\n" "CARGO_PKG_ARGS:=" >"$repo/feeds/chirpstack-openwrt-feed/chirpstack/chirpstack-concentratord/Makefile"'
-case_defect source-feed-moved 1 'source: Rust recipe' 'sed -i "s/^\(src-git packages .*\)1a$/\11b/" "$repo/feeds.conf.default"'
+case_defect source-feed-moved 1 'source: Rust recipe' 'sed -i "/^src-git packages /s/[0-9a-f]*$/0000000000000000000000000000000000000000/" "$repo/feeds.conf.default"'
 only 'source: Rust recipe'
 case_defect source-feed-second-line 1 'source: Rust recipe' 'echo "src-git-full packages https://example.org/packages.git" >>"$repo/feeds.conf.default"'
 case_defect source-feed-forced 1 'source: Rust recipe' 'sed -i "s/^src-git packages/src-git --force packages/" "$repo/feeds.conf.default"'
