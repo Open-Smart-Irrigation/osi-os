@@ -23,6 +23,7 @@ import (
 	"osi-edge/internal/cloudmqtt"
 	"osi-edge/internal/ingest"
 	"osi-edge/internal/jsdate"
+	"osi-edge/internal/jsvalue"
 	"osi-edge/internal/noderoots"
 
 	_ "modernc.org/sqlite"
@@ -132,10 +133,15 @@ func runActive(ctx context.Context, beforeDial func() error) (retErr error) {
 	wireStockRoutes(b)
 	if broker := os.Getenv("OSI_CLOUD_BROKER_URL"); broker != "" && !b.importHeld {
 		var connect cloudConnect
-		connect, err = resolveCloudConnect(os.Getenv("DEVICE_EUI"), os.Getenv("DEVICE_MQTT_PASSWORD"))
+		password := os.Getenv("DEVICE_MQTT_PASSWORD")
+		connect, err = resolveCloudConnect(os.Getenv("DEVICE_EUI"), password)
 		if err == nil {
-			// Every dial needs the current link, reconnects included.
-			b.cloud, err = cloudmqtt.Start(ctx, b.cloudDialGate(ctx, beforeDial), broker, connect.ClientID, connect.User, connect.Password, imagePath)
+			if jsvalue.Trim(password) == "" {
+				log.Print("cloud MQTT: gateway is not linked, no connection started")
+			} else {
+				// Every dial needs the current link, reconnects included.
+				b.cloud, err = cloudmqtt.Start(ctx, b.cloudDialGate(ctx, beforeDial), broker, connect.ClientID, connect.User, connect.Password, imagePath)
+			}
 		}
 	}
 	if err != nil {
