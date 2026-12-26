@@ -22,13 +22,15 @@ fail() {
 }
 
 mkdir -p "$work/bin"
-# Stand-in for `go version -m -- FILE`: prints the metadata a stand-in binary
-# carries, one tab-separated line per field as the real command does.
+# Stand-in for `go version -m -- FILE`: prints the file with its Go release,
+# then the metadata a stand-in binary carries, one tab-separated line per field
+# as the real command does.
 cat >"$work/bin/go" <<'STUB'
 #!/bin/sh
 [ "$1" = version ] && [ "$2" = -m ] || exit 1
 shift 2
 [ "${1:-}" = -- ] && shift
+printf '%s: %s\n' "$1" "$(sed -n 's/^BUILT-WITH //p' "$1")"
 awk '{sub(/^META-\t/, "\t"); print}' "$1"
 STUB
 chmod 755 "$work/bin/go"
@@ -80,6 +82,7 @@ make_source() {
 	mkdir -p "$1/$KERNEL_PATCHES"
 	cp "$REPO/$KERNEL_PATCHES"/950-0501-*.patch "$1/$KERNEL_PATCHES/"
 	cp "$REPO/feeds.conf.default" "$1/"
+	printf 'module osi-edge\n\ngo 1.27.5\n' >"$1/edge/go/go.mod"
 	for profile in bcm2711 bcm2712; do
 		mkdir -p "$1/conf/full_raspberrypi_bcm27xx_$profile"
 		cp -R "$REPO/conf/full_raspberrypi_bcm27xx_$profile/patches" "$1/conf/full_raspberrypi_bcm27xx_$profile/"
@@ -117,7 +120,7 @@ make_rootfs() {
 		"$r/usr/share/node-red/codecs" "$r/usr/lib/node-red/gui" "$r/etc/nginx/conf.d" "$r/srv/node-red" \
 		"$r/etc/rc.d" "$r/etc/init.d" "$r/bin"
 	# A stand-in gateway binary that carries the metadata the verifier reads.
-	printf '%s\n' 'stand-in gateway binary' 'META-	path	osi-edge/cmd/osi-edge' 'META-	mod	osi-edge' \
+	printf '%s\n' 'stand-in gateway binary' 'BUILT-WITH go1.27.5' 'META-	path	osi-edge/cmd/osi-edge' 'META-	mod	osi-edge' \
 		'META-	build	GOOS=linux' 'META-	build	GOARCH=arm64' 'OSI_EDGE_TEST_HOOKS' >"$r/usr/bin/osi-edge"
 	chmod 755 "$r/usr/bin/osi-edge"
 	printf '%s\n' 'C:Q1a=' 'P:busybox' 'V:1.37.0-r7' 'A:x' '' 'C:Q1b=' 'P:osi-edge' 'V:1.0.0-r1' 'A:x' '' \
@@ -270,6 +273,9 @@ case_defect empty-assignment-ends 0 '' 'printf "dir= x\n" >"$rootfs/etc/openssl.
 case_defect empty-assignment-then-node 1 'rootfs: scripts calling node' 'printf "#!/bin/sh\nA= node w\n" >"$rootfs/usr/bin/v"; chmod 755 "$rootfs/usr/bin/v"'
 case_defect prose-is-not-a-call 0 '' 'printf "#!/bin/sh\ncommand -v node >/dev/null\n# then node c.js\n[ -x /usr/bin/node ]\n" >"$rootfs/usr/bin/w"; chmod 755 "$rootfs/usr/bin/w"'
 case_defect binary-tagged 1 'rootfs: osi-edge binary' 'printf "META-\tbuild\t-tags=eventtrace\n" >>"$rootfs/usr/bin/osi-edge"'
+case_defect binary-old-go 1 'rootfs: Go release of osi-edge' 'sed -i "s/^BUILT-WITH .*/BUILT-WITH go1.27.4/" "$rootfs/usr/bin/osi-edge"'
+only 'rootfs: Go release of osi-edge'
+case_defect source-old-go 1 'source: Go release' 'sed -i "s/^go .*/go 1.27.4/" "$repo/edge/go/go.mod"'
 case_defect go-missing 1 'rootfs: osi-edge binary' ':' arm64 "$host_path"
 case_defect gui-changed 1 'rootfs: GUI' 'printf "changed\n" >"$rootfs/usr/lib/node-red/gui/index.html"'
 case_defect gui-file-missing 1 'rootfs: GUI' 'rm "$rootfs/usr/lib/node-red/gui/assets/app.js"'

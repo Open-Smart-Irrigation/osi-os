@@ -57,6 +57,9 @@ SQLITE_LINE='Build/Compile/Cargo,chirpstack,--no-default-features --features sql
 # before moving the pin.
 PACKAGES_FEED='src-git packages https://git.openwrt.org/feed/packages.git^68f46d5b72031fee03fb43cce1ec09899c4e7dc2'
 RUST_RECIPE=$source/openwrt/feeds/packages/lang/rust/rust-package.mk
+# The Go release that builds osi-edge, outside of OpenWrt. go.mod names the same
+# one, and the tests on GitHub take theirs from there.
+GO_RELEASE=1.27.5
 # The Pi 5 device tree names its header's GPIO chip gpiochip0, and Concentratord
 # opens /dev/gpiochip0. The kernel patch that reads the name must take it from
 # here: gdev->dev has no device tree node yet when the number is given.
@@ -224,6 +227,8 @@ check_source() {
 	else
 		ok 'source: the pinned Rust recipe builds with --locked by default'
 	fi
+	[ "$(sed -n 's/^go //p' "$source/edge/go/go.mod" 2>/dev/null)" = "$GO_RELEASE" ] && ok "source: go.mod names Go $GO_RELEASE" ||
+		fail 'source: Go release' "edge/go/go.mod does not name $GO_RELEASE"
 	# The build takes the feeds as they are pinned; nothing applies a patch to them.
 	[ ! -e "$source/feed-patches" ] && ok 'source: no feed patch' ||
 		fail 'source: feed patches' 'feed-patches is there, and no build step applies it'
@@ -383,6 +388,9 @@ check_rootfs() {
 		else
 			fail 'rootfs: osi-edge binary' "verify-binary.sh refused it (is the Go command $GO available?)"
 		fi
+		n=$("$GO" version -m -- "$rootfs/usr/bin/osi-edge" 2>/dev/null | sed -n '1s/^.*: //p')
+		[ "$n" = "go$GO_RELEASE" ] && ok "rootfs: osi-edge was built with Go $GO_RELEASE" ||
+			fail 'rootfs: Go release of osi-edge' "built with ${n:-an unknown release}, not go$GO_RELEASE"
 	else
 		fail 'rootfs: osi-edge binary' 'usr/bin/osi-edge is missing'
 	fi
