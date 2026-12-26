@@ -276,7 +276,7 @@ class Offline(unittest.TestCase):
     def test_good_image_passes(self):
         for compressed in (False, True):
             code, result = self.gate1(compressed=compressed)
-            self.assertEqual((code, self.red(result), len(result['checks'])), (0, [], 6))
+            self.assertEqual((code, self.red(result), len(result['checks'])), (0, [], 7))
 
     def test_image_of_the_other_board(self):
         """Both offline checks look at files that the two boards' images share, so the image itself has to name the board."""
