@@ -2,6 +2,7 @@
 from contextlib import nullcontext
 import gzip
 import hashlib
+import itertools
 import json
 from pathlib import Path
 import shutil
@@ -123,20 +124,19 @@ class OfflineLaterBootControls:
 
     def test_cold_boot_follows_only_one_proven_growth_exit(self):
         work = self.upper.parent
-        disk, serial, archive = work/'sd.img', work/'qemu-1.serial', work/'factory.img.gz'
+        disk, serial, archive = work/'sd.img', work/'qemu-1.serial', work/'verified-candidate.img'
         original = bytearray(512)
         struct.pack_into('<II', original, 454, 1, 1)
         struct.pack_into('<II', original, 470, 2, 3)
         original[510:] = b'\x55\xaa'
-        with gzip.open(archive, 'wb') as image:
-            image.write(original)
         grown = bytearray(original)
         struct.pack_into('<I', grown, 474, 6)
         lost = RuntimeError('guest serial closed')
         outcomes = {'steady': [None], 'growth': [lost, None], 'second-exit': [lost, lost],
                     'crash': [lost], 'unchanged': [lost], 'no-archive': [lost]}
-        for case, waits in outcomes.items():
-            with self.subTest(case=case):
+        for pack, (case, waits) in itertools.product((gzip.compress, bytes), outcomes.items()):
+            with self.subTest(case=case, archive=pack.__name__):
+                archive.write_bytes(pack(original))
                 disk.write_bytes((original if case == 'unchanged' else grown) + bytes(7 * 512))
                 serial.write_bytes(b'')
                 vm = Mock(work=work, private=False, direct_io=True)
@@ -360,6 +360,7 @@ curl() {{
         for field, value, error in (
             (sb + 58, b'\x00\x00', 'requires recovery'),
             (sb + 96, b'\x04\x00\x00\x00', 'requires recovery'),
+            (sb + 100, b'\x00\x00\x01\x00', 'requires recovery'),  # ORPHAN_PRESENT without a journal to replay
             (sb + 56, b'\x00\x00', 'no ext4'),
             (sb + 4, struct.pack('<I', 512), 'outside its MBR partition'),
         ):
@@ -400,11 +401,14 @@ curl() {{
         tool('debugfs', '-w', '-R', f'write {original} /upper/observation', volume)
         block = int(tool('debugfs', '-R', 'blocks /upper/observation', volume).strip())
         tool('debugfs', '-w', volume, input=(
-            f'journal_open -c -v 3\njournal_write -b {block} {published}\n'
-            'journal_close\nfeature orphan_present\n'))
+            f'journal_open -c -v 3\njournal_write -b {block} {published}\njournal_close\n'))
         payload = volume.read_bytes()
+        # An orphan flag next to a pending journal must still reach e2fsck. Only the rejected replay
+        # gets it: e2fsck 1.47.0 replays the journal but leaves the flag set, 1.47.4 clears it.
+        flagged = bytearray(payload)
+        flagged[1024 + 102] |= 1
         tail = b'outside partition 2'
-        disk.write_bytes(prefix + payload + tail)
+        disk.write_bytes(prefix + flagged + tail)
         with self.assertRaisesRegex(RuntimeError, 'requires recovery'):
             offline_flows.ext4_offset(disk, geometry)
         run = subprocess.run
@@ -417,7 +421,8 @@ curl() {{
         with (patch.object(offline_flows.subprocess, 'run', side_effect=reject_replay),
               self.assertRaises(subprocess.CalledProcessError)):
             offline_flows.replay_overlay_journal(disk, geometry, receipt)
-        self.assertEqual(disk.read_bytes(), prefix + payload + tail)
+        self.assertEqual(disk.read_bytes(), prefix + flagged + tail)
+        disk.write_bytes(prefix + payload + tail)
         offline_flows.replay_overlay_journal(disk, geometry, receipt)
         self.assertEqual(offline_flows.ext4_offset(disk, geometry), offset)
         after = disk.read_bytes()
