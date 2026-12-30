@@ -235,7 +235,14 @@ const BATCH = 500;
 
 // Gives the device_data rows of one batch their soil tension: rows that have
 // none and rows made with the default curve. t is the caller's transaction.
-async function recalculateSwt(t) {
+// refreshedArrayId: the array of the refresh button. Up to 0.9.0 that button
+// marked older readings as calibrated without calculating them.
+async function recalculateSwt(t, refreshedArrayId) {
+  if (refreshedArrayId) {
+    await t.run("UPDATE chameleon_readings SET calibration_status = NULL WHERE array_id = ? AND calibration_status = 'calibrated' " +
+      'AND EXISTS (SELECT 1 FROM device_data d WHERE d.deveui = chameleon_readings.deveui AND d.recorded_at = chameleon_readings.recorded_at ' +
+      'AND d.swt_1 IS NULL AND d.swt_2 IS NULL AND d.swt_3 IS NULL)', [refreshedArrayId]);
+  }
   const calibrations = new Map();
   for (const r of (await t.all(WAITING_SQL + BATCH, [])).reverse()) {
     if (!calibrations.has(r.array_id)) calibrations.set(r.array_id, await loadCalibration(t, r.array_id));

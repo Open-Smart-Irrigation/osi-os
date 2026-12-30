@@ -524,6 +524,15 @@ for (const profile of PROFILES) {
     assert.deepEqual(snapshot(dbPath, VALUES_SQL), REAL);
   });
 
+  test(`${profile}: the refresh button also calculates readings that 0.9.0 only marked as calibrated`, async () => {
+    const dbPath = seedFile({ sql: `${storedRows([{ r1: 20000, r2: 30000 }])}\nUPDATE chameleon_readings SET calibration_status = 'calibrated';` });
+    const rt = runtime(profile, dbPath);
+    await rt.deliver({ swt1: 12, swt2: 13, calibrationStatus: 'calibrated', r1: 80000, r2: 60000 });
+    await rt.refresh({ _refreshArrayId: ARRAY, _refreshResult: { statusCode: 200, payload: CALIBRATION } });
+    assert.deepEqual(snapshot(dbPath, 'SELECT swt_1, swt_2 FROM device_data ORDER BY id'), [{ swt_1: 20, swt_2: 30 }, { swt_1: 12, swt_2: 13 }]);
+    assert.deepEqual(snapshot(dbPath, 'SELECT DISTINCT calibration_status AS s FROM chameleon_readings'), [{ s: 'calibrated' }]);
+  });
+
   test(`${profile}: a calibration stored without a recalculation is applied at the next look for calibrations`, async () => {
     const dbPath = seedFile();
     const before = runtime(profile, dbPath);
