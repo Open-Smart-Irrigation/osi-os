@@ -46,12 +46,12 @@ describe('deriveValveGlyphState with the recent runs', () => {
     expect(deriveValveGlyphState(v, at('2026-08-19T10:10:00Z'), opened)).toMatchObject({ state: 'open', remainingSeconds: 40, closesAt: '2026-08-19T10:10:40.000Z' });
     expect(deriveValveGlyphState(v, at('2026-08-19T10:10:41Z'), opened).state).toBe('closing');
   });
-  it('shows a valve that reported open after the click as open, although the run stays pending without internet time', () => {
-    const v = { ...base, currentState: 'OPEN' as const, activeActuation: active('PENDING_OBSERVATION') };
-    const reported = { ...v, lastUplinkAt: '2026-08-19T10:00:39Z' };
-    expect(deriveValveGlyphState(reported, now, [run({ untimedReport: 'OPEN' })])).toMatchObject({ state: 'open', timeUnconfirmed: true });
-    expect(deriveValveGlyphState(reported, now)).toMatchObject({ state: 'open', timeUnconfirmed: false });
-    expect(deriveValveGlyphState({ ...v, lastUplinkAt: '2026-08-19T09:59:00Z' }, now).state).toBe('pending');
+  it('shows a run as open once the gateway noted the open report, although it stays pending without internet time', () => {
+    const v = { ...base, currentState: 'OPEN' as const, lastUplinkAt: '2026-08-19T10:00:39Z', activeActuation: active('PENDING_OBSERVATION') };
+    expect(deriveValveGlyphState(v, now, [run({ untimedReport: 'OPEN' })])).toMatchObject({ state: 'open', timeUnconfirmed: true });
+    // Open for another reason: the opening still waits and can be cancelled.
+    expect(deriveValveGlyphState(v, now, [run()]).state).toBe('pending');
+    expect(deriveValveGlyphState(v, now).state).toBe('pending');
   });
   it('raises no alarm for a stale run the valve reported as closed, but keeps it for one it never reported', () => {
     const v = { ...base, recentStaleState: 'STALE_NO_OBSERVATION', lastUplinkAt: '2026-08-19T11:30:00Z' };

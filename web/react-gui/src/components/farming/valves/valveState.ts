@@ -44,10 +44,9 @@ export function deriveValveGlyphState(v: ValveSummary, nowMs: number, runs: Irri
   // exactly the kind of false alarm that teaches a farmer to ignore real ones.
   const failed = v.recentStaleState !== null && v.recentStaleState.startsWith('STALE_') && !staleRunReportedClosed(v, runs);
   if (a && a.reconciliationState === 'PENDING_OBSERVATION') {
-    // The valve collects a waiting command right after a report. Once a later report says open,
-    // nothing waits any more, even if the run itself stays pending.
-    if (v.currentState === 'OPEN' && isLater(v.lastUplinkAt, a.commandedAt)) {
-      return { state: 'open', remainingSeconds: null, progress: null, closesAt: null, timeUnconfirmed: run?.untimedReport === 'OPEN' };
+    // The gateway noted that the valve opened for this run, which stays pending without internet time.
+    if (run?.untimedReport === 'OPEN') {
+      return { state: 'open', remainingSeconds: null, progress: null, closesAt: null, timeUnconfirmed: true };
     }
     return { state: 'pending', remainingSeconds: null, progress: null, closesAt: a.durationSeconds ? a.expectedCloseAt : null };
   }

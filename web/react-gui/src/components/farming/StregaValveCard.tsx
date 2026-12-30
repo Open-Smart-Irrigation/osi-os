@@ -126,17 +126,12 @@ function hasNewerDeviceObservationThan(device: Device, terminalAtIso: string | n
 }
 
 /**
- * What the valve reported about a commanded opening that the gateway could not confirm, because
- * it had no internet time since its start. `untimedReport` is the gateway's own note; the device
- * row is read more often than the runs, so a newer report counts too.
+ * What the valve reported about this opening while the gateway had no internet time since its
+ * start. Only the gateway can tell which opening a report belongs to: a valve that is open for
+ * another reason says nothing about an opening that still waits.
  */
-function untimedRunState(device: Device | undefined, row: IrrigationActuation): 'OPEN' | 'CLOSED' | null {
-  if (row.observedOpenAt || row.commandedDurationSeconds === 0) return null;
-  if (row.untimedReport === 'CLOSED') return 'CLOSED';
-  if (row.status !== 'PENDING_OPEN') return null;
-  const reported = device && hasNewerDeviceObservationThan(device, row.commandedAt) ? device.current_state : null;
-  if (row.untimedReport === 'OPEN') return reported === 'CLOSED' ? 'CLOSED' : 'OPEN';
-  return reported === 'OPEN' ? 'OPEN' : null;
+function untimedRunState(row: IrrigationActuation): 'OPEN' | 'CLOSED' | null {
+  return row.untimedReport === 'OPEN' || row.untimedReport === 'CLOSED' ? row.untimedReport : null;
 }
 
 /**
@@ -152,8 +147,7 @@ export function getStregaTargetIntent(device: Device, rows: IrrigationActuation[
   const row = latestActuationForDevice(device.deveui, rows);
   // A plain CLOSE has its own feedback. Its projected opening timeout is meaningless.
   if (row?.commandedDurationSeconds === 0) return null;
-  const untimed = row && untimedRunState(device, row);
-  if (untimed) return untimed === 'OPEN' ? 'acknowledged' : null;
+  if (row && untimedRunState(row)) return null;
 
   const active = device.activeValveActuation ?? device.active_valve_actuation ?? null;
   const activeState = String(active?.reconciliationState ?? active?.reconciliation_state ?? '').trim().toUpperCase();
@@ -276,14 +270,16 @@ export function getStregaActuationFeedback(
     }
   }
 
-  const untimed = untimedRunState(device, row);
+  const untimed = untimedRunState(row);
   if (untimed) {
+    // The runs are read less often than the valve, and an opening by magnet is not among them.
+    if (device?.current_state && device.current_state !== untimed) return null;
     return {
       tone: untimed === 'OPEN' ? 'running' : 'closed',
       label: untimed === 'OPEN'
         ? t('stregaValve.actuationFeedback.open', { defaultValue: 'OPEN' })
         : t('stregaValve.actuationFeedback.closed', { defaultValue: 'Closed' }),
-      detail: row.untimedReport ? t('irrigationOutcomes.timeNotConfirmed', { defaultValue: 'time not confirmed' }) : null,
+      detail: t('irrigationOutcomes.timeNotConfirmed', { defaultValue: 'time not confirmed' }),
     };
   }
 
@@ -353,9 +349,7 @@ export function hasQueuedOpen(device: Device, rows: IrrigationActuation[] = []):
   if (state !== 'PENDING_OBSERVATION' || device.target_state === 'CLOSED') return false;
   const id = active?.expectationId ?? active?.expectation_id;
   const row = rows.find((candidate) => candidate.expectationId === id);
-  if (row && (row.commandedDurationSeconds === 0 || untimedRunState(device, row))) return false;
-  // The runs are read less often than the valve: its own newer OPEN report is enough.
-  return !(device.current_state === 'OPEN' && hasNewerDeviceObservationThan(device, active?.commandedAt ?? active?.commanded_at));
+  return !(row && (row.commandedDurationSeconds === 0 || untimedRunState(row)));
 }
 
 type WaterAction = 'timed' | 'partial' | 'flush';
