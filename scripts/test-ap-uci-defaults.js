@@ -19,7 +19,8 @@ const { spawnSync } = require('node:child_process');
 const REPO = path.resolve(__dirname, '..');
 const PROFILES = ['full_raspberrypi_bcm27xx_bcm2712', 'full_raspberrypi_bcm27xx_bcm2709'];
 const SCRIPT = 'files/etc/uci-defaults/99_config_chirpstack_ap';
-const scriptPath = (profile) => path.join(REPO, 'conf', profile, SCRIPT);
+const REDIRECT = 'files/etc/uci-defaults/59_osi_farm_redirect';
+const scriptPath = (profile, script = SCRIPT) => path.join(REPO, 'conf', profile, script);
 
 // uci: state.json holds {committed, staged, calls, failCommit}. A staged value
 // of null is a deletion. A list option is its values joined by a space.
@@ -136,8 +137,8 @@ function fixture({ committed = {}, wifiAppearsAfter = null, eth0 = '00:16:c0:aa:
     log: () => (fs.existsSync(path.join(dir, 'log')) ? fs.readFileSync(path.join(dir, 'log'), 'utf8') : ''),
     // One boot: the way uci_apply_defaults runs a file, in a subshell, then
     // `uci commit` for whatever the file left staged.
-    boot(profile) {
-      const run = spawnSync('/bin/sh', ['-c', '( . "$0" ); rc=$?; uci commit; exit $rc', scriptPath(profile)], {
+    boot(profile, script = SCRIPT) {
+      const run = spawnSync('/bin/sh', ['-c', '( . "$0" ); rc=$?; uci commit; exit $rc', scriptPath(profile, script)], {
         encoding: 'utf8',
         env: { PATH: bin, OSI_TEST_STATE: state },
       });
@@ -169,7 +170,8 @@ for (const profile of [PROFILES[0]]) {
       assert.equal('wireless.radio0.disabled' in committed, false, 'the radio is enabled');
       assert.equal(committed['wireless.radio0.country'], 'CH');
       assert.equal(committed['dhcp.wwan.start'], '100');
-      assert.equal(committed['network.wwan.ipaddr'], '192.168.0.1');
+      assert.doesNotMatch(committed['network.wwan.ipaddr'], /^192\.168\.[01]\./);
+      assert.equal(committed['network.wwan.ipaddr'], '192.168.73.1');
       assert.equal(committed['firewall.@zone[0].masq'], '1');
       assert.deepEqual(FIREWALL_ZONE(committed), ['lan', 'wwan']);
     } finally { f.cleanup(); }
@@ -336,11 +338,33 @@ for (const profile of [PROFILES[0]]) {
   });
 }
 
-test('both profiles ship the same file, and it parses under the host shell', () => {
-  assert.deepEqual(fs.readFileSync(scriptPath(PROFILES[0])), fs.readFileSync(scriptPath(PROFILES[1])));
-  const syntax = spawnSync('sh', ['-n', scriptPath(PROFILES[0])], { encoding: 'utf8' });
-  assert.equal(syntax.status, 0, syntax.stderr);
+test('only the stock HTTP redirect changes, and only once', (t) => {
+  const key = 'nginx._redirect2ssl.return';
+  const stock = '302 https://$host$request_uri';
+  const target = '302 http://$host:1880/gui/';
+  for (const value of [stock, '301 https://$host$request_uri', undefined]) {
+    const committed = value === undefined ? {} : { 'nginx._redirect2ssl': 'server', [key]: value };
+    const f = fixture({ committed });
+    t.after(f.cleanup);
+    const before = f.read().committed;
+    const run = f.boot(PROFILES[0], REDIRECT);
+    assert.equal(run.status, 0, run.stderr);
+    const first = f.read();
+    assert.deepEqual(first.committed, value === stock ? { ...before, [key]: target } : before);
+    if (value !== stock) assert.deepEqual(writes(first.calls), []);
+    assert.equal(f.boot(PROFILES[0], REDIRECT).status, 0);
+    assert.deepEqual(f.read().committed, first.committed);
+    assert.deepEqual(writes(f.read().calls.slice(first.calls.length)), []);
+  }
 });
+
+for (const script of [SCRIPT, REDIRECT]) {
+  test(`both profiles ship the same ${script}, and it parses under the host shell`, () => {
+    assert.deepEqual(fs.readFileSync(scriptPath(PROFILES[0], script)), fs.readFileSync(scriptPath(PROFILES[1], script)));
+    const syntax = spawnSync('sh', ['-n', scriptPath(PROFILES[0], script)], { encoding: 'utf8' });
+    assert.equal(syntax.status, 0, syntax.stderr);
+  });
+}
 
 test('the file keeps what the ordering relies on: the SSID is the last option set', () => {
   const lines = fs.readFileSync(scriptPath(PROFILES[0]), 'utf8').split('\n');

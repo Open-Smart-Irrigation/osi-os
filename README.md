@@ -106,7 +106,10 @@ Check the [first-boot seed retry release gate](https://github.com/Open-Smart-Irr
 1. For a new gateway, download the [factory image](https://github.com/Open-Smart-Irrigation/osi-os/releases) for your board. Choose `rpi5` for Pi 5 or `rpi4` for Pi 4, 400, 3 or 2.
 2. Write the `.img.gz` to a blank microSD card. Keep cards with farm records separate.
 3. Insert the card and power up the assembled Pi with Ethernet unplugged.
-4. Join the setup Wi-Fi using the name and password in the [OSI OS firmware row](#default-wi-fi-access-point-first-boot). Open `http://192.168.0.1` and set a private root password before connecting the Pi to the farm network.
+4. Join the setup Wi-Fi using the name and password in the [OSI OS firmware row](#default-wi-fi-access-point-first-boot). Use `192.168.73.1` for cards flashed with 0.9.1 or later. Cards flashed with 0.9.0 or earlier keep `192.168.0.1` even after an update.
+5. Open `https://<address>/` in your browser, replacing `<address>` with the address above. Your phone or laptop shows a certificate warning the first time. While connected to the Pi’s setup Wi-Fi, accept the warning and set a private root password before connecting the Pi to the farm network.
+
+On cards flashed with 0.9.1 or later, `http://<address>/` opens the farm page. Use HTTPS for settings, including `/cgi-bin/luci`.
 
 ### Path B first boot
 
@@ -158,7 +161,7 @@ OSI Pi images include Tailscale and `/usr/share/nftables.d/chain-pre/input/10-os
 
 | Image | SSID | Password | Gateway IP |
 |---|---|---|---|
-| OSI OS firmware (Path A) | `OSI-OS-<mac6>` | `opensmartirrigation` | `192.168.0.1` |
+| OSI OS firmware (Path A) | `OSI-OS-<mac6>` | `opensmartirrigation` | `192.168.73.1` from 0.9.1, `192.168.0.1` through 0.9.0 (also after an update) |
 | ChirpStack Gateway OS base (Path B) | `ChirpstackAP-<mac6>` | `ChirpStackAP` | `192.168.0.1` |
 
 ## Verification and test entry points
