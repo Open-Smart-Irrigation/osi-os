@@ -38,18 +38,24 @@ never picks the newest row and infers nothing from the state shown (#428).
 The same rule, `dispatch.cancellableOpen`, decides what the control panel and
 the cloud are shown as the valve's active command.
 
-Which of two paths a cancel takes depends on conditional irrigation. An
-ordinary open (manual, cloud, scheduler, one-time) on a valve without an active
-conditional occurrence is cancelled as in 0.8.1: the gateway reads the queue,
-flushes it, queues every item again except timed opens, flushing and
-partial-opening frames, marks the row `CANCELLED` and answers 200 `cancelled`.
-`queue_scope` says what happened: `target_only` (the open was still queued and
-is gone), `not_queued` (it had already left the queue; the valve finishes its
-run and nothing closes it), `full_flush` (the queue could not be read, so
-everything was flushed). Other queued opens are taken out too and listed in
-`dropped_opens`. Two weaknesses are 0.8.1's and remain: an item ChirpStack
-delivers between the read and the flush is sent twice, and a CLOSE queued again
-can reach the valve after a later open.
+For an ordinary open without an active conditional occurrence, the gateway
+reads the queue. If it finds the target, it flushes the queue and puts back
+settings, plans and plain CLOSE frames in order. It leaves out timed and
+permanent opens, partial openings, flushing frames and timed closes. A timed
+close can reopen the valve, so both local command routes now refuse it.
+
+On success the gateway marks the row `CANCELLED` and answers 200 `cancelled`.
+The response counts other opens and unbounded moves in `dropped_opens`.
+When the flush removes identifiable timed closes, `dropped_timed_closes`
+gives their count. Check `queue_scope` before drawing conclusions.
+
+- `target_only` means the gateway removed the queued open and refilled the queue.
+- `not_queued` leaves the queue untouched. An old timed close can still run.
+- `full_flush` removes the whole queue if it cannot be read or the target
+  cannot be identified safely. An unreadable queue gives no reliable counts.
+
+ChirpStack can deliver a retained item between the read and the flush.
+That item may run twice. A requeued plain CLOSE can arrive after a later open.
 
 The rest of this section describes the other path, the whole-queue flush. It
 applies when the target is the open of a conditional occurrence, when the valve

@@ -64,13 +64,15 @@ test('every split test file in scripts/ has each of its parts exactly once', () 
   assert.deepEqual(partProblems(SCRIPTS), []);
 });
 
-// verify-test-inventory.js accepts a test file that is excluded with a reason.
-// A part file has to be run by a workflow.
+// verify-test-inventory.js accepts a test file that is excluded with a reason,
+// and leaves out of `status` a file that no workflow names. A part file has to
+// be run by a workflow.
 test('part files are only in scripts/ and a workflow runs each of them', () => {
   const { status } = verify(ROOT);
-  const parts = [...status.keys()].filter(parsePartFile);
-  assert.ok(parts.length > 0);
-  assert.deepEqual(parts.filter((file) => path.dirname(file) !== 'scripts' || status.get(file).kind !== 'run'), []);
+  const here = fs.readdirSync(SCRIPTS).filter(parsePartFile).map((file) => `scripts/${file}`);
+  assert.ok(here.length > 0);
+  assert.deepEqual(here.filter((file) => status.get(file)?.kind !== 'run'), []);
+  assert.deepEqual([...status.keys()].filter((file) => parsePartFile(file) && path.dirname(file) !== 'scripts'), []);
 });
 
 test('the parts together run each test exactly once; the file itself runs all', (t) => {

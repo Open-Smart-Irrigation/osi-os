@@ -374,6 +374,9 @@ async function applyCancelValveActuation({ db, cmd, flushQueue, queueClient, tra
   } else {
     if (result.ok && dropped === null) detail = 'dropped_opens=unknown';
     else if (dropped && dropped.count) detail = ('dropped_opens=' + dropped.count + ' expectation_ids=' + dropped.expectationIds.join(',')).slice(0, 255);
+    if (result.droppedTimedCloses) {
+      detail = ('dropped_timed_closes=' + result.droppedTimedCloses + (detail ? '; ' + detail : '')).slice(0, 255);
+    }
     if (result.ok && result.transport_uncertain) detail = detail ? detail + '; transport_outcome_uncertain' : 'transport_outcome_uncertain';
   }
   return { ok: result.ok, error: result.error, permanent: !!result.permanent, detail, outcome: result.outcome || null, collateral: Array.isArray(result.collateral) ? result.collateral : null, transport_uncertain: !!result.transport_uncertain, downlinks: result.downlinks || [] };

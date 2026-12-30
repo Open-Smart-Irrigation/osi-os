@@ -161,7 +161,7 @@
     "actionClose": "Fermer",
     "failedToOpen": "Impossible d'ouvrir la vanne",
     "removeDeviceTitle": "Supprimer l'appareil",
-    "quickActionNote": "Programmez une ouverture ou fermeture ponctuelle en secondes, minutes ou heures.",
+    "quickActionNote": "Cette action ouvre la vanne pour la durée choisie. Pour la fermer, utilisez « {{closeButton}} » dans les réglages de la vanne.",
     "seconds": "secondes",
     "minutes": "minutes",
     "hours": "heures",

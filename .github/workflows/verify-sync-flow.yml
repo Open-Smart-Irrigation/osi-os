@@ -263,9 +263,9 @@ jobs:
             scripts/deploy-payload-kill-matrix.part2of4.test.js \
             scripts/deploy-payload-kill-matrix.part3of4.test.js \
             scripts/deploy-payload-kill-matrix.part4of4.test.js
-      # The same cuts after a ledger renumber (#759): the old line's 81 moved
-      # to 84, then 81 to 83 applied; each cut state, the boot, the deploy's
-      # exit path and the deploy run again.
+      # The cuts of the job verify-sync-flow-cuts, here after a ledger renumber
+      # (#759): the old line's 81 moved to 84, then 81 to 83 applied; each cut
+      # state, the boot, the deploy's exit path and the deploy run again.
       - name: Cut after a ledger renumber
         env:
           OSI_BASELINE_RUNNER: node-sqlite
@@ -299,6 +299,10 @@ jobs:
       # there, leaves a configured SSID alone, and configures once.
       - name: First-boot access point defaults
         run: node --test scripts/test-ap-uci-defaults.js
+      - name: Administration page defaults
+        run: node --test scripts/test-deploy-page-defaults.js
+      - name: Boot defaults and clock recovery
+        run: node --test scripts/test-clock-floor.js scripts/test-deploy-boot-defaults.js
       # The OSI copy of the tailscale init time-limits the cleanup at boot and
       # starts the service last. deploy.sh replaces the package file only
       # while it still is the 1.80.3-r1 file, and never restarts the service.

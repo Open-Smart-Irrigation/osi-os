@@ -914,6 +914,87 @@ enable_osi_bootstrap() {
     return 0
 }
 
+install_clock_floor() {
+    local init=/etc/init.d/osi-clock-floor helper=/usr/libexec/osi-clock-floor links=/etc/rc.d
+    command -v fsync >/dev/null || return 1
+    fetch_required "Clock checkpoint" "conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/libexec/osi-clock-floor" "$helper" 755 || return 1
+    fetch_required "Clock service" "conf/full_raspberrypi_bcm27xx_bcm2712/files/etc/init.d/osi-clock-floor" "$init" 755 || return 1
+    "$init" enable &&
+        [ "$(readlink "$links/S15osi-clock-floor")" = ../init.d/osi-clock-floor ] &&
+        [ "$(readlink "$links/K89osi-clock-floor")" = ../init.d/osi-clock-floor ] &&
+        "$init" start && "$init" running
+}
+
+# Match the effective configuration and the one running procd instance.
+factory_watchcat() {
+    local changes effective
+    node -e 'const st = require("node:fs").lstatSync(process.argv[1]); process.exit(st.isFile() && st.nlink === 1 ? 0 : 1)' "$config" || return 1
+    [ "$(file_sha256 "$config")" = "$factory" ] || return 1
+    [ ! -L "$init" ] && [ -f "$init" ] && [ "$(file_sha256 "$init")" = bcf6e1230539f2ee44ad627b2331b1387a0af88068a57a4d739dd6b61299bcfe ] || return 1
+    [ ! -L "$program" ] && [ -f "$program" ] && [ "$(file_sha256 "$program")" = 3b9189ef134b1f7a8bf77643e54d2c1f44674affc375d7451361c9cb7fc37265 ] || return 1
+    "$init" enabled || return 1
+    changes="$(uci changes watchcat)" && [ -z "$changes" ] || return 1
+    effective="$(uci show watchcat)" && [ "$effective" = "watchcat.@watchcat[0]=watchcat
+watchcat.@watchcat[0].period='6h'
+watchcat.@watchcat[0].mode='ping_reboot'
+watchcat.@watchcat[0].pinghosts='8.8.8.8'
+watchcat.@watchcat[0].forcedelay='30'" ] || return 1
+    watchcat_state factory
+}
+
+watchcat_state() {
+    local state
+    state="$(ubus call service list '{"name":"watchcat"}')" || return 1
+    node -e '
+        const data = JSON.parse(process.argv[1]);
+        const instances = Object.values(data.watchcat?.instances || {});
+        const expected = ["/usr/bin/watchcat.sh","ping_reboot","21600","30","8.8.8.8","60","standard","any"];
+        const match = instances.length === 1 && instances[0].running === true &&
+            JSON.stringify(instances[0].command) === JSON.stringify(expected);
+        process.exit((process.argv[2] === "factory" ? match : instances.length === 0) ? 0 : 1);
+    ' "$state" "$1"
+}
+
+update_watchcat() (
+    config=/etc/config/watchcat init=/etc/init.d/watchcat program=/usr/bin/watchcat.sh
+    backup=/root/watchcat.factory
+    factory=a0d13bff5d150fa9908d373423cedaaa96e13920a66cbcc7f6e06adf691ec299
+    fixed=7795899dec1713a156d7f7485660c8001555b5dff8707e9967f72182d1c08ef9
+    [ ! -L "$config" ] && [ -f "$config" ] || exit 1
+    digest="$(file_sha256 "$config")" || exit 1
+    if [ "$digest" = "$fixed" ]; then
+        # A power cut between publication and stop may have left a live rule.
+        changes="$(uci changes watchcat)" && [ -z "$changes" ] && watchcat_state stopped
+        exit $?
+    fi
+    if [ "$digest" != "$factory" ]; then
+        changes="$(uci changes watchcat)" && [ -z "$changes" ] || exit 1
+        mode="$(uci get 'watchcat.@watchcat[0].mode' 2>/dev/null)" || exit 1
+        case "$mode" in
+            ping_reboot) target="$(uci get 'watchcat.@watchcat[0].pinghosts' 2>/dev/null)" &&
+                [ -n "$target" ] && [ "$target" != 8.8.8.8 ] || exit 1 ;;
+            periodic_reboot|restart_iface|run_script) ;;
+            *) exit 1 ;;
+        esac
+        echo "Watchcat: kept site rule"
+        exit 0
+    fi
+    factory_watchcat || exit 1
+    umask 077
+    stage="$(mktemp "$config.XXXXXX")" || exit 1
+    trap 'rm -f "$stage"' EXIT
+    fetch "conf/full_raspberrypi_bcm27xx_bcm2712/files/etc/config/watchcat" "$stage" &&
+        [ "$(file_sha256 "$stage")" = "$fixed" ] || exit 1
+    [ ! -L "$backup" ] || exit 1
+    if [ ! -e "$backup" ]; then
+        (set -C; cat "$config" >"$backup") || exit 1
+    fi
+    [ -f "$backup" ] && [ "$(file_sha256 "$backup")" = "$factory" ] && fsync "$backup" || exit 1
+    factory_watchcat && publish_boot_file "$stage" "$config" 600 || exit 1
+    "$init" stop && watchcat_state stopped
+)
+# End boot defaults
+
 # tailscale's package init (1.80.3-r1) runs `tailscaled --cleanup` before the
 # daemon, with no time limit, at START=80. A cleanup that does not return
 # then holds every later boot service, ChirpStack and Node-RED included. The
@@ -4808,6 +4889,88 @@ fi
 
 early_disk_check || exit 1
 
+# page defaults begin
+# The stock master uses this title and these exact arguments. Leave other
+# layouts alone. Use HUP directly because the init script may restart nginx.
+update_page_defaults() (
+    file=/etc/nginx/conf.d/luci.locations
+    [ -f "$file" ] && [ ! -L "$file" ] && [ "$(readlink -f "$file")" = "$file" ] || return 1
+    fixed=4a1c8a01846da7987e17923cd88543856380a395c6cb07aada37c0dd2309e365
+    old=6a13396895833ff88c47e14ff00e086a6ab7c4723fe538f0fa7d750eba48ac1c
+    digest=$(file_sha256 "$file") || return 1
+    case "$digest" in "$old"|"$fixed") ;; *) return 1 ;; esac
+    # The previous deploy may have ended between the rename and the reload.
+    for saved in "${file%/*}"/.page.??????; do
+        [ -d "$saved" ] || continue
+        echo "WARN: earlier administration page files remain at $saved. Check them manually." >&2
+    done
+    pid=$(cat /var/run/nginx.pid) || return 1
+    case "$pid" in ''|0*|1|*[!0-9]*) return 1 ;; esac
+    set -- -c /etc/nginx/uci.conf -g 'daemon off;'
+    master() { [ "$(tr -d '\000' < "/proc/$pid/cmdline")" = "nginx: master process /usr/sbin/nginx $*" ]; }
+    master "$@" || return 1
+    config=$(/usr/sbin/nginx -T "$@" 2>/dev/null) || return 1
+    printf '%s\n' "$config" | grep -Fxq "# configuration file $file:" || return 1
+    count=$(printf '%s\n' "$config" | awk '{sub(/#.*/, ""); n+=gsub(/ubus_interpreter/, "")} END {print n+0}')
+    page_status() {
+        curl -q --proxy '' --noproxy '*' -ks --max-time 5 -o /dev/null -w '%{http_code}' "https://127.0.0.1/$1"
+    }
+    if [ "$digest" = "$fixed" ]; then
+        [ "$count" = 0 ] && status=$(page_status ubus) && [ "$status" = 404 ] || return 1
+        return 0
+    fi
+    [ "$count" = 1 ] || return 1
+    # Only a previously working page can block activation on recovery.
+    status=$(page_status '') || return 1
+    case "$status" in 200|302) ;; *) return 1 ;; esac
+
+    dir=$(mktemp -d "${file%/*}/.page.XXXXXX") || return 1
+    trap 'rm -rf "$dir"' EXIT
+    cp -p "$file" "$dir/old" && [ "$(file_sha256 "$dir/old")" = "$old" ] || return 1
+    # The pinned package file occupies the first 17 lines. Preserve its mode.
+    cp -p "$dir/old" "$dir/new" || return 1
+    { echo '# LuCI uses admin/ubus. Keep this marker for 60_nginx-luci-support.'
+      head -n 17 "$dir/old"
+    } > "$dir/new" || return 1
+    [ "$(file_sha256 "$dir/new")" = "$fixed" ] && [ ! -L "$file" ] &&
+        [ "$(file_sha256 "$file")" = "$old" ] &&
+        mv -f "$dir/new" "$file" || return 1
+    reload_page() { /usr/sbin/nginx -t "$@" && master "$@" && kill -HUP "$pid"; }
+    sent=0
+    if reload_page "$@"; then
+        # The old workers can still answer while the new ones start.
+        sent=1
+        attempts=0
+        while [ "$attempts" -lt 15 ]; do
+            sleep 1
+            if status=$(page_status ubus) && [ "$status" = 404 ]; then return 0; fi
+            attempts=$((attempts + 1))
+        done
+    fi
+    if ! mv -f "$dir/old" "$file"; then
+        trap - EXIT
+        echo "WARN: could not restore $file. Saved copy at $dir/old" >&2
+    elif [ "$sent" = 1 ] && ! reload_page "$@"; then
+        echo "WARN: nginx could not reload the restored administration page settings." >&2
+    fi
+    status=$(page_status '') || return 2
+    case "$status" in 200|302) return 1 ;; *) return 2 ;; esac
+)
+
+page_warning=""
+if update_page_defaults; then
+    echo "OK: administration page defaults checked"
+else
+    page_result=$?
+    page_warning="WARN: the administration page setting is still open or unverified and needs a manual check."
+    echo "$page_warning" >&2
+    if [ "$page_result" = 2 ]; then
+        echo "ERROR: nginx did not answer normally. Stopping before payload activation." >&2
+        exit 1
+    fi
+fi
+# page defaults end
+
 # osi-server configuration begin
 ensure_osi_server_config || exit 1
 # osi-server configuration end
@@ -5265,8 +5428,17 @@ echo "--- Tailscale boot init ---"
 tailscale_init_warning=""
 install_tailscale_init
 
+boot_warning=""
+if ! install_clock_floor; then
+    boot_warning="WARN: clock checkpoint installation incomplete. Check the service before relying on offline time."
+fi
+if ! update_watchcat; then
+    boot_warning="$boot_warning WARN: check Watchcat manually. Setup uncertain or update incomplete."
+fi
+
 echo ""
 echo "=== Deploy complete. ==="
+[ -z "$boot_warning" ] || echo "  $boot_warning" >&2
 if [ "$PROBE_OK" = "unverified" ]; then
     echo "  Payload:  /srv/node-red/payloads/$DEPLOY_STAMP (flipped; running, start UNVERIFIED: the next deploy checks it)"
 else
@@ -5281,6 +5453,7 @@ if [ "$soil_profile_repair_failed" = 1 ]; then
     echo "        node $BOOTSTRAP_SCRIPT_FALLBACK --repair-soil-profiles"
     echo ""
 fi
+if [ -n "$page_warning" ]; then echo "  $page_warning"; fi
 if [ -n "$tailscale_init_warning" ]; then
     echo "  $tailscale_init_warning"
     echo ""
