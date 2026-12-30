@@ -36,10 +36,13 @@ describe('DraginoChameleonSwtSection default calibration', () => {
   const estimated = { ...device({ swt_1: 40, chameleon_array_id: 'AABBCCDDEEFF0011' }), calibration_status: 'default' as const };
   const refresh = async (status: 'calibrated' | 'unknown', info: string) => {
     vi.mocked(lsn50API.refreshChameleonCalibration).mockResolvedValue({ status });
-    render(<DraginoChameleonSwtSection device={estimated} onUpdate={vi.fn()} />);
+    const onUpdate = vi.fn();
+    render(<DraginoChameleonSwtSection device={estimated} onUpdate={onUpdate} />);
     expect(screen.getByText('Estimated (default calibration)')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Refresh calibration' }));
     expect(await screen.findByText(info)).toBeInTheDocument();
+    // The stored values are new only after a calibration was found.
+    expect(onUpdate).toHaveBeenCalledTimes(status === 'calibrated' ? 1 : 0);
   };
 
   it('keeps the estimate when the server has no calibration', async () => {

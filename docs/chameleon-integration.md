@@ -185,7 +185,7 @@ Auth: `server_url` and `server_sync_token` both come from one row in `users`: th
 This differs from `sync-outbox-build` on purpose. That node fills in a missing token from `CLOUD_SYNC_TOKEN` or `SYNC_TOKEN`. Calibration never reads a token or an address from the environment, because nothing shows that an environment token belongs to the selected server. The manual refresh below follows the same rule.
 
 ### Local backfill
-After a new calibration row is inserted, `calibration-local-backfill` recomputes `device_data.swt_*` for all rows of that `array_id` with the status `'default'` and for those without any value, and sets the status to `'calibrated'`. Uses the same kPa formula. Runs inside a single transaction. The edge does **not** emit sync outbox events for these updates (insert-only sync semantics); the history correction phase carries them. `calibration-missing-query` does the same once after each start of Node-RED for calibrations that were stored without a recalculation.
+After a new calibration row is inserted, `calibration-local-backfill` recomputes `device_data.swt_*` for the readings of that `array_id` with the status `'default'` and for those without any value, and sets the status to `'calibrated'`. Uses the same kPa formula. One run takes at most 500 readings, the newest first, in one transaction. The edge does **not** emit sync outbox events for these updates (insert-only sync semantics); the history correction phase carries them. `calibration-missing-query` does the same every 30 seconds while readings wait.
 
 ### Not-found
 If osi-server returns an array in `not_found`: insert into `chameleon_calibration_misses`, mark matching `chameleon_readings` rows as `calibration_status='unknown'`. Retried after 24h.

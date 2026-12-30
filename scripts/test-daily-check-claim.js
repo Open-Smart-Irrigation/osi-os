@@ -254,7 +254,7 @@ for (const profile of PROFILES) {
 
       db.prepare(`INSERT INTO chameleon_calibrations(array_id,sensor_id,sensor1_a,sensor1_b,sensor1_c,sensor2_a,sensor2_b,sensor2_c,sensor3_a,sensor3_b,sensor3_c,source,fetched_at)
         VALUES(?,'F8C1',9.9,0.14,?,9.9,0.14,7,9.9,0.14,7,'via_api','2026-07-01')`).run(array, c);
-      await chameleon.recalculateSwt(scope, [array]);
+      await chameleon.recalculateSwt(scope);
       const real = chameleon.resistanceOhmsToKpa(20000, { a: 9.9, b: 0.14, c });
       assert.deepEqual(values(), [real, real]);
       assert.equal(real > 30, what === 'drier');

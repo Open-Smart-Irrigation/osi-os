@@ -2630,9 +2630,9 @@ expectFileIncludes('osi-chameleon-helper/index.js', chameleonHelperSource, 'cali
 expectFileIncludes('osi-chameleon-helper/index.js', chameleonHelperSource, 'const inserted = await t.get(READING_INSERT_SQL, row.params);', 'inserts the Chameleon diagnostic inside the facade transaction');
 expectFileIncludes('osi-chameleon-helper/index.js', chameleonHelperSource, 'await t.run(LINK_INSERT_SQL, [readingId, row.deviceDataId]);', 'links the diagnostic to its device_data row in the same transaction');
 expectLibById('d20948dd9120a3d2', 'chameleon', 'osi-chameleon-helper', 'imports osi-chameleon-helper in calibration-local-backfill');
-expectIncludesById('d20948dd9120a3d2', 'await chameleon.backfillLocalCalibration(db, msg.calibrated || []);', 'calibration-local-backfill delegates to osi-chameleon-helper');
-expectFileIncludes('osi-chameleon-helper/index.js', chameleonHelperSource, 'JOIN chameleon_readings cr ON cr.id = l.chameleon_reading_id AND cr.deveui = dd.deveui ', 'backfills a linked row only from its own linked diagnostic');
-expectFileIncludes('osi-chameleon-helper/index.js', chameleonHelperSource, 'UPDATE device_data SET swt_1 = ?, swt_2 = ?, swt_3 = ? WHERE id = ?', 'backfills device_data by row id');
+expectIncludesById('d20948dd9120a3d2', 'await chameleon.backfillLocalCalibration(db);', 'calibration-local-backfill delegates to osi-chameleon-helper');
+expectFileIncludes('osi-chameleon-helper/index.js', chameleonHelperSource, "['id = ? AND deveui = ?', [r.device_data_id, r.deveui]]", 'backfills a linked row only from its own linked diagnostic');
+expectFileIncludes('osi-chameleon-helper/index.js', chameleonHelperSource, 'UPDATE device_data SET swt_1 = ?, swt_2 = ?, swt_3 = ? WHERE ${row}', 'backfills device_data in place');
 expectWireById('lsn50-zone-agg-fn', 'chameleon-readings-insert-fn', 'routes LSN50 flow through Chameleon insert');
 expectWireById('chameleon-readings-insert-fn', 'dendro-readings-insert-fn', 'passes Chameleon insert output to dendrometer insert');
 expectLibById('8809bb5239dfb3d4', 'dendro', 'osi-dendro-helper', 'imports osi-dendro-helper in Build Telemetry');

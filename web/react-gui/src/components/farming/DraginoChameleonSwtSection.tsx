@@ -203,6 +203,7 @@ export const DraginoChameleonSwtSection: React.FC<DraginoChameleonSwtSectionProp
       setCalibStatus((current) => (current === 'default' && result.status !== 'calibrated' ? current : result.status));
       setCalibSource(result.source ?? null);
       setInfo(result.status === 'calibrated' ? 'Calibration refreshed.' : 'Calibration not found.');
+      if (result.status === 'calibrated') onUpdate();
     } catch {
       setError('Failed to refresh calibration');
     } finally {

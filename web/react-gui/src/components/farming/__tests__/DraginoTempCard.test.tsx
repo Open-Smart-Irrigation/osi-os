@@ -68,6 +68,10 @@ describe('DraginoTempCard SWT unit preference', () => {
     expect(screen.getByText('Estimated (default calibration)')).toBeInTheDocument();
     rerender(<DraginoTempCard device={{ ...chameleonDevice, calibration_status: 'calibrated' }} removeContext="farm" />);
     expect(screen.queryByText('Estimated (default calibration)')).not.toBeInTheDocument();
+    // Nothing is estimated when no sensor of the array has a value.
+    const none = { ...chameleonDevice.latest_data!, swt_1: null, swt_2: null, swt_3: null };
+    rerender(<DraginoTempCard device={{ ...chameleonDevice, latest_data: none, calibration_status: 'default' }} removeContext="farm" />);
+    expect(screen.queryByText('Estimated (default calibration)')).not.toBeInTheDocument();
   });
   it('keeps pF display while deriving three LSN50 statuses from kPa', () => {
     window.localStorage.setItem('osi.display.swtUnit', 'pF');

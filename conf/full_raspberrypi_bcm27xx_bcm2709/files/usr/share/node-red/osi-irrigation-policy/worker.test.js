@@ -320,7 +320,7 @@ test('a calibration that arrives after an occurrence recalculates its samples wi
 
     await db.run(`INSERT INTO chameleon_calibrations(array_id,sensor_id,sensor1_a,sensor1_b,sensor1_c,sensor2_a,sensor2_b,sensor2_c,sensor3_a,sensor3_b,sensor3_c,source,fetched_at)
       VALUES (?,'F8C1',9.9,0.14,40,9.9,0.14,7,9.9,0.14,7,'via_api','2026-10-19')`, [ARRAY]);
-    await db.transaction((t) => chameleon.recalculateSwt(t, [ARRAY]));
+    await db.transaction((t) => chameleon.recalculateSwt(t));
     assert.equal((await db.get('SELECT swt_1 FROM device_data WHERE deveui=?', [SENSOR])).swt_1, 72.46);
     for (const now of ['2026-10-19T06:06:00.000Z', '2026-10-19T09:00:00.000Z']) await worker.runDue(options({ now }));
     assert.equal(sends.count, 1, 'the recalculated samples open nothing');

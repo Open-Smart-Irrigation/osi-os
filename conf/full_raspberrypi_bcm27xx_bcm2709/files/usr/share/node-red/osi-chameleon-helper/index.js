@@ -58,7 +58,7 @@ function resistanceOhmsToKpa(ohms, coefficients) {
 // readable array id: only then can the real calibration replace the estimate.
 function buildChameleonSwtMetrics(sample = {}, options = {}) {
   const { enabled = false } = options;
-  const dataInvalid = toFlag(sample.i2cMissing) || toFlag(sample.timeout);
+  const dataInvalid = toFlag(sample.i2cMissing) || toFlag(sample.timeout) || toFlag(sample.dataInvalid);
   const estimated = !options.calibration && enabled && !dataInvalid && normalizeArrayId(sample.arrayId) !== null
     && !toFlag(sample.tempFault) && !toFlag(sample.idFault) && !toFlag(sample.compPending);
   const calibration = options.calibration || (estimated ? DEFAULT_CALIBRATION : null);
@@ -97,6 +97,7 @@ async function applyCalibration(db, d, enabled) {
   const swt = buildChameleonSwtMetrics({
     i2cMissing: d.chameleonI2cMissing,
     timeout: d.chameleonTimeout,
+    dataInvalid: d.chameleonDataInvalid,
     tempFault: d.chameleonTempFault,
     idFault: d.chameleonIdFault,
     compPending: d.chameleonCompPending,
@@ -123,16 +124,6 @@ async function missingCalibrations(db) {
     'AND NOT EXISTS (SELECT 1 FROM chameleon_calibrations cc WHERE cc.array_id = upper(cr.array_id)) ' +
     'AND NOT EXISTS (SELECT 1 FROM chameleon_calibration_misses cm WHERE cm.array_id = upper(cr.array_id) ' +
     "AND datetime(cm.last_tried) > datetime('now', '-24 hours'))", []);
-  return rows.map((row) => row.array_id);
-}
-
-// Arrays with a stored calibration that some of their readings do not have
-// yet: it came with a new version, or the power failed before the recalculation.
-async function waitingCalibrations(db) {
-  const rows = await db.all(
-    'SELECT DISTINCT cr.array_id FROM chameleon_readings cr ' +
-    'JOIN chameleon_calibrations cc ON cc.array_id = cr.array_id ' +
-    "WHERE cr.calibration_status IS NOT 'calibrated'", []);
   return rows.map((row) => row.array_id);
 }
 
@@ -232,63 +223,44 @@ async function insertReadingWithLink(db, row) {
   });
 }
 
-// Gives the device_data rows of each calibrated array id their soil tension
-// from the diagnostics: rows that have none and rows made with the default
-// curve. The diagnostics are then 'calibrated'. t is the caller's transaction.
-async function recalculateSwt(t, arrayIds) {
-  for (const rawArrayId of arrayIds) {
-    const arrayId = normalizeArrayId(rawArrayId);
-    if (!arrayId) continue;
-    const cal = await loadCalibration(t, arrayId);
-    if (!cal) continue;
+// Readings whose array has a stored calibration they were not made with: it
+// came later. The newest come first, a batch at a time, so that a long history
+// never holds the database for more than a moment.
+const WAITING_SQL = 'SELECT cr.id, cr.deveui, cr.recorded_at, cr.array_id, cr.r1_ohm_comp, cr.r2_ohm_comp, cr.r3_ohm_comp, ' +
+  'cr.calibration_status, l.device_data_id FROM chameleon_readings cr ' +
+  'JOIN chameleon_calibrations cc ON cc.array_id = cr.array_id ' +
+  'LEFT JOIN chameleon_reading_links l ON l.chameleon_reading_id = cr.id ' +
+  "WHERE cr.calibration_status IS NOT 'calibrated' ORDER BY cr.id DESC LIMIT ";
+const BATCH = 500;
 
-    // A linked row takes values only from its own linked diagnostic.
-    const linked = await t.all(
-      'SELECT dd.id, cr.r1_ohm_comp, cr.r2_ohm_comp, cr.r3_ohm_comp ' +
-      'FROM chameleon_reading_links l ' +
-      'JOIN device_data dd ON dd.id = l.device_data_id ' +
-      'JOIN chameleon_readings cr ON cr.id = l.chameleon_reading_id AND cr.deveui = dd.deveui ' +
-      "WHERE cr.array_id = ? AND (cr.calibration_status = 'default' OR (dd.swt_1 IS NULL AND dd.swt_2 IS NULL AND dd.swt_3 IS NULL)) " +
-      'ORDER BY dd.id',
-      [arrayId]
-    );
-    // Rows stored before links existed keep the device and time fill for
-    // history. They stay unlinked, so the scheduler never uses them. A
-    // linked row or a linked diagnostic never takes part.
-    const unlinked = await t.all(
-      'SELECT dd.id, cr.r1_ohm_comp, cr.r2_ohm_comp, cr.r3_ohm_comp ' +
-      'FROM device_data dd ' +
-      'JOIN chameleon_readings cr ON cr.deveui = dd.deveui AND cr.recorded_at = dd.recorded_at ' +
-      "WHERE cr.array_id = ? AND (cr.calibration_status = 'default' OR (dd.swt_1 IS NULL AND dd.swt_2 IS NULL AND dd.swt_3 IS NULL)) " +
-      'AND NOT EXISTS (SELECT 1 FROM chameleon_reading_links l WHERE l.device_data_id = dd.id) ' +
-      'AND NOT EXISTS (SELECT 1 FROM chameleon_reading_links l WHERE l.chameleon_reading_id = cr.id) ' +
-      'ORDER BY dd.id, cr.id',
-      [arrayId]
-    );
-
-    for (const row of linked.concat(unlinked)) {
-      const k1 = resistanceOhmsToKpa(row.r1_ohm_comp, cal.swt1);
-      const k2 = resistanceOhmsToKpa(row.r2_ohm_comp, cal.swt2);
-      const k3 = resistanceOhmsToKpa(row.r3_ohm_comp, cal.swt3);
-      // By row id: device_data has no unique device/time key.
-      await t.run(
-        'UPDATE device_data SET swt_1 = ?, swt_2 = ?, swt_3 = ? WHERE id = ?',
-        [k1, k2, k3, row.id]
-      );
-    }
-    await t.run(
-      "UPDATE chameleon_readings SET calibration_status = 'calibrated' WHERE array_id = ? AND calibration_status IS NOT 'calibrated'",
-      [arrayId]
-    );
+// Gives the device_data rows of one batch their soil tension: rows that have
+// none and rows made with the default curve. t is the caller's transaction.
+async function recalculateSwt(t) {
+  const calibrations = new Map();
+  for (const r of (await t.all(WAITING_SQL + BATCH, [])).reverse()) {
+    if (!calibrations.has(r.array_id)) calibrations.set(r.array_id, await loadCalibration(t, r.array_id));
+    const cal = calibrations.get(r.array_id);
+    const swt = [resistanceOhmsToKpa(r.r1_ohm_comp, cal.swt1), resistanceOhmsToKpa(r.r2_ohm_comp, cal.swt2),
+      resistanceOhmsToKpa(r.r3_ohm_comp, cal.swt3)];
+    // A linked row takes values only from its own linked diagnostic. Rows
+    // stored before links existed keep the device and time fill for history.
+    // They stay unlinked, so the scheduler never uses them.
+    const [row, params] = r.device_data_id === null
+      ? ['deveui = ? AND recorded_at = ? AND NOT EXISTS (SELECT 1 FROM chameleon_reading_links l WHERE l.device_data_id = device_data.id)', [r.deveui, r.recorded_at]]
+      : ['id = ? AND deveui = ?', [r.device_data_id, r.deveui]];
+    await t.run(`UPDATE device_data SET swt_1 = ?, swt_2 = ?, swt_3 = ? WHERE ${row}` +
+      (r.calibration_status === 'default' ? '' : ' AND swt_1 IS NULL AND swt_2 IS NULL AND swt_3 IS NULL'), [...swt, ...params]);
+    await t.run("UPDATE chameleon_readings SET calibration_status = 'calibrated' WHERE id = ?", [r.id]);
   }
 }
 
-// The same in a transaction of its own, so no other node's statement runs
+// One batch in a transaction of its own, so no other node's statement runs
 // inside it and a failed BEGIN never rolls back another node's work. Rejects
-// when it fails; nothing is then written. An empty list opens no transaction.
-async function backfillLocalCalibration(db, arrayIds) {
-  if (!arrayIds.length) return;
-  await db.transaction((t) => recalculateSwt(t, arrayIds));
+// when it fails; the next call takes the same readings again. Opens no
+// transaction when nothing waits.
+async function backfillLocalCalibration(db) {
+  if (!(await db.all(WAITING_SQL + 1, [])).length) return;
+  await db.transaction(recalculateSwt);
 }
 
 // Value normalizers for the codec object that "Decode LSN50" maps into
@@ -329,7 +301,6 @@ module.exports = {
   buildChameleonSwtMetrics,
   applyCalibration,
   missingCalibrations,
-  waitingCalibrations,
   toFiniteNumber,
   buildReadingRow,
   insertReadingWithLink,
