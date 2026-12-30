@@ -16,6 +16,7 @@ const PROFILES = ['full_raspberrypi_bcm27xx_bcm2712', 'full_raspberrypi_bcm27xx_
 const tests = [
   'scripts/test-tz1-s1-arm-gate.js',
   'scripts/test-tz1-s1-changeover.js',
+  'scripts/test-tz1-s1-clock.js',
   'scripts/test-tz1-s1-failures.js',
   'scripts/test-tz1-s1-ownership.js',
   'scripts/test-tz1-s3-live.js',

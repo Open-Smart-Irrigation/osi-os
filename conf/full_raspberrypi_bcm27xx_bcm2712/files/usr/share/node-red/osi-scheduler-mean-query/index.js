@@ -11,13 +11,21 @@
 // before. zoneId and cutoffIso are interpolated into the SQL text, so both are
 // checked: a finite number and an ISO-8601 UTC timestamp (the recorded_at
 // format).
+//
+// lastIso (#890) is the newest recorded_at that may count, checked the same
+// way. Later eligible values are left out of those columns and reported as
+// future_points and future_max_recorded_at. Without it there is no upper bound,
+// as in the legacy node that the frozen scheduler oracles run.
 
 const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
-function buildSwtMeanQuery(metric, zoneId, cutoffIso) {
+function buildSwtMeanQuery(metric, zoneId, cutoffIso, lastIso) {
   if (!Number.isFinite(zoneId)) throw new TypeError('zoneId must be a finite number');
   if (typeof cutoffIso !== 'string' || !ISO_UTC.test(cutoffIso)) {
     throw new TypeError('cutoffIso must be an ISO-8601 UTC timestamp');
+  }
+  if (lastIso !== undefined && (typeof lastIso !== 'string' || !ISO_UTC.test(lastIso))) {
+    throw new TypeError('lastIso must be an ISO-8601 UTC timestamp');
   }
 
   // Issue #356: which channel values may drive this legacy threshold
@@ -36,14 +44,26 @@ function buildSwtMeanQuery(metric, zoneId, cutoffIso) {
     rowValue = "CASE WHEN (v1 IS NOT NULL) + (v2 IS NOT NULL) + (v3 IS NOT NULL) = 0 THEN NULL ELSE (COALESCE(v1,0) + COALESCE(v2,0) + COALESCE(v3,0)) * 1.0 / ((v1 IS NOT NULL) + (v2 IS NOT NULL) + (v3 IS NOT NULL)) END";
   }
 
+  let columns = `AVG(row_value) AS mean_kpa,
+    COUNT(row_value) AS n_points,
+    MIN(CASE WHEN row_value IS NOT NULL THEN recorded_at END) AS min_recorded_at,
+    MAX(CASE WHEN row_value IS NOT NULL THEN recorded_at END) AS max_recorded_at`;
+  if (lastIso !== undefined) {
+    const current = `recorded_at <= '${lastIso}'`;
+    const future = `recorded_at > '${lastIso}'`;
+    columns = `AVG(CASE WHEN ${current} THEN row_value END) AS mean_kpa,
+    COUNT(CASE WHEN ${current} THEN row_value END) AS n_points,
+    MIN(CASE WHEN row_value IS NOT NULL AND ${current} THEN recorded_at END) AS min_recorded_at,
+    MAX(CASE WHEN row_value IS NOT NULL AND ${current} THEN recorded_at END) AS max_recorded_at,
+    COUNT(CASE WHEN ${future} THEN row_value END) AS future_points,
+    MAX(CASE WHEN row_value IS NOT NULL AND ${future} THEN recorded_at END) AS future_max_recorded_at`;
+  }
+
   // WATERMARK phase 1 interlock: WATERMARK observations never drive irrigation
   // until phase 3's explicit enable (spec 2026-09-25 section 8).
   return `
   SELECT
-    AVG(row_value) AS mean_kpa,
-    COUNT(row_value) AS n_points,
-    MIN(CASE WHEN row_value IS NOT NULL THEN recorded_at END) AS min_recorded_at,
-    MAX(CASE WHEN row_value IS NOT NULL THEN recorded_at END) AS max_recorded_at
+    ${columns}
   FROM (
     SELECT recorded_at, ${rowValue} AS row_value
     FROM (

@@ -5,6 +5,7 @@
 //
 // "main" is a shipped crontab inject in the same runtime. It is main's
 // behaviour in the process zone. The 12-hour decision at each instant is S2.
+// Clock corrections, where the module departs from main (#890): test-tz1-s1-clock.js.
 //   OSI_X1_NODE_RED=<node-red package> node scripts/test-tz1-s1-changeover.js
 
 const assert = require('node:assert/strict');
@@ -46,17 +47,6 @@ run(__filename, { siblings: true, main: true }, (test) => {
     assert.equal(rig.db.writes.length, 0);
   });
 
-  test('T1_NO_ZONE_SAME_CHECKS_AS_MAIN_OVER_CLOCK_STEPS', async (rig) => {
-    await boot(rig, { now: '2026-07-01T00:00:00Z' });
-    await to(rig, '2026-07-01T05:00:00Z');
-    rig.clock.set('2026-07-01T07:00:00Z'); // forward over 06:00
-    await to(rig, '2026-07-01T07:05:00Z');
-    rig.clock.set('2026-07-01T05:30:00Z'); // and back over it
-    await to(rig, '2026-07-03T12:00:00Z');
-    assert.deepEqual(rig.times(), main(rig));
-    assert.ok(main(rig).length >= 3);
-  });
-
   test('T1_SLOW_BOOT_READ_OVER_0600_RUNS_ONCE', async (rig) => {
     let held = false;
     rig.db.onRead = () => {
@@ -83,7 +73,7 @@ run(__filename, { siblings: true, main: true }, (test) => {
       const due = at('07-01T06:00');
       patch(proto, method, function () {
         const result = original.call(this);
-        if (rig.isOwn(this) && this.nextRun?.toISOString() === due) rig.clock.set(due);
+        if (rig.isOwn(this) && this.nextRun?.toISOString() === due) rig.clock.stall(1);
         return result;
       });
       await boot(rig, { now: '2026-07-01T05:59:59.999Z' });
@@ -92,19 +82,6 @@ run(__filename, { siblings: true, main: true }, (test) => {
       assert.equal(rig.nextRun(), at('07-02T06:00'));
     });
   }
-
-  test('T1_CLOCK_STEPS_OVER_B_AND_BACK', async (rig) => {
-    await boot(rig, { now: '2026-07-01T05:00:00Z', zone: 'Europe/Zurich' });
-    await to(rig, '2026-07-02T03:00:00Z');
-    rig.clock.set('2026-07-02T05:00:00Z'); // forward over B (04:00Z)
-    await to(rig, '2026-07-02T05:02:00Z');
-    assert.equal(rig.times().length, 2, 'B runs once, late');
-    rig.clock.set('2026-07-02T03:30:00Z'); // back before B
-    await to(rig, '2026-07-03T04:00:05Z');
-    assert.equal(rig.times().length, 3, 'B does not repeat');
-    assert.equal(rig.times()[2], at('07-03T04:00'));
-    assert.deepEqual(flagged(rig), [rig.times()[1]], 'the late B keeps the flag');
-  });
 
   // ── T4: section 3 rows ─────────────────────────────────────────────────────
   // The instants are shared with the S2 decision test.

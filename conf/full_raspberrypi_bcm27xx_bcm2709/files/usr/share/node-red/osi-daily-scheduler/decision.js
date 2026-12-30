@@ -1,5 +1,7 @@
 'use strict';
 // X1 preserves UTC-day suppression and event emission before dispatch acceptance.
+const { clockCorrected, CLOCK_TOLERANCE_MS, SOIL_WINDOW_MS } = require('./queries');
+
 function sameLogicalWindow(nowMs, lastTriggeredIso) {
   if (!lastTriggeredIso) return false;
   const t = Date.parse(String(lastTriggeredIso));
@@ -9,6 +11,62 @@ function sameLogicalWindow(nowMs, lastTriggeredIso) {
   return a.getUTCFullYear() === b.getUTCFullYear()
     && a.getUTCMonth() === b.getUTCMonth()
     && a.getUTCDate() === b.getUTCDate();
+}
+
+// #890: is the gateway clock confirmed by this boot's time marker? clockStatus
+// and readRuntimeClock only read. runtimeClockStatus and openClockStatus also
+// write or clear the policy worker's rejection record, so they are not used.
+function bootClockStatus(osiLib, Date) {
+  try {
+    const policy = osiLib.require('osi-irrigation-policy');
+    if (!policy.ok) throw new Error(policy.error);
+    const { bootId, uptime, marker } = policy.value.readRuntimeClock();
+    return policy.value.clockStatus({ bootId, uptime, marker, now: Date.now() });
+  } catch (e) {
+    return { trusted: false, reason: 'clock_untrusted_check_failed: ' + (e && e.message ? e.message : e) };
+  }
+}
+
+const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
+const instantMs = (value) => (ISO_UTC.test(String(value)) ? Date.parse(value) : NaN);
+
+// #890: may this soil decision use its evidence? `pair` is the clock at the
+// query, `row` the mean query's row, `counted` whether it has a mean and `held`
+// whether the same-day or 12-hour rule already covers the last watering.
+// Returns { reason, why, detail } to refuse the decision, or { notes }.
+function checkSoilClock({ pair, row, counted, lastTriggeredAt, held, osiLib, Date }) {
+  const queriedMs = pair ? pair.wallMs : NaN;
+  if (!Number.isFinite(queriedMs) || !Number.isFinite(pair.uptimeMs)) {
+    return { reason: 'soil_data_time_invalid', why: 'the time of the soil query is missing', detail: {} };
+  }
+  const detail = { queried_at: new Date(queriedMs).toISOString() };
+  if (clockCorrected(pair, Date)) {
+    return { reason: 'clock_corrected_during_check', why: 'the gateway clock was corrected during the check', detail };
+  }
+
+  const futurePoints = Number(row.future_points) || 0;
+  const futureTrigger = !held && Date.parse(String(lastTriggeredAt || '')) - queriedMs > CLOCK_TOLERANCE_MS;
+  const notes = [];
+  if (futurePoints > 0 || futureTrigger) {
+    const clock = bootClockStatus(osiLib, Date);
+    if (clock.trusted !== true) {
+      Object.assign(detail, { clock_reason: clock.reason, future_points: futurePoints,
+        future_max_recorded_at: row.future_max_recorded_at || null, last_triggered_at: lastTriggeredAt || null });
+      return futurePoints > 0
+        ? { reason: 'clock_behind_soil_data', why: 'soil readings are later than the unconfirmed gateway clock', detail }
+        : { reason: 'clock_behind_last_watering', why: 'the last watering is later than the unconfirmed gateway clock', detail };
+    }
+    if (futurePoints > 0) notes.push(`ignored ${futurePoints} future soil reading(s), latest ${row.future_max_recorded_at}`);
+    if (futureTrigger) notes.push(`ignored a future last watering, ${lastTriggeredAt}`);
+  }
+
+  // The query bounds recorded_at as text, so check the times themselves.
+  const min = instantMs(row.min_recorded_at);
+  const max = instantMs(row.max_recorded_at);
+  if (counted && !(min >= queriedMs - SOIL_WINDOW_MS && min <= max && max <= queriedMs + CLOCK_TOLERANCE_MS)) {
+    return { reason: 'soil_data_time_invalid', why: 'the reading times are missing, malformed or outside the last hour', detail };
+  }
+  return { notes };
 }
 
 function decide(msg, { env, node, osiLib, crypto, osiDb, global, Date = globalThis.Date } = {}) {
@@ -315,6 +373,34 @@ if (triggerMetric === "DENDRO") {
 
   return [{ payload: cmd, _systemActuation: true, _stregaInternalSource: "scheduler" }, { topic: insertSql }, { topic: updateSql }];
 }
+
+const soilClock = checkSoilClock({
+  pair: msg._soilClock, row: r, counted: Number.isFinite(meanKpa) && nPoints > 0,
+  lastTriggeredAt: zone.last_triggered_at, held: __scheduleDebounce, osiLib, Date
+});
+if (soilClock.reason) {
+  // The event reaches the cloud, so the evidence goes to the local log only.
+  node.warn(`${soilClock.reason}: zone ${zoneId} not watered, ${soilClock.why} ${JSON.stringify(soilClock.detail)}`);
+  const payloadJson = {
+    zone_id: zoneId,
+    action: "SKIP",
+    reason: soilClock.reason,
+    trigger_metric: zone.trigger_metric,
+    threshold_kpa: threshold,
+    n_points: nPoints || 0,
+    valve_deveui: valveOk ? valveDevEui : null,
+    window: { min_recorded_at: r.min_recorded_at || null, max_recorded_at: r.max_recorded_at || null },
+    timestamp: nowIso
+  };
+  const insertSql = `
+    INSERT INTO irrigation_events
+      (user_id, irrigation_zone_id, action, reason, aggregate_kpa, threshold_kpa, duration_minutes, valve_deveui, payload_json)
+    VALUES
+      (${userId}, ${zoneId}, 'SKIP', '${soilClock.reason}', NULL, ${threshold}, ${durationMinutes}, ${valveOk ? `'${escapeSqlString(valveDevEui)}'` : 'NULL'}, '${escapeSqlString(JSON.stringify(payloadJson))}');
+  `.trim();
+  return [null, { topic: insertSql }, null];
+}
+for (const note of soilClock.notes) node.warn(`scheduler: zone ${zoneId} ${note}`);
 
 // If no datapoints, log SKIP
 if (!Number.isFinite(meanKpa) || !Number.isFinite(nPoints) || nPoints <= 0) {
