@@ -54,7 +54,7 @@ const controls = [
   ['#890 no check at the poll', 'clock', '^CLOCK_.*_CORRECTED_AT_', ['(_task ? clockCorrected(_clock) : _rearm)', '(!_task && _rearm)']],
   ['#890 no check after the settings reads', 'clock', '^CLOCK_CORRECTED_DURING_READ', ['if (clockCorrected(_clock)) { acceptCorrectedClock(node, targetMs); targetMs = NaN; }', '']],
   ['#890 no check before the timer send', 'clock', '^CLOCK_CORRECTED_.*BEFORE_THE_SEND', ['if (clockCorrected(_clock)) { _justFired = false; refuse(tsMs); return; }', '']],
-  ['#890 no check before a late run', 'clock', '^CLOCK_CORRECTED_OVER_0600',
+  ['#890 neither check before a late run', 'clock', '^CLOCK_CORRECTED_OVER_0600',
     ['if (clockCorrected(_clock)) { acceptCorrectedClock(node, targetMs); targetMs = NaN; }', ''],
     ['if (clockCorrected(_clock)) { refuse(targetMs); return; }', '']],
   ['#890 correct at 5000 ms', 'clock', '^CLOCK_TOLERANCE', ['clockCorrected } = require(\'./queries\');', '} = require(\'./queries\');\nconst clockCorrected = (pair) => !(Math.abs(clockShiftMs(pair)) < 5000);']],

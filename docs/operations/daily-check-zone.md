@@ -19,8 +19,8 @@ This page is written from the code, its automated tests and calendar arithmetic.
 A gateway without a battery-backed clock can start with an old time and correct it minutes later. The scheduler compares the clock with the process uptime before each check and every 60 seconds. If they differ by more than 5 seconds since the timer was armed or last corrected, the clock was corrected.
 
 - The check that was due is dropped, and the next one is the first 06:00 after the corrected time. The log shows `F-TZ-1: gateway clock corrected by <seconds> s, next check moves to the next 06:00`, then a new armed line.
-- A correction that passes 06:00 skips that day's check. The scheduler does not make it up, so one watering can be missed.
-- Small corrections in the same direction add up, so if their sum passes 5 seconds in the last minute before 06:00, that day's check can be skipped.
+- A correction that passes 06:00 skips that day's check. So does one in the last minute before 06:00, forward or back. The scheduler does not make it up, so one watering can be missed.
+- Small corrections in the same direction add up until their sum passes 5 seconds.
 - A process that was held up over 06:00 while the clock stayed right still makes up the check once.
 - If the dropped check was the first in a new zone, the next check takes its place and the 12-hour rule applies there.
 

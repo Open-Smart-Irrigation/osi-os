@@ -1,7 +1,6 @@
 # Daily irrigation check after a clock correction
 
-Status: active, approved design with approved changes; work in progress until the
-pull request that completes it lands. Code base:
+Status: implemented for 0.9.1. Written against
 `4dc64871b89bf213dc827e747bbc731168ed5262`. Risk class (actuator commands), so
 `docs/engineering-playbook.md` §2 applies.
 
