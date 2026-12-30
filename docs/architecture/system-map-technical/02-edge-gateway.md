@@ -76,8 +76,8 @@ trusted.
 Because application UUIDs differ per installation, device-type discrimination
 happens after MQTT receipt, via `CHIRPSTACK_PROFILE_*` environment variables
 with `deviceProfileName` fallback (catalog in the `osi-config-and-flags`
-skill). A stale `.chirpstack.env` carrying `DEVICE_EUI*` overrides runtime
-identity and must be removed during repair (AGENTS.md, live-deploy rules).
+skill). `DEVICE_EUI*` lines in a stale `.chirpstack.env` do not change the
+runtime identity, but remove them during repair (AGENTS.md, live-deploy rules).
 
 ## Identity and location
 
