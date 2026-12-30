@@ -8,6 +8,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 const { gateway, runPrefix } = require('./lib/deploy-real-prefix');
 
 const CONFIG_REACHED = '# osi-server configuration end';
@@ -35,7 +36,28 @@ test('B1: exactly the retained copies: refused before any change, the tree byte-
     assert.notEqual(r.status, 0, r.stdout + r.stderr);
     assert.doesNotMatch(r.stdout, /CONFIGURATION_REACHED/);
     assert.match(r.stderr, /insufficient disk for a safe schema migration .* plus 0KB in pre-migration copies the prune removes; refusing before any configuration is changed/);
+    const [, need, have] = r.stderr.match(/need ~(\d+)KB, have (\d+)KB/).map(Number);
+    assert.match(r.stderr, new RegExp(`About ${Math.ceil((need - have) / 1024)} MB are missing\\. Save older database copies .* and run the deploy again`));
     assert.deepEqual(g.manifest(), before, 'the gateway-side tree is byte-identical');
+  } finally { g.cleanup(); }
+});
+
+// A failed migration writes a third copy beside the database before it replaces
+// it (scripts/migrate-cli.js), after the deploy's copy and the runner's own.
+test('B1: room for two copies of the database is not enough: refused before any change', () => {
+  const g = gateway({ layout: 'linked' });
+  try {
+    const db = new DatabaseSync(g.db);
+    db.exec('CREATE TABLE pad (b BLOB); INSERT INTO pad VALUES (zeroblob(83886080)); PRAGMA wal_checkpoint(TRUNCATE);');
+    db.close();
+    const dbKb = Math.ceil(fs.statSync(g.db).size / 1024);
+    g.setCapacityKb(g.usedKb() + Math.round(2.5 * dbKb) + 40 * MB);
+    const r = runPrefix(g, CONFIG_REACHED, 'echo CONFIGURATION_REACHED', { MIGRATE_MIN_FREE_MARGIN_MB: '40' });
+    assert.notEqual(r.status, 0, r.stdout + r.stderr);
+    assert.doesNotMatch(r.stdout, /CONFIGURATION_REACHED/);
+    const [, need, have] = r.stderr.match(/need ~(\d+)KB, have (\d+)KB/).map(Number);
+    assert.equal(need, 3 * dbKb + 40 * MB);
+    assert.ok(have > 2 * dbKb + 40 * MB, `two copies would have fitted: ${have}KB`);
   } finally { g.cleanup(); }
 });
 

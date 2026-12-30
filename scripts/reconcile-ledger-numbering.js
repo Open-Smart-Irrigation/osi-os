@@ -81,7 +81,7 @@ const { syncFingerprints, readStoredFingerprints, sortFps } = require('../lib/os
 const { computeFingerprints } = require('../lib/osi-migrate/fingerprints');
 const { snapshotSchema, compareSchemas } = require('./semantic-schema-compare');
 const { buildReference } = require('./baseline-existing-db');
-const { offDeviceBackup, restoreByteImage } = require('./migrate-cli');
+const { offDeviceBackup, restoreByteImage, restoreFailedError } = require('./migrate-cli');
 
 const REPO = path.resolve(__dirname, '..');
 const DEFAULT_MIGRATIONS_DIR = path.join(REPO, 'database/migrations/ordered');
@@ -548,9 +548,9 @@ async function runReconcile({
     const check = await verifyReconciliationConsistency(runner, { migrationsDir, corpus: mainIndex.corpus });
     if (!check.ok) {
       log(`[reconcile] post-apply consistency self-check FAILED: ${check.reason}`);
-      const restored = restoreByteImage(dbPath, backupPath);
-      if (!restored) {
-        throw new Error(`reconciliation apply failed the consistency self-check AND restore integrity_check failed; backup at ${backupPath}`);
+      const restore = restoreByteImage(dbPath, backupPath);
+      if (!restore.ok) {
+        throw restoreFailedError('reconciliation apply failed the consistency self-check', backupPath, restore);
       }
       const e = new Error(`reconciliation applied but the post-apply consistency self-check failed; DB restored from ${backupPath}: ${check.reason}`);
       e.restored = true;
@@ -623,9 +623,9 @@ async function clearRepairRequired({
   await syncFingerprints(runner);
   const check = await verifyReconciliationConsistency(runner, { migrationsDir, corpus: mainIndex.corpus });
   if (!check.ok) {
-    const restored = restoreByteImage(dbPath, backupPath);
-    if (!restored) {
-      throw new Error(`clear-repair-required failed the consistency self-check AND restore integrity_check failed; backup at ${backupPath}`);
+    const restore = restoreByteImage(dbPath, backupPath);
+    if (!restore.ok) {
+      throw restoreFailedError('clear-repair-required failed the consistency self-check', backupPath, restore);
     }
     throw new Error(`clear-repair-required applied but the post-apply consistency self-check failed; DB restored from ${backupPath}: ${check.reason}`);
   }
@@ -676,7 +676,7 @@ async function main() {
 }
 
 if (require.main === module) {
-  main().catch((e) => { console.error(`[reconcile] FAILED: ${e.message}`); process.exit(2); });
+  main().catch((e) => { console.error(`[reconcile] FAILED: ${e.message}`); process.exit(e && e.code === 3 ? 3 : 2); });
 }
 
 module.exports = {

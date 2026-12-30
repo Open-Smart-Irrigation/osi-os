@@ -946,3 +946,98 @@ test('main-numbered device: reconcile is an all-match no-op report (fast path pr
   assert.equal(res.summary.remapHeaderStripped, 0);
   assert.ok(fs.readFileSync(db).equals(before));
 });
+
+// --- #872: both reconciliation restore callers ---------------------------
+// The self-check fails through a synthetic trigger that sets the remapped
+// (or cleared) row back to repair_required, so each caller restores its
+// persistent backup. The failed image and the backup differ by that row.
+const restoreFault = require('./helpers/restore-fault-fixture');
+
+async function reconcileWithFailingSelfCheck(root) {
+  const dir = tinyMainDir(root);
+  const baseOnly = path.join(root, 'base-only');
+  fs.mkdirSync(baseOnly);
+  writeMigration(baseOnly, '0001__base.sql', '-- risk: additive\nCREATE TABLE t (id INTEGER PRIMARY KEY);\n');
+  const db = path.join(root, 'live', 'farming.db');
+  fs.mkdirSync(path.dirname(db));
+  await bootstrapFresh(cliRunner(db), { migrationsDir: baseOnly, appVersion: 'test' });
+  const widget = loadMigrations(dir).find((m) => m.name === '0002__widget.sql');
+  await cliRunner(db).exec(`
+    CREATE TABLE widget (id INTEGER PRIMARY KEY, name TEXT);
+    INSERT INTO schema_migrations (version, name, checksum, status) VALUES (30, '0030__widget.sql', '${widget.checksum}', 'applied');
+    CREATE TRIGGER wedge_remapped_row AFTER INSERT ON schema_migrations WHEN NEW.version = 2
+    BEGIN UPDATE schema_migrations SET status = 'repair_required' WHERE version = 2; END;
+  `);
+  restoreFault.plantSidecars(db);
+  const backupDir = path.join(root, 'backups');
+  return {
+    db, backupDir,
+    run: () => runReconcile({ dbPath: db, migrationsDir: dir, fixturesDir: path.join(root, 'no-fixtures'), apply: true, writersStopped: true, backupDir, log: () => {} }),
+    cli: [db, '--migrations-dir', dir, '--fixtures-dir', path.join(root, 'no-fixtures'), '--backup-dir', backupDir, '--apply'],
+  };
+}
+
+async function clearWithFailingSelfCheck(root) {
+  const dir = tinyMainDir(root);
+  const db = path.join(root, 'live', 'farming.db');
+  fs.mkdirSync(path.dirname(db));
+  await bootstrapFresh(cliRunner(db), { migrationsDir: dir, appVersion: 'test' });
+  await cliRunner(db).exec(`
+    UPDATE schema_migrations SET status = 'repair_required', error = 'synthetic' WHERE version = 2;
+    CREATE TRIGGER keep_wedged AFTER UPDATE OF status ON schema_migrations WHEN NEW.version = 2 AND NEW.status = 'applied'
+    BEGIN UPDATE schema_migrations SET status = 'repair_required' WHERE version = 2; END;
+  `);
+  restoreFault.plantSidecars(db);
+  const backupDir = path.join(root, 'backups');
+  return {
+    db, backupDir,
+    run: () => clearRepairRequired({ dbPath: db, migrationsDir: dir, backupDir, writersStopped: true, log: () => {} }),
+    cli: [db, '--clear-repair-required', '--migrations-dir', dir, '--backup-dir', backupDir],
+  };
+}
+
+const RESTORE_CALLERS = {
+  'runReconcile --apply (reconcile-ledger-numbering.js:551)': reconcileWithFailingSelfCheck,
+  'clearRepairRequired (reconcile-ledger-numbering.js:626)': clearWithFailingSelfCheck,
+};
+
+for (const [caller, build] of Object.entries(RESTORE_CALLERS)) {
+  test(`#872 ${caller}: a failed self-check restores the backup bytes and leaves no failed-image sidecar`, async () => {
+    const fx = await build(scratch());
+    const error = await fx.run().then(() => null, (e) => e);
+    assert.ok(error, 'the self-check fails');
+    const backup = restoreFault.premigrateBackup(fx.backupDir);
+    assert.match(error.message, /DB restored from/);
+    assert.equal(restoreFault.sha(fx.db), restoreFault.sha(backup), 'database bytes equal the backup');
+    for (const suffix of restoreFault.SIDECARS) assert.equal(fs.existsSync(fx.db + suffix), false, `${suffix} of the failed image is gone`);
+    assert.equal((await cliRunner(fx.db).all('PRAGMA integrity_check'))[0].integrity_check, 'ok');
+  });
+
+  for (const kind of ['enospc', 'corrupt']) {
+    test(`#872 ${caller}: a restore whose staging copy fails (${kind}) leaves the failed database, its sidecars and the backup unchanged and names the backup`, async () => {
+      const fx = await build(scratch());
+      const fault = restoreFault.injectRestoreFault(fx.db, fx.backupDir, kind);
+      let error;
+      try {
+        error = await fx.run().then(() => null, (e) => e);
+      } finally {
+        fault.restore();
+      }
+      assert.ok(fault.state.fired > 0, 'the restore copied from the backup');
+      const backup = restoreFault.premigrateBackup(fx.backupDir);
+      assert.ok(error, 'the run fails');
+      assert.ok(error.message.includes(`backup at ${backup}`), error.message);
+      assert.deepEqual(restoreFault.familyState(fx.db), fault.state.before, 'database and sidecars as the failed apply left them');
+      assert.equal(restoreFault.sha(backup), fault.state.backupSha, 'backup unchanged');
+      assert.deepEqual(restoreFault.strayBeside(fx.db), [], 'no staging copy left beside the database');
+    });
+  }
+
+  for (const kind of ['writer', 'publish']) {
+    test(`#872 CLI ${caller}: a restore that fails (${kind}) exits 3 and names the backup and the first step`, async () => {
+      const fx = await build(scratch());
+      const run = restoreFault.cliWithRestoreFault(path.join(__dirname, 'reconcile-ledger-numbering.js'), fx.cli, fx.db, kind);
+      restoreFault.assertCliRestoreFailure(run, { db: fx.db, backup: restoreFault.premigrateBackup(fx.backupDir), kind });
+    });
+  }
+}

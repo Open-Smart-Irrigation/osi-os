@@ -96,7 +96,7 @@ test('deploy migration wiring self-heal prunes and disk-preflights before stoppi
   );
   const dbBytesIdx = indexOf('db_bytes=$(ls -ln "$DB_PATH" | awk \'{print $5}\')');
   const availKbIdx = indexOf('avail_kb=$(df -k "$backup_dir" | tail -1 | awk \'{print $(NF-2)}\')');
-  const reqKbIdx = indexOf('req_kb=$(( 2 * db_kb + margin_mb * 1024 ))');
+  const reqKbIdx = indexOf('req_kb=$(( 3 * db_kb + margin_mb * 1024 ))');
   const errorIdx = indexOf('ERROR: insufficient disk for a safe schema migration');
   const restartFlagIdx = indexOf('node_red_restart_needed=1');
   const stopIdx = indexOf('/etc/init.d/node-red stop');
@@ -147,11 +147,31 @@ test('deploy migration wiring uses persistent backup path and lifecycle-aware cl
   const migrationCallIdx = indexOf('run_schema_migration || exit 1');
   assert.ok(quiesceIdx < migrationCallIdx, 'identityd quiescence must precede schema migration');
 
+  const holdFnStart = indexOf('hold_failed_restore() {');
+  const holdFnEnd = deploy.indexOf('\n}\n', holdFnStart);
+  assert.ok(holdFnEnd > holdFnStart, 'hold_failed_restore must have a column-0 closing brace');
+  const holdFnBlock = deploy.slice(holdFnStart, holdFnEnd + 3);
+  assert.match(holdFnBlock, /prove_hold_stops/);
+  assert.match(holdFnBlock, /RECONCILE_PLANNED_SCHEMA=""/);
+  assert.match(holdFnBlock, /node_red_restart_needed=0/);
+  assert.match(holdFnBlock, /identityd_deploy_state="fatal_hold"/);
+  assert.match(holdFnBlock, /was refused or failed its integrity check or publication/);
+  assert.doesNotMatch(holdFnBlock, /restart_node_red/);
+  assert.doesNotMatch(holdFnBlock, /restore_identityd_prior_state/);
+  assert.doesNotMatch(holdFnBlock, /identityd_service start/);
+
+  const reconcileRc3Start = indexOf('if [ "$reconcile_rc" = "3" ]; then');
+  const reconcileRc3End = indexOf('echo "ERROR: ledger numbering reconciliation refused or failed; aborting schema migration"');
+  const reconcileRc3Block = deploy.slice(reconcileRc3Start, reconcileRc3End);
+  assert.match(reconcileRc3Block, /hold_failed_restore "ledger numbering reconciliation"/);
+  assert.doesNotMatch(reconcileRc3Block, /restart_node_red/);
+  assert.doesNotMatch(reconcileRc3Block, /restore_identityd_prior_state/);
+  assert.doesNotMatch(reconcileRc3Block, /identityd_service start/);
+
   const rc3Start = indexOf('if [ "$migration_rc" = "3" ]; then');
   const rc3End = indexOf('echo "ERROR: schema migration failed; Node-RED will be restarted before deploy exits"');
   const rc3Block = deploy.slice(rc3Start, rc3End);
-  assert.match(rc3Block, /node_red_restart_needed=0/);
-  assert.match(rc3Block, /identityd_deploy_state="fatal_hold"/);
+  assert.match(rc3Block, /hold_failed_restore "migration"/);
   assert.doesNotMatch(rc3Block, /restart_node_red/);
   assert.doesNotMatch(rc3Block, /restore_identityd_prior_state/);
   assert.doesNotMatch(rc3Block, /identityd_service start/);
@@ -420,7 +440,7 @@ test('deploy migration wiring: the disk preflight counts and names earlier datab
     fs.writeFileSync(`${db}.bak-2026-11-12T00-00-00-000Z`, Buffer.alloc(10 * 1024));
     const bin = path.join(dir, 'bin');
     fs.mkdirSync(bin);
-    // df reports less than twice the database plus the margin.
+    // df reports less than three times the database plus the margin.
     fs.writeFileSync(path.join(bin, 'df'), '#!/bin/sh\necho "Filesystem 1K-blocks Used Available Use% Mounted"\necho "/dev/x 100 50 50 50% /data"\n', { mode: 0o755 });
     // One payload an earlier deploy staged and never switched to (R3, item 4).
     const stub = 'swap_call() { [ "$1" = staleStageSizes ] && echo "20261101T000000Z 30"; }';

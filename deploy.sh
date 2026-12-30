@@ -2755,6 +2755,21 @@ prove_hold_stops() {
     return "$phs_rc"
 }
 
+# A failed reconciliation or migration whose pre-migration restore was refused
+# or failed its integrity check or publication leaves the database in an
+# operator-only state. Hold both services stopped and record the operator
+# remedy before deploy_exit_handler runs so restore_as_found and identityd
+# restoration never restart against it.
+hold_failed_restore() {
+    node_red_restart_needed=0 identityd_deploy_state="fatal_hold" RECONCILE_PLANNED_SCHEMA=""
+    hfr_op="${1:-migration}"
+    hfr_backup_dir="${backup_dir:-/data/backups/migrate}"
+    swap_call writePayloadState "${PRE_STOP_ACTIVE:-}" held "the ${hfr_op} failed and the restore of its pre-migration copy was refused or failed its integrity check or publication; the database needs an operator before anything starts: check it, and restore the pre-migration copy kept in ${hfr_backup_dir} (see the deploy log). Steps: docs/operations/damaged-farm-database.md, sections 2, 3, 4(a), 5 and 6" deploy.sh >/dev/null 2>&1 || true
+    printf '%s\n' "HELD: Node-RED stopped. The ${hfr_op} failed and the restore of its pre-migration copy was refused or failed its integrity check or publication. Check the database, and restore the pre-migration copy kept in ${hfr_backup_dir} (see the deploy log). Steps: docs/operations/damaged-farm-database.md, sections 2, 3, 4(a), 5 and 6." > "${DEPLOY_HELD_FILE:-${SWAP_ROOT:-/srv/node-red}/DEPLOY-HELD}" 2>/dev/null || true
+    prove_hold_stops || echo "ERROR: a stop this hold relies on could not be proven again; inspect Node-RED and identityd before anything else" >&2
+    echo "ERROR: ${hfr_op} failed and backup restore was refused or failed its integrity check or publication; leaving Node-RED and identityd stopped" >&2
+}
+
 # Item 3 (#636): before migrate-cli runs, the candidate's directory records
 # the ledger the migration will produce and the one it starts from. A boot
 # after a cut decides from the database's actual ledger (node-red.init,
@@ -3340,7 +3355,9 @@ run_schema_migration() {
     avail_kb=$(df -k "$backup_dir" | tail -1 | awk '{print $(NF-2)}')
     db_kb=$(( (db_bytes + 1023) / 1024 ))
     margin_mb="${MIGRATE_MIN_FREE_MARGIN_MB:-128}"
-    req_kb=$(( 2 * db_kb + margin_mb * 1024 ))
+    # The copy taken here, the runner's own copy, and the one a restore writes
+    # beside the database when the migration fails.
+    req_kb=$(( 3 * db_kb + margin_mb * 1024 ))
     case "$avail_kb" in
         ''|*[!0-9]*)
             echo "WARNING: could not parse available disk space for $backup_dir; proceeding without a disk preflight gate" >&2
@@ -3366,7 +3383,7 @@ run_schema_migration() {
                 copies="$copies $(printf '%s\n' "$stale_list" | awk -v root="$PAYLOADS_ROOT" '{ printf "%s/%s ", root, $1 }')"
                 copies_kb=$((copies_kb + stale_kb))
             fi
-            echo "Disk: need ~${req_kb}KB (twice the database plus ${margin_mb}MB) on $backup_dir, have ${avail_kb}KB; earlier database copies and staged payloads take ${copies_kb}KB"
+            echo "Disk: need ~${req_kb}KB (three times the database plus ${margin_mb}MB) on $backup_dir, have ${avail_kb}KB; earlier database copies and staged payloads take ${copies_kb}KB"
             if [ "$avail_kb" -lt "$req_kb" ]; then
                 echo "ERROR: insufficient disk for a safe schema migration on $backup_dir: need ~${req_kb}KB, have ${avail_kb}KB" >&2
                 if [ -n "$copies" ]; then
@@ -3501,13 +3518,20 @@ run_schema_migration() {
             # before the first migration commits.
             RECONCILE_PLANNED_SCHEMA="$TMP_DIR/reconcile-planned-schema"
             rm -f "$RECONCILE_PLANNED_SCHEMA"
-            if ! node "$TMP_DIR/scripts/reconcile-ledger-numbering.js" "$DB_PATH" \
+            if node "$TMP_DIR/scripts/reconcile-ledger-numbering.js" "$DB_PATH" \
                 --migrations-dir "$migrations_dir" \
                 --fixtures-dir "$TMP_DIR/scripts/fixtures/lineages" \
                 --backup-dir "$backup_dir" \
                 --planned-schema-out "$RECONCILE_PLANNED_SCHEMA" \
                 --apply
             then
+                :
+            else
+                reconcile_rc=$?
+                if [ "$reconcile_rc" = "3" ]; then
+                    hold_failed_restore "ledger numbering reconciliation"
+                    return 1
+                fi
                 echo "ERROR: ledger numbering reconciliation refused or failed; aborting schema migration" >&2
                 return 1
             fi
@@ -3630,19 +3654,15 @@ process.stdout.write(String(applied.length));
         return 0
     else
         migration_rc=$?
-        cat "$migration_output"
     fi
     # schema decision end
 
     if [ "$migration_rc" = "3" ]; then
-        printf '%s\n' "HELD: Node-RED stopped. The migration failed and the restore of its pre-migration copy failed its integrity check. Check the database, and restore the pre-migration copy kept in ${backup_dir:-/data/backups/migrate} (see the deploy log)." > "${DEPLOY_HELD_FILE:-${SWAP_ROOT:-/srv/node-red}/DEPLOY-HELD}" 2>/dev/null || true
-        swap_call writePayloadState "${PRE_STOP_ACTIVE:-}" held "the migration failed and the restore of its pre-migration copy failed its integrity check; the database needs an operator before anything starts: check it, and restore the pre-migration copy kept in ${backup_dir:-/data/backups/migrate} (see the deploy log)" deploy.sh >/dev/null 2>&1 || true
-        prove_hold_stops || echo "ERROR: a stop this hold relies on could not be proven again; inspect Node-RED and identityd before anything else" >&2
-        node_red_restart_needed=0
-        identityd_deploy_state="fatal_hold"
-        echo "ERROR: migration failed and backup restore integrity check failed; leaving Node-RED and identityd stopped" >&2
+        hold_failed_restore "migration"
+        cat "$migration_output"
         return 1
     fi
+    cat "$migration_output"
     echo "ERROR: schema migration failed; Node-RED will be restarted before deploy exits" >&2
     return 1
 }
@@ -3706,7 +3726,7 @@ early_disk_check() {
     for edc_file in "$DB_PATH" "$DB_PATH-wal"; do
         [ -e "$edc_file" ] && edc_db_kb=$((edc_db_kb + ($(ls -ln "$edc_file" | awk '{print $5}') + 1023) / 1024))
     done
-    edc_need_kb=$((2 * edc_db_kb + ${MIGRATE_MIN_FREE_MARGIN_MB:-128} * 1024))
+    edc_need_kb=$((3 * edc_db_kb + ${MIGRATE_MIN_FREE_MARGIN_MB:-128} * 1024))
     edc_free_kb=0
     [ -z "${migrations_dir:-}" ] || edc_free_kb="$(node "$TMP_DIR/scripts/migrate-cli.js" "$DB_PATH" --backup-dir "$edc_backup" --migrations-dir "$migrations_dir" --prune-plan 2>/dev/null || echo 0)"
     case "$edc_free_kb" in ''|*[!0-9]*) edc_free_kb=0 ;; esac
@@ -3716,6 +3736,7 @@ early_disk_check() {
     esac
     if [ $((edc_avail_kb + edc_free_kb)) -lt "$edc_need_kb" ]; then
         echo "ERROR: insufficient disk for a safe schema migration on $edc_backup: need ~${edc_need_kb}KB, have ${edc_avail_kb}KB plus ${edc_free_kb}KB in pre-migration copies the prune removes; refusing before any configuration is changed" >&2
+        echo "About $(((edc_need_kb - edc_avail_kb - edc_free_kb + 1023) / 1024)) MB are missing. Save older database copies ($DB_PATH.bak-*, /data/db/backups/*) on another computer, remove them here and run the deploy again" >&2
         return 1
     fi
 }

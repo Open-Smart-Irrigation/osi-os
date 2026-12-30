@@ -655,8 +655,9 @@ ${options.realRunner ? shellFunction('fetch_migration_runner') : `fetch_migratio
     migrations_dir="$REPO_ROOT/database/migrations/ordered"
     # The reconcile probe requires the loader from the deploy staging root,
     # where the real fetch_migration_runner places it.
-    mkdir -p "$TMP_DIR/lib/osi-migrate" || return 1
+    mkdir -p "$TMP_DIR/lib/osi-migrate" "$TMP_DIR/scripts" || return 1
     cp "$REPO_ROOT/lib/osi-migrate/migration-manifest.js" "$REPO_ROOT/lib/osi-migrate/migrations-loader.js" "$TMP_DIR/lib/osi-migrate/" || return 1
+    cp "$REPO_ROOT/scripts/deploy-runner-checksums.json" "$TMP_DIR/scripts/" || return 1
     MIGRATION_RUNNER_AVAILABLE=1
 }`}
 ${migration}
@@ -753,6 +754,23 @@ case "$1" in
       echo '[migrate] applied: []'
     fi
     exit 0 ;;
+  *reconcile-ledger-numbering.js)
+    if [ -n "\${HARNESS_RECONCILE_RC:-}" ]; then
+      if [ "\${HARNESS_RECONCILE_PLANNED:-0}" = 1 ]; then
+        db="$2"
+        planned=""
+        prev=""
+        for arg in "$@"; do
+          if [ "$prev" = "--planned-schema-out" ]; then planned="$arg"; break; fi
+          prev="$arg"
+        done
+        sqlite3 "$db" "UPDATE schema_migrations SET version = 24, checksum = 'renumbered' WHERE version = 22;" || exit 1
+        [ -z "$planned" ] || printf '%s\\n' "24|12:old,24:renumbered" > "$planned"
+      fi
+      echo "[reconcile] injected failure rc=$HARNESS_RECONCILE_RC" >&2
+      exit "$HARNESS_RECONCILE_RC"
+    fi
+    exec ${shellQuote(process.execPath)} "$@" ;;
   *verify-head-cli.js) exit 0 ;;
   *) exec ${shellQuote(process.execPath)} "$@" ;;
 esac
@@ -780,6 +798,8 @@ function runActivationHarness(root, inject, env = {}, options = {}) {
     identityd: read('identityd.state'),
     nodeRedLog: read('node-red.log') || '',
     nodeRedBoot: read('node-red.boot'),
+    deployHeld: read('DEPLOY-HELD'),
+    payloadState: require(SWAP_JS).readPayloadState(root),
     bootHold: fs.existsSync(path.join(root, 'node-red', '.osi-command-ledger-boot-hold')),
     holdMarker: read('node-red/.osi-command-ledger-hold'),
     restoreLeftovers: ['osi-command-ledger', 'osi-watermark-binding'].flatMap((dir) => {
@@ -991,9 +1011,11 @@ test('a failed migration whose restore also failed proves both stops and reports
   withActivationRoot((root) => {
     const result = runActivationHarness(root, ':', { HARNESS_MIGRATION_RC: '3', DEPLOY_OUTCOME_FILE: path.join(root, 'outcome') });
     assert.notEqual(result.status, 0, harnessOutput(result));
-    assert.match(result.stderr, /migration failed and backup restore integrity check failed; leaving Node-RED and identityd stopped/, harnessOutput(result));
+    assert.match(result.stderr, /migration failed and backup restore was refused or failed its integrity check or publication; leaving Node-RED and identityd stopped/, harnessOutput(result));
     assert.equal(result.nodeRed, '0');
     assert.equal(result.identityd, '0');
+    assert.equal(result.payloadState && result.payloadState.state, 'held');
+    assert.match(result.deployHeld || '', /The migration failed and the restore of its pre-migration copy was refused or failed its integrity check or publication\./);
     const outcome = readOutcome(root);
     assert.match(outcome, /^verdict=hold$/m, harnessOutput(result) + outcome);
     assert.match(outcome, /^reason_code=services_held$/m);
@@ -1012,6 +1034,101 @@ test('a hold whose Node-RED stop cannot be proven again reports incomplete-recov
     assert.match(outcome, /^verdict=incomplete-recovery$/m, harnessOutput(result) + outcome);
     assert.match(outcome, /^service_state=unknown$/m);
   });
+});
+
+for (const operation of ['migration', 'reconciliation']) {
+  test(`#872: TERM during ${operation} restore hold keeps both services stopped`, () => {
+    withActivationRoot((root) => {
+      const result = runActivationHarness(root,
+        'prove_hold_stops() { echo interrupted-in-hold >&2; kill -TERM "$$"; }',
+        operation === 'migration' ? { HARNESS_MIGRATION_RC: '3' } : {
+          HARNESS_FOREIGN_ROW: '1',
+          HARNESS_RECONCILE_RC: '3',
+          HARNESS_RECONCILE_PLANNED: '1',
+        });
+      assert.match(result.stderr, /interrupted-in-hold/, harnessOutput(result));
+      assert.equal(result.status, 143, harnessOutput(result));
+      assert.doesNotMatch(result.stderr, /runs again as this deploy found it/, harnessOutput(result));
+      assert.doesNotMatch(result.nodeRedLog, /\b(start|restart)\b/, harnessOutput(result));
+      assert.equal(result.nodeRed, '0', harnessOutput(result));
+      assert.equal(result.identityd, '0', harnessOutput(result));
+      assert.equal(result.payloadState && result.payloadState.state, 'held', harnessOutput(result));
+    });
+  });
+}
+
+test('#872: reconcile exit 3 under planned ledger holds Node-RED and identityd stopped without restore_as_found restart', () => {
+  withActivationRoot((root) => {
+    const result = runActivationHarness(root, ':', {
+      HARNESS_FOREIGN_ROW: '1',
+      HARNESS_RECONCILE_RC: '3',
+      HARNESS_RECONCILE_PLANNED: '1',
+      DEPLOY_OUTCOME_FILE: path.join(root, 'outcome'),
+    });
+    assert.notEqual(result.status, 0, harnessOutput(result));
+    assert.match(result.stdout, /Foreign-numbered schema_migrations ledger detected/, harnessOutput(result));
+    assert.doesNotMatch(result.stderr, /renumbered ledger rows only/, harnessOutput(result));
+    assert.doesNotMatch(result.stderr, /runs again as this deploy found it/, harnessOutput(result));
+    assert.match(result.stderr, /ledger numbering reconciliation failed and backup restore was refused or failed its integrity check or publication; leaving Node-RED and identityd stopped/, harnessOutput(result));
+    assert.equal(result.nodeRed, '0', harnessOutput(result));
+    assert.match(result.nodeRedLog, /\bstop\b/, harnessOutput(result));
+    assert.doesNotMatch(result.nodeRedLog, /\b(start|restart)\b/, harnessOutput(result));
+    assert.equal(result.identityd, '0', harnessOutput(result));
+    assert.equal(result.payloadState && result.payloadState.state, 'held', harnessOutput(result));
+    assert.match(result.payloadState.reason || '', /ledger numbering reconciliation failed and the restore of its pre-migration copy was refused or failed its integrity check or publication/);
+    assert.match(result.deployHeld || '', /HELD: Node-RED stopped\. The ledger numbering reconciliation failed and the restore of its pre-migration copy was refused or failed its integrity check or publication\. Check the database, and restore the pre-migration copy kept in /);
+    assert.doesNotMatch(result.deployHeld || '', /run the deploy again/);
+    const outcome = readOutcome(root);
+    assert.match(outcome, /^verdict=hold$/m, harnessOutput(result) + outcome);
+    assert.match(outcome, /^reason_code=services_held$/m);
+    assert.match(outcome, /^service_state=stopped$/m);
+    assert.match(outcome, /^identityd_state=stopped$/m);
+  });
+});
+
+test('#872: reconcile exit 3 whose Node-RED stop cannot be proven again reports incomplete-recovery', () => {
+  withActivationRoot((root) => {
+    const result = runActivationHarness(root,
+      'wait_for_node_red_stop() { [ -z "${HARNESS_STOPPED_ONCE:-}" ] || return 1; HARNESS_STOPPED_ONCE=1; }',
+      {
+        HARNESS_FOREIGN_ROW: '1',
+        HARNESS_RECONCILE_RC: '3',
+        HARNESS_RECONCILE_PLANNED: '1',
+        DEPLOY_OUTCOME_FILE: path.join(root, 'outcome'),
+      });
+    assert.notEqual(result.status, 0, harnessOutput(result));
+    assert.doesNotMatch(result.nodeRedLog, /\b(start|restart)\b/, harnessOutput(result));
+    const outcome = readOutcome(root);
+    assert.match(outcome, /^verdict=incomplete-recovery$/m, harnessOutput(result) + outcome);
+    assert.match(outcome, /^service_state=unknown$/m);
+  });
+});
+
+test('#872: ordinary reconcile exit 2 and non-3 exits preserve restore_as_found and restart services', () => {
+  for (const [rc, planned, label] of [
+    ['2', '0', 'exit 2 after clean restore'],
+    ['2', '1', 'exit 2 under planned ledger'],
+    ['1', '0', 'exit 1 refusal'],
+  ]) {
+    withActivationRoot((root) => {
+      const result = runActivationHarness(root, ':', {
+        HARNESS_FOREIGN_ROW: '1',
+        HARNESS_RECONCILE_RC: rc,
+        HARNESS_RECONCILE_PLANNED: planned,
+        DEPLOY_OUTCOME_FILE: path.join(root, 'outcome'),
+      });
+      assert.notEqual(result.status, 0, `${label}\n${harnessOutput(result)}`);
+      assert.match(result.stderr, /ERROR: ledger numbering reconciliation refused or failed; aborting schema migration/, `${label}\n${harnessOutput(result)}`);
+      assert.match(result.stderr, /runs again as this deploy found it/, `${label}\n${harnessOutput(result)}`);
+      assert.equal(result.nodeRed, '1', `${label}\n${harnessOutput(result)}`);
+      assert.match(result.nodeRedLog, /\brestart\b/, `${label}\n${harnessOutput(result)}`);
+      assert.equal(result.identityd, '1', `${label}\n${harnessOutput(result)}`);
+      assert.equal(result.deployHeld, null, `${label}\n${harnessOutput(result)}`);
+      assert.notEqual(result.payloadState && result.payloadState.state, 'held', `${label}\n${harnessOutput(result)}`);
+      const outcome = readOutcome(root);
+      assert.match(outcome, /^verdict=refused$/m, `${label}\n${harnessOutput(result)}${outcome}`);
+    });
+  }
 });
 
 test('staging returns failure from inside a condition when a fetch fails', () => {

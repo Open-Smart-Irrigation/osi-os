@@ -98,6 +98,19 @@ function linksTo(link, via) {
     path.resolve(path.dirname(link), fs.readlinkSync(link)) === via);
 }
 
+// Puts a rename or removal in <dir> on storage (#873). A renamed link is on
+// storage only once its directory is synced, so what it replaced is removed
+// after this call, never before. Throws on failure; the caller then removes
+// nothing.
+function syncDirectory(dir) {
+  const fd = fs.openSync(dir, 'r');
+  try {
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 // Points payloads/active at <stamp> with one rename.
 function pointActive(root, stamp) {
   const link = activeLink(root);
@@ -106,6 +119,7 @@ function pointActive(root, stamp) {
     fs.rmSync(tmp, { force: true });
     fs.symlinkSync(stamp, tmp);
     fs.renameSync(tmp, link);
+    syncDirectory(payloadsRoot(root));
   } catch (error) {
     fs.rmSync(tmp, { force: true });
     throw new Error(`payload switch to ${stamp}: ${error.message}`);
@@ -417,6 +431,11 @@ function atomicSymlink(link, target, label, { keepBackup = false, replaceable = 
       backup = null;
       throw error;
     }
+    // The link is on storage before what it replaced goes (#873). If the
+    // sync fails, the catch below renames a regular-file backup back over the
+    // link, while a directory backup cannot replace a link (ENOTDIR) and stays
+    // beside it for resumeInterruptedSwitch().
+    syncDirectory(parent);
     if (removing) fs.rmSync(removing, { force: true });
     if (backup && !keepBackup) discardBackup(backup);
   } catch (error) {
@@ -966,6 +985,10 @@ function resumeInterruptedSwitch(root, guiRoot) {
           lines.push(`WARN: an interrupted switch was removing ${path.basename(link)} (its marker is empty); finished the removal`);
         }
       }
+      // Whatever now stands at <link> (and payloads/active if it resolves
+      // through it) is on storage before the removal marker goes (#873).
+      syncDirectory(path.dirname(link));
+      if (lstatOrNull(activeLink(root))) syncDirectory(payloadsRoot(root));
       fs.rmSync(removing, { force: true });
     } else if (guiRoot && link === guiLink(guiRoot) && partlyRemovedImageGui(root, link)) {
       // No marker, but the image-layer GUI directory lacks files the image
@@ -974,10 +997,21 @@ function resumeInterruptedSwitch(root, guiRoot) {
       fs.rmSync(link, { recursive: true, force: true });
       lines.push(`WARN: ${path.basename(link)} was partly removed by an interrupted switch (no marker); finished the removal`);
     }
-    if (!lstatOrNull(link) && aside.length) {
+    const linkStat = lstatOrNull(link);
+    const dangling = Boolean(linkStat && linkStat.isSymbolicLink() && !statOrNull(link));
+    let restored = false;
+    if ((!linkStat || dangling) && aside.length) {
+      if (dangling && isDirectory(aside[0])) fs.rmSync(link, { force: true });
       fs.renameSync(aside[0], link);
-      lines.push(`WARN: an interrupted switch left ${path.basename(link)} at ${path.basename(aside[0])}; moved it back`);
+      lines.push(`WARN: an interrupted switch left ${path.basename(link)} ${dangling ? 'dangling with its copy ' : ''}at ${path.basename(aside[0])}; moved it back`);
       aside.shift();
+      restored = true;
+    }
+    if (restored || aside.length) {
+      // Whatever now stands at <link> (and payloads/active if a discard relies
+      // on it) is on storage before a moved-aside copy goes (#873).
+      syncDirectory(path.dirname(link));
+      if (aside.length && lstatOrNull(activeLink(root))) syncDirectory(payloadsRoot(root));
     }
     for (const stale of aside) discardBackup(stale);
   }
@@ -1133,8 +1167,15 @@ function flipTo(root, stamp, guiRoot = null, fromStamp = '') {
       for (const entry of entries) {
         if (!entry.nodeFile || !isFile(entry.link) || !lstatOrNull(entry.link).isSymbolicLink()) continue;
         const temp = `${path.dirname(entry.link)}/.${path.basename(entry.link)}.flip-${process.pid}-${Date.now()}`;
-        writeDurable(temp, fs.readFileSync(entry.link));
-        fs.renameSync(temp, entry.link);
+        try {
+          writeDurable(temp, fs.readFileSync(entry.link));
+          fs.renameSync(temp, entry.link);
+          // The real copy is on storage before payloads/active goes (#873).
+          syncDirectory(path.dirname(entry.link));
+        } catch (error) {
+          fs.rmSync(temp, { force: true });
+          throw error;
+        }
       }
       fs.rmSync(activeLink(root), { force: true });
       fs.rmSync(legacyActiveLink(root), { force: true });
@@ -1587,12 +1628,7 @@ function writeDurable(target, text, mode) {
       fs.closeSync(fd);
     }
     fs.renameSync(temp, target);
-    const dir = fs.openSync(path.dirname(target), 'r');
-    try {
-      fs.fsyncSync(dir);
-    } finally {
-      fs.closeSync(dir);
-    }
+    syncDirectory(path.dirname(target));
   } finally {
     fs.rmSync(temp, { force: true });
   }
@@ -1872,12 +1908,7 @@ function readPendingSwitches(root) {
 function removeDurable(target) {
   if (!fs.existsSync(target)) return;
   fs.rmSync(target, { force: true });
-  const dir = fs.openSync(path.dirname(target), 'r');
-  try {
-    fs.fsyncSync(dir);
-  } finally {
-    fs.closeSync(dir);
-  }
+  syncDirectory(path.dirname(target));
 }
 
 function clearPendingSwitch(root, stamp) {
