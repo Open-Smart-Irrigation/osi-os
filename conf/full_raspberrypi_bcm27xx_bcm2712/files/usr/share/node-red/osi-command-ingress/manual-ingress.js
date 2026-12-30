@@ -215,6 +215,9 @@ if (finalAction.includes('DURATION')) {
     return respond(400, { message: 'duration_minutes must be between 1 and 255' });
   }
 }
+if (finalAction === 'CLOSE_FOR_DURATION') {
+  return respond(400, { code: 'timed_close_not_allowed', message: 'A timed close can reopen the valve. Use plain CLOSE instead.' });
+}
 // #377: per-request state rides on msg; shared flow context crossed concurrent requests.
 msg.osi = { request: { v: 1, kind: 'valve_command', requestId, actorId: auth.userId, targetEui: deveui, action: finalAction, durationMinutes } };
 msg.topic = 'SELECT id FROM users WHERE id = ' + auth.userId + ' AND username = ' + "'" + String(auth.username).replace(/'/g, "''") + "'";

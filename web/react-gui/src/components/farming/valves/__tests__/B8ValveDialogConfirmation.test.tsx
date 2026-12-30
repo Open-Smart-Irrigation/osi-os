@@ -218,10 +218,18 @@ describe('ValveSettingsDialog close override', () => {
   });
 });
 
+it('explains the opening time and points to the plain close button', async () => {
+  render(wrap(<ValveServiceDialog valve={valve} open onClose={vi.fn()} onChanged={vi.fn()} />));
+  const section = (await screen.findByText('Timed action')).closest('section')!;
+  expect(section.querySelector('option[value="CLOSE"]')).toBeNull();
+  expect(section).toHaveTextContent('This opens the valve for the selected time.');
+  expect(section).toHaveTextContent(enValves.settingsDialog.closeValve);
+});
+
 const SERVICE = [
   { name: 'timed', field: `#service-timed-amount-${EUI}`, send: 'Send timed action', method: 'setTimedAction',
     payload: { action: 'OPEN', unit: 'minutes', amount: 20 }, title: 'Send this timed action?',
-    selects: [['Timed action', 'CLOSE'], ['Minutes', 'hours']] },
+    selects: [['Minutes', 'hours']] },
   { name: 'partial', field: `#service-partial-percentage-${EUI}`, send: 'Send partial opening', method: 'setPartialOpening',
     payload: { action: 'OPEN', percentage: 20 }, title: 'Send this partial opening?',
     selects: [['Partial opening', 'CLOSE']] },

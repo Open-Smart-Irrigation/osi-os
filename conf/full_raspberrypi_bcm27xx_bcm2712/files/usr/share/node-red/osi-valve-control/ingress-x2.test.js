@@ -14,10 +14,24 @@ test('X2 exposes all thirteen request/router/log entry points beside existing di
   for (const name of ['routeCommand','authenticateValveCommand','checkValveOwnership','buildValveCommand','cancelValveRequest','parseStregaIntervalRequest','parseStregaModelRequest','parseStregaTimedRequest','parseStregaMagnetRequest','parseStregaPartialRequest','parseStregaFlushRequest','formatStregaResponse','buildActuatorLog','executeValveAttempt','cancelActuation','cancelHttpResponse']) assert.equal(typeof VC[name], 'function', name);
 });
 
-test('copied bodies allow only the six approved diagnostics and valve-unavailable 503; the router splits only whole top-level branches', () => {
+test('copied bodies allow only the approved diagnostics, valve-unavailable 503 and timed close refusals; the router splits only whole top-level branches', () => {
   const manifest = require(manifestPath);
   for (const patch of manifest.nodes) {
-    const original = baseline.nodes.find(node => node.id === patch.id).func;
+    let original = baseline.nodes.find(node => node.id === patch.id).func;
+    const reason = "{ code: 'timed_close_not_allowed', message: 'A timed close can reopen the valve. Use plain CLOSE instead.' }";
+    if (patch.id === AUTH) {
+      original = original.replace('// #377:', `if (finalAction === 'CLOSE_FOR_DURATION') {
+  return respond(400, ${reason});
+}
+// #377:`);
+    } else if (patch.id === 'put-strega-timed-auth-fn') {
+      original = original.replace('return [msg, null];', `if (parsed.action === 'CLOSE') {
+  msg.statusCode = 400;
+  msg.payload = ${reason};
+  return [null, msg];
+}
+return [msg, null];`);
+    }
     const restore = source => source.replace(/catch\((e[23467])\) \{ node.warn\('X2 fan [^']+: ' \+ String\(\1 && \1.message \|\| \1\)\); \}/g, 'catch($1) {}').replace("catch (error) { node.warn('X2 cancel close: ' + String(error && error.message || error)); }", 'catch (_) {}').replace('err.statusCode = 503;', 'err.statusCode = 500;');
     const source = restore(require('../osi-command-ingress')[patch.entry].toString());
     if (patch.id !== ROUTER) assert.ok(source.includes(original), patch.entry + ': body changed');
@@ -87,7 +101,7 @@ test('concurrent manual requests retain separate request context', async () => {
   assert.equal(b[0].osi.request.durationMinutes, 9);
 });
 
-test('a missing ingress module uses the bundled implementation and preserves the legacy reply', async () => {
+test('a missing ingress module uses the bundled implementation and returns the expected reply', async () => {
   const manifest = require(manifestPath);
   const loader = require('../osi-lib');
   for (const patch of manifest.nodes) {
@@ -98,8 +112,8 @@ test('a missing ingress module uses the bundled implementation and preserves the
       deps.osiLib = { invokeCommandIngress:loader.invokeCommandIngress, require(name) { return name==='command-ingress' ? {ok:false,error:'fixture ingress absent'} : previous.require(name); } };
       return new Function(...Object.keys(deps), node.func)(...Object.values(deps));
     });
-    const {comparable}=require(path.join(ROOT,'scripts/lib/valve-ingress-x2-adapters'));
-    assert.deepEqual(comparable(after),comparable(before),patch.entry);
+    const {comparable,expectedIngress}=require(path.join(ROOT,'scripts/lib/valve-ingress-x2-adapters'));
+    assert.deepEqual(comparable(after),comparable(expectedIngress(before, tc)),patch.entry);
   }
 });
 
@@ -129,5 +143,20 @@ test('adapter handoff refuses changed source, ports, wiring and libs without mut
     const node = changed.find(node => node.id === AUTH);
     node[field] = field === 'func' ? node[field] + '\n// changed' : field === 'outputs' ? 4 : [];
     assert.throws(() => adaptFlows(changed), /changed/);
+  }
+});
+
+test('older clients cannot request a timed close by body or query alias', async () => {
+  for (const action of ['CLOSE_FOR_DURATION', 'closeFor', ' CLOSE_FOR ']) {
+    for (const query of [false, true]) {
+      const state = environment(cases().find(tc => tc.name === 'manual/valid'), __dirname);
+      const fields = { action, duration_minutes: 2 };
+      state.msg.payload = query ? {} : fields;
+      if (query) state.msg.req.query = fields;
+      const [command, reply] = await VC.authenticateValveCommand(state.msg, state.deps);
+      assert.equal(command, null);
+      assert.equal(reply.statusCode, 400);
+      assert.equal(reply.payload.code, 'timed_close_not_allowed');
+    }
   }
 });

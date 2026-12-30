@@ -34,10 +34,10 @@ const device = {
 const CASES = [
   { name: 'timed open', placeholder: '10', value: '7', send: 'stregaValve.applyTimedAction', keyPrefix: 'timed',
     method: 'setTimedAction', payload: { action: 'OPEN', unit: 'minutes', amount: 7 }, failed: 'stregaValve.failedTimedAction',
-    selects: [['stregaValve.actionOpen', 'CLOSE'], ['stregaValve.minutes', 'hours']], closeSelect: 'stregaValve.actionOpen' },
+    selects: [['stregaValve.minutes', 'hours']], closeSelect: null },
   { name: 'partial open', placeholder: '50', value: '40', send: 'stregaValve.applyPartial', keyPrefix: 'partial',
     method: 'setPartialOpening', payload: { action: 'OPEN', percentage: 40 }, failed: 'stregaValve.failedPartial',
-    selects: [['stregaValve.partialOpen', 'CLOSE']], closeSelect: null },
+    selects: [['stregaValve.partialOpen', 'CLOSE']], closeSelect: 'stregaValve.partialOpen' },
   { name: 'flush', placeholder: '30', value: '20', send: 'stregaValve.applyFlush', keyPrefix: 'flush',
     method: 'setFlushing', payload: { returnPosition: 'OPEN', percentage: 20 }, failed: 'stregaValve.failedFlush',
     selects: [['stregaValve.returnOpen', 'CLOSE']], closeSelect: null },
@@ -241,22 +241,22 @@ describe.each(CASES)('STREGA settings panel: $name', ({ placeholder, value, send
   });
 });
 
-describe.each([
-  { name: 'timed close', placeholder: '10', value: '7', select: 'stregaValve.actionOpen', send: 'stregaValve.applyTimedAction',
-    keyPrefix: 'timed', method: 'setTimedAction', payload: { action: 'CLOSE', unit: 'minutes', amount: 7 } },
-  { name: 'partial close', placeholder: '50', value: '40', select: 'stregaValve.partialOpen', send: 'stregaValve.applyPartial',
-    keyPrefix: 'partial', method: 'setPartialOpening', payload: { action: 'CLOSE', percentage: 40 } },
-] as const)('STREGA settings panel: $name', ({ placeholder, value, select, send, keyPrefix, method, payload }) => {
-  it('is confirmed too and is not stopped by the open hold', async () => {
-    openPanel();
-    fireEvent.change(selectShowing(select), { target: { value: 'CLOSE' } });
-    fireEvent.change(screen.getByPlaceholderText(placeholder), { target: { value } });
-    act(() => { holdValveOpen(EUI); });
-    fireEvent.click(screen.getByRole('button', { name: send }));
-    expectNothingSent();
-    fireEvent.click(screen.getByRole('button', { name: `serviceDialog.${keyPrefix}.confirmButton` }));
-    await waitFor(() => expect(vi.mocked(stregaAPI[method]).mock.calls).toEqual([[EUI, payload]]));
-  });
+it('offers only timed opening and shows the instructions', () => {
+  openPanel();
+  const section = screen.getByText('stregaValve.quickAction').closest('section')!;
+  expect(section.querySelector('option[value="CLOSE"]')).toBeNull();
+  expect(section).toHaveTextContent('stregaValve.quickActionNote');
+});
+
+it('still confirms partial close during the open hold', async () => {
+  openPanel();
+  fireEvent.change(selectShowing('stregaValve.partialOpen'), { target: { value: 'CLOSE' } });
+  fireEvent.change(screen.getByPlaceholderText('50'), { target: { value: '40' } });
+  act(() => { holdValveOpen(EUI); });
+  fireEvent.click(screen.getByRole('button', { name: 'stregaValve.applyPartial' }));
+  expectNothingSent();
+  fireEvent.click(screen.getByRole('button', { name: 'serviceDialog.partial.confirmButton' }));
+  await waitFor(() => expect(vi.mocked(stregaAPI.setPartialOpening).mock.calls).toEqual([[EUI, { action: 'CLOSE', percentage: 40 }]]));
 });
 
 describe('STREGA settings panel: configuration commands', () => {
