@@ -315,6 +315,21 @@ test('file and clock chip in the future: NTP corrects the file, a clean stop the
   assert.equal(gateway.boot(), real);
 });
 
+test('a clock 20 months ahead at the start: the first save keeps it, internet time puts the file right at once', (t) => {
+  const real = at('2026-12-26T14:00');
+  for (const chip of [false, true]) {
+    const gateway = new Gateway(t, { clock: '1970-01-01T00:00', setting: '2028-08-26T14:00' });
+    if (chip) fs.writeFileSync(gateway.at('rtc0'), `${at('2028-08-26T14:00')}\n`);
+    gateway.boot();
+    gateway.run(FIRST);
+    assert.equal(iso(gateway.floor), '2028-08-26T14:01', 'nothing on the gateway can tell that this is wrong');
+    gateway.ntp(real + FIRST);
+    assert.equal(gateway.floor, real + FIRST);
+    gateway.cut();
+    assert.equal(gateway.floor, real + FIRST, 'also on the card');
+  }
+});
+
 // Two results the design accepts, written down before the first run.
 test('accepted: a future file, NTP, then a power cut: right without a chip, future with one until NTP', (t) => {
   const real = at('2026-12-26T14:00');
