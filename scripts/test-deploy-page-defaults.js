@@ -35,7 +35,7 @@ test('page step runs under lock before activation and repeats the warning at the
 });
 
 for (const scenario of ['stock', 'fixed', 'fixed interrupted', 'baseline unavailable', 'baseline refused', 'custom', 'link', 'duplicate', 'fixed duplicate', 'other master',
-  'dump refused', 'changed master', 'test refused', 'signal refused', 'fifth', 'old response', 'restore refused', 'no response', 'unhealthy']) {
+  'dump refused', 'flush refused', 'changed master', 'test refused', 'signal refused', 'fifth', 'old response', 'restore refused', 'no response', 'unhealthy']) {
   test('page defaults / ' + scenario, t => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'page-'));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -65,6 +65,11 @@ nginx() {
         else cmp luci.locations expected && [ "$CASE" != 'test refused' ]; fi;;
     *) exit 6;;
   esac
+}
+fsync() {
+  cmp -s luci.locations original || return 9 # both files reach the disk before the swap
+  for name; do echo "flush $(basename "$name")" >>calls; done
+  [ "$CASE" != 'flush refused' ]
 }
 kill() { echo "signal $*" >>calls; [ "$CASE" != 'signal refused' ]; }
 sleep() { echo "sleep $*" >>calls; }
@@ -122,7 +127,9 @@ echo "continued $page_warning"`;
       assert.match(tail.at(-1), /https:\/\/127\.0\.0\.1\/$/);
     }
     const fixedProbe = ['fixed', 'fixed interrupted'].includes(scenario);
-    const baseline = probes || ['baseline unavailable', 'baseline refused', 'test refused', 'changed master', 'signal refused'].includes(scenario);
+    const baseline = probes || ['baseline unavailable', 'baseline refused', 'flush refused', 'test refused', 'changed master', 'signal refused'].includes(scenario);
+    const flushed = probes || ['flush refused', 'test refused', 'changed master', 'signal refused'].includes(scenario);
+    assert.deepEqual(calls.match(/^flush .+$/gm), flushed ? ['flush old', 'flush new'] : null, calls);
     const recovery = restored || ['test refused', 'changed master', 'signal refused'].includes(scenario);
     assert.equal((calls.match(/https:\/\/127\.0\.0\.1\/$/gm) || []).length, Number(!!baseline) + Number(recovery), calls);
     if (fixedProbe || scenario.startsWith('baseline')) {
