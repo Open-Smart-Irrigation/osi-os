@@ -360,7 +360,9 @@ export const IrrigationOutcomesPanel: React.FC<Props> = ({
         actuations: response?.actuations ?? [],
       }
     : state;
-  const displayActuations = viewState.actuations.slice(0, RECENT_IRRIGATION_DISPLAY_LIMIT);
+  const displayActuations = viewState.actuations
+    .filter((row) => row.commandedDurationSeconds !== 0)
+    .slice(0, RECENT_IRRIGATION_DISPLAY_LIMIT);
 
   const setAdvancedViewPreference = (value: boolean) => {
     setAdvancedView(value);

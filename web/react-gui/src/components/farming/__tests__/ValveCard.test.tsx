@@ -4,6 +4,8 @@ import '@testing-library/jest-dom';
 import React from 'react';
 
 import { StregaValveCard, getStregaTargetIntent } from '../StregaValveCard';
+import { deriveValveGlyphState } from '../valves/valveState';
+import { valveGlyphLabel } from '../valves/ValveGlyph';
 import { devicesAPI } from '../../../services/api';
 import type { IrrigationActuation } from '../../../services/api';
 import type { Device, ValveSummary } from '../../../types/farming';
@@ -527,5 +529,96 @@ describe('StregaValveCard enclosure history', () => {
         fireEvent.click(screen.getByTitle('stregaValve.removeDeviceTitle'));
         fireEvent.click(screen.getByText('stregaValve.yesRemove'));
         await waitFor(() => expect(onRemove).toHaveBeenCalledTimes(1));
+    });
+});
+
+describe('plain CLOSE feedback', () => {
+    const close = (overrides: Partial<IrrigationActuation> = {}) =>
+        actuationFixture({ commandedDurationSeconds: 0, ...overrides });
+
+    it.each(['CLOSED', undefined] as const)('waits for evidence with last state %s', (current_state) => {
+        renderCard({ current_state, target_state: 'CLOSED' }, {
+            irrigationActuations: [actuationFixture({ commandedAt: '2026-05-28T10:00:00Z' }), close()],
+        });
+        expect(screen.getByText('Close requested · waiting for the valve to report')).toBeInTheDocument();
+        if (!current_state) expect(screen.getByText('stregaValve.neverSeen')).toBeInTheDocument();
+        expect(screen.queryByText('Translated queued')).toBeNull();
+    });
+
+    it('shows an unconfirmed close while the valve still reports OPEN', () => {
+        renderCard({ current_state: 'OPEN', target_state: 'CLOSED' }, {
+            irrigationActuations: [close({ status: 'OPEN_TIMEOUT', reconciliationState: 'STALE_NO_OBSERVATION' })],
+        });
+        expect(screen.getByText('stregaValve.open')).toBeInTheDocument();
+        expect(screen.getByText('Close requested · still reporting open')).toBeInTheDocument();
+        expect(document.body.textContent).not.toMatch(/Translated closed|targetIntent.expired/);
+    });
+
+    it('shows only OPEN when the valve reopens after a credited close', () => {
+        renderCard({ current_state: 'OPEN', target_state: 'CLOSED' }, {
+            irrigationActuations: [close({ status: 'OPEN_TIMEOUT', observedCloseAt: '2026-05-29T10:01:00Z',
+                reconciliationState: 'OBSERVED_CLOSED' })],
+        });
+        expect(screen.getByText('stregaValve.open')).toBeInTheDocument();
+        expect(document.body.textContent).not.toMatch(/Close requested|Translated closed|Translated queued|targetIntent.expired/);
+    });
+
+    it.each(['OPEN', 'CLOSED', null] as const)('keeps Attention for a stale close with last report %s', (currentState) => {
+        const summary = makeValveSummary({ currentState, targetState: 'CLOSED', recentStaleState: 'STALE_NO_OBSERVATION' });
+        const glyph = deriveValveGlyphState(summary, Date.now());
+        expect(valveGlyphLabel(glyph.state, translateForTest)).toBe('state.failed');
+    });
+
+    it.each([null, undefined])('does not infer CLOSE from duration %s', (duration) => {
+        const row = actuationFixture();
+        if (duration === null) Object.assign(row, { commandedDurationSeconds: null });
+        else Reflect.deleteProperty(row, 'commandedDurationSeconds');
+        renderCard({}, { irrigationActuations: [row] });
+        expect(screen.getByText('Translated queued')).toBeInTheDocument();
+        expect(screen.queryByText(/Close requested/)).toBeNull();
+    });
+
+    it('does not credit a timestamp alone while CLOSE is pending', () => {
+        renderCard({ current_state: 'CLOSED' }, {
+            irrigationActuations: [close({ observedCloseAt: '2026-05-29T10:01:00Z' })],
+        });
+        expect(screen.getByText('Close requested · waiting for the valve to report')).toBeInTheDocument();
+        expect(screen.queryByText(/Translated closed at/)).toBeNull();
+    });
+
+    it('clears the request badge for a cancelled CLOSE', () => {
+        renderCard({ current_state: 'OPEN' }, { irrigationActuations: [close({ status: 'CANCELLED' })] });
+        expect(screen.getByText('stregaValve.open')).toBeInTheDocument();
+        expect(screen.queryByText(/Close requested|Translated queued/)).toBeNull();
+    });
+
+    it('requires credited closure even when the irrigation projection says timeout', () => {
+        renderCard({ current_state: 'CLOSED' }, {
+            irrigationActuations: [close({ status: 'OPEN_TIMEOUT', reconciliationState: 'OBSERVED_CLOSED',
+                observedCloseAt: '2026-05-29T10:01:00Z' })],
+        });
+        expect(screen.getByText(/Translated closed at/)).toBeInTheDocument();
+    });
+
+    it('keeps an unbounded pending CLOSE waiting past the opening timeout', () => {
+        renderCard({ current_state: 'CLOSED' }, {
+            irrigationActuations: [close({ status: 'OPEN_TIMEOUT', reconciliationState: 'PENDING_OBSERVATION' })],
+        });
+        expect(screen.getByText('Close requested · waiting for the valve to report')).toBeInTheDocument();
+        expect(screen.queryByText(/Translated closed at/)).toBeNull();
+    });
+
+    it('does not infer a close from a target alone when history is missing', () => {
+        renderCard({ current_state: 'OPEN', target_state: 'CLOSED' }, { irrigationActuations: [] });
+        expect(screen.getByText('stregaValve.open')).toBeInTheDocument();
+        expect(screen.queryByText(/Translated closed at|Close requested/)).toBeNull();
+    });
+
+    it('does not treat a failed command as waiting', () => {
+        renderCard({ current_state: 'OPEN', target_state: 'CLOSED' }, {
+            irrigationActuations: [close({ status: 'COMMAND_FAILED' })],
+        });
+        expect(screen.getByText('Command failed')).toBeInTheDocument();
+        expect(screen.queryByText(/Close requested|Translated queued/)).toBeNull();
     });
 });

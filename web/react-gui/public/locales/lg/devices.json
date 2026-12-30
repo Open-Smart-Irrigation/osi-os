@@ -130,6 +130,8 @@
       "closedAt": "Ggangwe ku {{time}}",
       "open": "GGULE",
       "openClosesAt": "GGULE — ejja kuggalwa ku {{time}}",
+      "closeStillOpen": "Close requested · still reporting open",
+      "closeWaiting": "Close requested · waiting for the valve to report",
       "openQueued": "Okuggulawo kulindiridde",
       "waitingForUplink": "nkulinda bbomba okuwa alipoota (≈ {{minutes}} min)"
     },

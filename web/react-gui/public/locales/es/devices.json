@@ -130,6 +130,8 @@
       "closedAt": "Cerrada a las {{time}}",
       "open": "ABIERTA",
       "openClosesAt": "ABIERTA — cierra a las {{time}}",
+      "closeStillOpen": "Cierre solicitado · la válvula sigue indicando que está abierta",
+      "closeWaiting": "Cierre solicitado · esperando la respuesta de la válvula",
       "openQueued": "Apertura en cola",
       "waitingForUplink": "esperando el reporte de la válvula (≈ {{minutes}} min)"
     },
