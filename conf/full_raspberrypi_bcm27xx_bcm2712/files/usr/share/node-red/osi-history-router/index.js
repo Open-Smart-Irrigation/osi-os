@@ -891,6 +891,31 @@ async function buildZoneExportCsv(db, options = {}) {
   });
 }
 
+// GET /api/history/zones/:zoneId/export.csv, after the History API Router's
+// zone check. Scoped access off: options.userId selects the caller's own
+// devices in the zone, as the history cards do (K1 legacy owner selection,
+// #438). Scoped access on: options.userId is undefined and every device in
+// the zone is exported (W1 account-wide reads). Moved out of flows.json so
+// the fix shrinks the node instead of growing it.
+async function buildZoneExport(db, history, zoneId, query, options = {}) {
+  const q = query || {};
+  const granularity = String(q.granularity || 'raw').trim().toLowerCase() || 'raw';
+  const from = String(q.from || '').trim();
+  const to = String(q.to || q.from || '').trim();
+  const result = await history.buildZoneExportCsv(db, {
+    zoneId,
+    from,
+    to,
+    granularity,
+    channels: String(q.channels || '').trim(),
+    userId: options.userId,
+    site: options.site,
+    nowMs: Date.now()
+  });
+  const filename = 'zone-' + String(zoneId) + '-' + safeFilenamePart(from, 'from') + '_' + safeFilenamePart(to, 'to') + '-' + safeFilenamePart(granularity, 'raw') + '.csv';
+  return { granularity, filename, csv: history.toCsv(result.columns, result.rows) };
+}
+
 async function portableAllZonesExport(request, history, db, auth, scope) {
   const query = request.query || {};
   if (scope) {
@@ -919,7 +944,8 @@ async function portableBuildAllZonesExport(request, history, db, auth, scope, qu
     granularity: granularity,
     channels: String(query.channels || '').trim(),
     site: String(request.site || 'UNKNOWN').trim().toUpperCase() || 'UNKNOWN',
-    nowMs: request.nowMs || Date.now()
+    nowMs: request.nowMs || Date.now(),
+    userId: scope ? undefined : auth.userId
   });
   const filename = 'all-zones-' + safeFilenamePart(from, 'from') + '_' + safeFilenamePart(to, 'to') + '-' + safeFilenamePart(granularity, 'daily') + '.csv';
   return {
@@ -990,6 +1016,7 @@ module.exports = {
   EXPORT_REASON_CODES: historyHelper.EXPORT_REASON_CODES,
   withHistoryExportSlot,
   buildZoneExportCsv,
+  buildZoneExport,
   handlePortableHistoryRequest,
   safeFilenamePart,
   httpError,

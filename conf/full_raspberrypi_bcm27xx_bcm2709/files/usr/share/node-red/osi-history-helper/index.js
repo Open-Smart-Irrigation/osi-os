@@ -3526,7 +3526,11 @@ async function resolveZoneExportScope(db, options = {}) {
 
   const start = zoneDateStartIso(from, timezone);
   const end = zoneDateStartIso(addIsoDays(to, 1), timezone);
-  const devices = await annotateWatermarkEvidence(db, await dbAll(db, 'SELECT * FROM devices WHERE deleted_at IS NULL AND irrigation_zone_id = ? ORDER BY deveui ASC', [zoneId]));
+  // Scoped access off: the caller passes its userId and sees only its own
+  // devices, as the history cards do (K1 legacy owner selection, #438).
+  // No userId (scoped access on, daily archive): every device in the zone.
+  const ownerFilter = optionalUserFilter(options, 'devices');
+  const devices = await annotateWatermarkEvidence(db, await dbAll(db, 'SELECT * FROM devices WHERE deleted_at IS NULL AND irrigation_zone_id = ?' + ownerFilter.sql + ' ORDER BY deveui ASC', [zoneId, ...ownerFilter.params]));
   const cards = deriveCardsForZone(zone, devices).filter((card) => normalizeCardType(card.cardType) !== 'gateway');
   const site = String(options.site || process.env.DEVICE_EUI || process.env.GATEWAY_DEVICE_EUI || 'UNKNOWN').trim().toUpperCase() || 'UNKNOWN';
   return { zone, timezone, from, to, start, end, devices, cards, site, requestedChannelKeys: normalizeExportChannels(options.channels), granularity: normalizeExportGranularity(options.granularity), nowMs: options.nowMs ?? Date.now() };

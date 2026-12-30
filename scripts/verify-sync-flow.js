@@ -1460,7 +1460,7 @@ for (const finding of scanFunctionNodes(flows)) {
 }
 console.log('OK no function node bare-requires a non-builtin module');
 expectIncludes('History Rollup Tick', 'osiHistory.runRollupJob', 'calls the helper rollup job');
-expectIncludes('History API Router', 'osiHistory.buildZoneExportCsv', 'builds the zone CSV export via the helper');
+expectIncludes('History API Router', 'HR.buildZoneExport(db, osiHistory', 'builds the zone CSV export via the history router and helper');
 
 const bootstrapInject = flows.find((node) => node.id === 'sync-bootstrap-inject');
 if (!bootstrapInject) {
