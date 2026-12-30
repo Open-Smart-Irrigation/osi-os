@@ -263,7 +263,7 @@ async function boot({ now = '2026-07-01T00:00:00Z', siblings = false, main = fal
     RED.nodes.createNode(this, config);
     this.on('input', (msg, _send, done) => {
       const source = config.id === SQLITE_ID ? 'migrated' : config.id.slice('sink-'.length);
-      state.checks.push({ source, at: new RealDate(clock.now()).toISOString(), flag: msg._zoneChangeCheck === true });
+      state.checks.push({ source, at: new RealDate(clock.now()).toISOString(), flag: msg._zoneChangeCheck === true, since: msg._makeUpSince });
       done();
     });
   });
@@ -308,7 +308,9 @@ async function boot({ now = '2026-07-01T00:00:00Z', siblings = false, main = fal
     task: () => tasks.filter((t) => t.isRunning).at(-1),
     running: () => tasks.filter((t) => t.isRunning).length,
     armedLines: () => state.logs.filter((l) => l.startsWith('F-TZ-1: armed, next check ')),
-    checks: (source = 'migrated') => state.checks.filter((c) => c.source === source),
+    checks: (source = 'migrated') => state.checks.filter((c) => c.source === source && !c.since),
+    // Make-up checks are listed apart. A test in which one runs must name it.
+    madeUp() { state.madeUpNamed = true; return state.checks.filter((c) => c.since).map((c) => c.at); },
     times: (source = 'migrated') => rig.checks(source).map((c) => c.at),
     nextRun: () => (rig.task() ? rig.task().nextRun.toISOString() : null),
     zone: (value) => (value === null ? db.rows.delete(ZONE_KEY) : db.rows.set(ZONE_KEY, value)),
@@ -386,7 +388,9 @@ async function run(file, options, define) {
       rig.tasks.length = 0;
       rig.counts.starts = rig.counts.refreshes = 0;
       rig.clock.escaped.length = 0;
+      rig.state.madeUpNamed = false;
       await fn(rig, patch);
+      if (!rig.state.madeUpNamed) assert.deepEqual(rig.madeUp(), [], 'a make-up check the test does not name');
       assert.deepEqual(rig.clock.escaped.map(String), [], 'an error escaped into a timer callback');
       console.log('[PASS] ' + name);
       passed++;

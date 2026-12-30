@@ -265,6 +265,7 @@ run(__filename, { siblings: true, main: true }, (test) => {
     await outage(rig, '2026-06-30T23:30:00Z', '2026-07-01T00:00:00Z');
     await to(rig, '2026-07-02T00:30:05Z');
     assert.deepEqual(rig.times(), [at('06-30T23:00'), at('07-01T23:00'), at('07-02T00:30')]);
+    assert.deepEqual(rig.madeUp(), [at('07-01T00:30')], 'off at 23:30, back at 00:00');
     assert.deepEqual(flagged(rig), [at('07-02T00:30')]);
   });
 
@@ -312,6 +313,7 @@ run(__filename, { siblings: true, main: true }, (test) => {
     await outage(rig, '2026-07-01T23:10:00Z', '2026-07-01T23:30:00Z');
     await to(rig, '2026-07-02T23:00:05Z');
     assert.deepEqual(rig.times(), [at('07-01T00:30'), at('07-01T23:00'), at('07-02T23:00')]);
+    assert.deepEqual(rig.madeUp(), [at('07-02T00:00')]);
   });
 
   // ── T8: named traces ───────────────────────────────────────────────────────
@@ -321,6 +323,7 @@ run(__filename, { siblings: true, main: true }, (test) => {
     await outage(rig, '2026-10-23T04:30:00Z', '2026-10-24T04:30:00Z');
     await to(rig, '2026-10-25T06:00:05Z');
     assertChecks(rig, stale.TRACE_A);
+    assert.deepEqual(rig.madeUp(), [at('10-24T05:00')]);
     assert.deepEqual(main(rig), rig.times());
     assert.equal(hours(...rig.times()), 50);
   });
@@ -334,6 +337,7 @@ run(__filename, { siblings: true, main: true }, (test) => {
     rig.db.failWrite = () => true;
     await traceB(rig, '2026-11-02T11:00:05Z'); // D; it then changes over again
     assertChecks(rig, stale.TRACE_B);
+    assert.deepEqual(rig.madeUp(), [at('11-01T12:01')]);
     assert.deepEqual(main(rig), [at('10-31T11:00'), at('11-01T11:00'), at('11-02T11:00')]);
     assert.equal(hours(...rig.times()), 48);
   });
@@ -348,6 +352,7 @@ run(__filename, { siblings: true, main: true }, (test) => {
     await outage(rig, '2026-07-03T02:30:00Z', '2026-07-03T05:00:00Z');
     await to(rig, '2026-07-04T06:00:05Z');
     assertChecks(rig, stale.TRACE_C);
+    assert.deepEqual(rig.madeUp(), [at('07-03T05:30')]);
   }
   test('T8_TRACE_C_PROCESS_ZONE_UTC_MAIN_FIRES_P', async (rig) => {
     await traceC(rig, 'UTC');
@@ -359,6 +364,7 @@ run(__filename, { siblings: true, main: true }, (test) => {
   });
 
   // Traces d, e and f: the row is stored and the gateway is off across B.
+  // The make-up check comes 30 minutes after the start.
   // [name, old, new, boot, off, on, A, next check, B, hours from A, hours from B]
   const offAcrossB = [
     ['D_BRAZZAVILLE_TROLL_N_REACHED', 'Africa/Brazzaville', 'Antarctica/Troll', '2026-10-23T04:00:00Z',
@@ -381,6 +387,7 @@ run(__filename, { siblings: true, main: true }, (test) => {
       assert.deepEqual(rig.times(), [A, next]);
       assert.equal(hours(A, next), fromA);
       assert.equal(hours(B, next), fromB);
+      assert.deepEqual(rig.madeUp().map((when) => hours(on, when)), [0.5]);
     });
   }
 

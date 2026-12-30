@@ -86,7 +86,8 @@ async function boot({ now, zones = [1], row, zone, flow: change = (f) => f, hold
 const real = require(${JSON.stringify(path.join(modules, 'osi-db-helper'))});
 const io = global.__tz1live;
 module.exports = { ...real,
-isolatedFarmingTransaction: (executor) => io.track(new real.Database(io.dbFile).transaction(executor)), // else on the real farm database
+isolatedFarmingTransaction: (executor) => (io.failSaves-- > 0 ? Promise.reject(new Error('synthetic SQLITE_FULL'))
+  : io.track(new real.Database(io.dbFile).transaction(executor))), // else on the real farm database
 Database: class {
   constructor() { this.db = new real.Database(io.dbFile); }
   async get(...args) { if (io.gate) await io.gate; return io.track(this.db.get(...args)); }
@@ -103,7 +104,7 @@ Database: class {
   fs.writeFileSync(path.join(userDir, 'package.json'), JSON.stringify({ private: true, dependencies }));
 
   const io = {
-    dbFile, pending: 0, activity: 0, gate: null, release: null,
+    dbFile, pending: 0, activity: 0, gate: null, release: null, failSaves: 0,
     async track(promise) { io.pending++; try { return await promise; } finally { io.pending--; } },
   };
   if (holdReads) io.gate = new Promise((resolve) => { io.release = () => { io.gate = null; resolve(); }; });
@@ -261,6 +262,9 @@ Database: class {
       for (const id of zones) sql(`INSERT INTO device_data(deveui,recorded_at,swt_1) VALUES('A8404100000000${id}2','${at}',${kpa});`);
     },
     triggered: (id) => rows(`SELECT last_triggered_at AS at FROM irrigation_schedules WHERE irrigation_zone_id=${id}`)[0].at,
+    // An opening of the valve of one zone; the defaults are those of one that no command explains.
+    opened: (id, at, seconds = -1, until = '') => sql(`INSERT INTO valve_actuation_expectations(expectation_id,device_eui,commanded_at,commanded_duration_seconds,expected_close_at,volume_source,created_at)
+      VALUES('synthetic-${id}-${at}','A8404100000000${id}1','${at}',${seconds},'${until}','unknown','${at}');`),
     lastTriggered: (id, value) => sql(`UPDATE irrigation_schedules SET last_triggered_at=${literal(value)} WHERE irrigation_zone_id=${id};`),
     async redeploy(type, change2 = (f) => f) {
       const next = change2(structuredClone(flow));

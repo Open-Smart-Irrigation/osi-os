@@ -19,7 +19,7 @@ This page is written from the code, its automated tests and calendar arithmetic.
 A gateway without a battery-backed clock can start with an old time and correct it minutes later. The scheduler compares the clock with the process uptime before each check and every 60 seconds. If they differ by more than 5 seconds since the timer was armed or last corrected, the clock was corrected.
 
 - The check that was due is dropped, and the next one is the first 06:00 after the corrected time. The log shows `F-TZ-1: gateway clock corrected by <seconds> s, next check moves to the next 06:00`, then a new armed line.
-- A correction that passes 06:00 skips that day's check. So does one after the last of these comparisons before 06:00, forward or back. The scheduler does not make it up, so one watering can be missed.
+- A correction that passes 06:00 skips the check at 06:00. So does one after the last of these comparisons before 06:00, forward or back. Until 08:00 it is [made up](#the-check-is-made-up-until-0800).
 - Small corrections in the same direction add up until their sum passes 5 seconds.
 - A process that was held up over 06:00 while the clock stayed right still makes up the check once.
 - If the dropped check was the first in a new zone, the next check takes its place and the 12-hour rule applies there.
@@ -42,6 +42,12 @@ A check on a wrong clock can water a few hours before the corrected 06:00. So a 
 With a confirmed clock, future soil readings and a last watering on a later date are ignored with a warning, and the check goes on with the remaining readings. A dendrometer check then waters by its recommendation even if the time of that recommendation or a last watering on a later date lies in the future, and it gives no warning. Internet time is not required: without it, a check whose times are plausible runs as before. If it waters, the log shows `daily check: zone <id> waters by the saved time, time not confirmed by the internet`.
 
 Some limits remain. A clock that is wrong but steady looks correct to the scheduler if no reading or watering lies in its future. Without a confirmed clock, a sensor that stores future times stops soil watering in its zone until those times have passed. One stored reading far in the future is enough; internet time ends it, and so does taking the sensor out of the zone. After a power cut the clock goes on from the last saved time, so without internet time the readings from before the cut count as newer than they are.
+
+## The check is made up until 08:00
+
+The check of 06:00 runs once more if it did not run since Node-RED started, or if one of its waterings could not be saved. It comes 30 minutes after the start, the last clock correction or the failed save, and not after 08:00 local time. The 30 minutes are for the sensors: the check uses the mean of the last hour, and right after a correction no reading has the right time. The log shows `F-TZ-1: the check of <UTC time> is made up now`.
+
+All rules of the ordinary check apply, so a zone that was watered today is skipped. A zone whose valve was opened since 06:00, or was still to be open then, is left out too; the log then says `or the valve was opened since 06:00`. After a restart between 06:00 and 07:30, for example by an update, the check is made up although it ran before. A zone that has become dry since then gets water.
 
 ## The watering is saved before the command
 
