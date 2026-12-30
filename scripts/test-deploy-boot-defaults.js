@@ -61,6 +61,23 @@ test('only factory instance stops, backup retained and second apply harmless', t
   run('update_watchcat');
   assert.equal(fs.readFileSync(path.join(dir,'calls'),'utf8'),'stop\n');
 });
+test('a deploy cut while it saves the factory rule leaves no half copy', t => {
+  const {dir,conf,run} = fixture(t, 'stock');
+  run('cat() { [ $# -eq 1 ] || { command cat; return; }; head -c 20 "$1"; return 1; }; if update_watchcat; then exit 7; fi');
+  assert.deepEqual(fs.readdirSync(path.join(dir,'root')), []);
+  assert.equal(fs.readFileSync(conf,'utf8'), stock);
+});
+
+test('half a copy from an earlier deploy is replaced and the rule is changed', t => {
+  const {dir,conf,run} = fixture(t, 'stock');
+  const backup = path.join(dir,'root/watchcat.factory');
+  fs.writeFileSync(backup, stock.slice(0,40));
+  run('update_watchcat');
+  assert.equal(fs.readFileSync(backup,'utf8'), stock);
+  assert.deepEqual(fs.readdirSync(path.join(dir,'root')), ['watchcat.factory']);
+  assert.equal(fs.readFileSync(conf,'utf8'), fs.readFileSync(path.join(root,blank),'utf8'));
+});
+
 for (const mode of ['custom','hardlink','disabled','pending','extra','unknown','modified','link','interrupted','uci-error']) {
   test(mode+' leaves the rule and service alone', t => {
     const {dir,conf,run} = fixture(t,mode);

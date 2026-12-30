@@ -982,12 +982,15 @@ update_watchcat() (
     factory_watchcat || exit 1
     umask 077
     stage="$(mktemp "$config.XXXXXX")" || exit 1
-    trap 'rm -f "$stage"' EXIT
+    copy=
+    trap 'rm -f "$stage" "$copy"' EXIT
     fetch "conf/full_raspberrypi_bcm27xx_bcm2712/files/etc/config/watchcat" "$stage" &&
         [ "$(file_sha256 "$stage")" = "$fixed" ] || exit 1
     [ ! -L "$backup" ] || exit 1
-    if [ ! -e "$backup" ]; then
-        (set -C; cat "$config" >"$backup") || exit 1
+    # Earlier releases wrote this file directly, so a cut could leave half of it.
+    if [ ! -e "$backup" ] || { [ -f "$backup" ] && [ "$(file_sha256 "$backup")" != "$factory" ]; }; then
+        copy="$(mktemp "$backup.XXXXXX")" && cat "$config" >"$copy" &&
+            publish_boot_file "$copy" "$backup" 600 || exit 1
     fi
     [ -f "$backup" ] && [ "$(file_sha256 "$backup")" = "$factory" ] && fsync "$backup" || exit 1
     factory_watchcat && publish_boot_file "$stage" "$config" 600 || exit 1
@@ -4955,7 +4958,7 @@ update_page_defaults() (
     } > "$dir/new" || return 1
     [ "$(file_sha256 "$dir/new")" = "$fixed" ] && [ ! -L "$file" ] &&
         [ "$(file_sha256 "$file")" = "$old" ] &&
-        mv -f "$dir/new" "$file" || return 1
+        fsync "$dir/old" "$dir/new" && mv -f "$dir/new" "$file" || return 1
     reload_page() { /usr/sbin/nginx -t "$@" && master "$@" && kill -HUP "$pid"; }
     sent=0
     if reload_page "$@"; then
