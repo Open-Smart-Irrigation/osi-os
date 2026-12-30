@@ -37,7 +37,7 @@ A dendrometer check compares the time of its recommendation and of the last wate
 
 If none of these reasons stops the check first, a zone already watered on the same date is skipped with `clock_jump_backward_suppressed`, even if a corrected clock now puts that watering in the future. The date is the one in the time zone of the check. The first check after a zone change uses its 12-hour rule instead, and a last watering up to 5 seconds in the future does not hold it.
 
-A check on a wrong clock can water a few hours before the corrected 06:00. So a zone watered by a check is also skipped with that reason until the gateway has run for 12 more hours, whatever the clock says. A restart of Node-RED ends this wait early.
+A check on a wrong clock can water a few hours before the corrected 06:00. So a zone watered by a check is also skipped with that reason until the gateway has run for 12 more hours, whatever the clock says. The first check after a zone change waits as well, with its own reason `zone_change_recent_watering`. A restart of Node-RED ends this wait early. The wait does not cost a normal day: the check runs at 06:00 local time, which cannot be changed, so after a check that ran as late as 11:00 the next one is still 19 hours away.
 
 With a confirmed clock, future readings and a last watering on a later date are ignored with a warning, and the check goes on with the remaining readings. Internet time is not required: without it, a check whose times are plausible runs as before. If it waters, the log shows `daily check: zone <id> waters by the saved time, time not confirmed by the internet`.
 

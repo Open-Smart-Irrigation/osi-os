@@ -93,15 +93,17 @@ const nowIso = new Date().toISOString();
 // F-TZ-1: on the first check after a gateway time zone change (flag set by
 // index.js) a 12-hour rule replaces the date test. A missing, unreadable or
 // future last_triggered_at gives NaN or a negative age, so it does not skip.
-// Every other check also waits 12 hours of process uptime: after a check on a
-// wrong clock, the corrected next 06:00 can be hours away and on another date.
+// Every check also waits 12 hours of process uptime: after a check on a wrong
+// clock, the corrected next 06:00 can be hours away and on another date.
 const __zoneChange = msg._zoneChangeCheck === true;
-const __sinceMs = __zoneChange ? Date.now() - Date.parse(String(zone.last_triggered_at || '')) : NaN;
-const __scheduleDebounce = __zoneChange
-  ? __sinceMs >= 0 && __sinceMs < 12 * 3600000
-  : sameLogicalWindow(Date.now(), zone.last_triggered_at, checkZone) || wateredMsAgo < 12 * 3600000;
+const __justWatered = wateredMsAgo < 12 * 3600000;
+const __sinceMs = !__zoneChange ? NaN
+  : __justWatered ? wateredMsAgo : Date.now() - Date.parse(String(zone.last_triggered_at || ''));
+const __sameWindow = !__zoneChange && sameLogicalWindow(Date.now(), zone.last_triggered_at, checkZone);
+const __scheduleDebounce = __justWatered || __sameWindow || (__sinceMs >= 0 && __sinceMs < 12 * 3600000);
 const __skipReason = __zoneChange ? 'zone_change_recent_watering' : 'clock_jump_backward_suppressed';
-const __skipWhy = __zoneChange ? 'was watered under 12 h before the first check in a new time zone' : "already fired for today's window";
+const __skipWhy = __zoneChange ? 'was watered under 12 h before the first check in a new time zone'
+  : __sameWindow ? "already fired for today's window" : 'was watered by a check under 12 h ago';
 const __skipDetail = __zoneChange
   ? { last_triggered_at: zone.last_triggered_at, hours_since_last_triggered: Math.floor(__sinceMs / 360000) / 10 }
   : {};

@@ -46,7 +46,7 @@ function started(profile) {
 
 // One check of a dry zone. `during` runs between the read of the schedule and
 // the decision; `claim` replaces the transaction of osi-db-helper.
-async function check(profile, { metric = 'SWT_1', now = NOW, last = null, trusted = true, computed = now - HOUR, during = () => {}, claim, checkZone, db = farm(metric, last), mod = started(profile) } = {}) {
+async function check(profile, { metric = 'SWT_1', now = NOW, last = null, trusted = true, computed = now - HOUR, during = () => {}, claim, checkZone, zoneChange, db = farm(metric, last), mod = started(profile) } = {}) {
   db.prepare('INSERT INTO device_data(deveui,recorded_at,swt_1) VALUES(?,?,?)').run('A840410000000002', iso(now - 600000), 50);
   db.prepare('INSERT OR REPLACE INTO zone_daily_recommendations(zone_id,date,irrigation_action,computed_at) VALUES(2,?,?,?)')
     .run(iso(now).slice(0, 10), 'maintain', iso(computed));
@@ -78,7 +78,7 @@ async function check(profile, { metric = 'SWT_1', now = NOW, last = null, truste
     }[name] }) },
     Date: Clock,
   };
-  const start = { payload: null, ...(checkZone && { _checkZone: checkZone }) };
+  const start = { payload: null, ...(checkZone && { _checkZone: checkZone }), ...(zoneChange && { _zoneChangeCheck: true }) };
   const [zone] = db.prepare(mod.buildZonesQuery(start, deps).topic).all();
   const msg = mod.buildMeanQuery({ ...start, payload: { ...zone } }, deps);
   msg.payload = db.prepare(msg.topic).all().map((r) => ({ ...r }));
@@ -165,7 +165,20 @@ for (const profile of PROFILES) for (const metric of ['SWT_1', 'DENDRO']) {
     assert.equal((await at(0, 0, { trusted: false })).watered, true);
     const held = await at(1, 4);
     assert.deepEqual([held.watered, held.reason, held.last], [false, 'clock_jump_backward_suppressed', iso(NOW)]);
+    assert.match(held.log.warn.join(), /was watered by a check under 12 h ago/);
     assert.equal((await at(2, 24)).watered, true, 'the day after waters again');
+
+    // The gateway time zone is changed in between: its first check waits as well.
+    [mod, db] = [started(profile), farm(metric, null)];
+    assert.equal((await at(0, 0, { trusted: false })).watered, true);
+    const moved = await at(1, 10, { zoneChange: true });
+    assert.deepEqual([moved.watered, moved.reason, moved.last], [false, 'zone_change_recent_watering', iso(NOW)]);
+    assert.equal((await at(1.5, 12, { zoneChange: true })).watered, true);
+
+    // A check made up at 11:00 does not hold the 06:00 of the next day.
+    [mod, db] = [started(profile), farm(metric, null)];
+    assert.equal((await at(5 / 24, 0)).watered, true);
+    assert.equal((await at(1, 19)).watered, true, 'a late check does not hold the next morning');
 
     [mod, db] = [started(profile), farm(metric, null)];
     assert.equal((await at(0, 0, { trusted: false })).watered, true);

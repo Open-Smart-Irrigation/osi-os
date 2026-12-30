@@ -28,8 +28,8 @@ change.
 1. A result without a command passes through unchanged.
 2. With a command, read `last_triggered_at` in the transaction. It must equal the
    value the decision used. Then run the update. The third output becomes `null`.
-3. A changed value, a deleted schedule or a failed write gives no output and one
-   log line.
+3. A changed value, a schedule or zone switched off or deleted, or a failed write
+   gives no output and one log line.
 4. The claims run one after the other in a queue. In a trial with the real
    driver, eight parallel claims took all four worker threads, and four of them
    failed with `SQLITE_BUSY` after 15 s. With the queue, 20 zones took 18 ms.
@@ -37,6 +37,8 @@ change.
 6. DENDRO: with a clock that is not confirmed and more than 5 s behind the
    recommendation or the last watering, write a `SKIP` row and send no command.
 7. A watering without a confirmed clock leaves one log line, not a new field.
+8. A zone watered by a check waits 12 hours of process uptime before the next
+   check may water it, also after a zone change. The time is kept in memory only.
 
 ## Tests
 
