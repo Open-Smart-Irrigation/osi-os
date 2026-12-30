@@ -23,7 +23,7 @@ let _rearm            = false;// arm again in the settings in use, without readi
 let _ranFor           = null; // ms of the latest 06:00 a check was sent for
 let _madeUpFor        = null; // ms of the 06:00 whose make-up check was used
 let _saveFailedAt     = null; // uptime when a watering of that check could not be saved
-let _clockGainMs      = 0;    // how far corrections have moved the clock forward
+let _clockGainMs      = 0;    // how far the clock was moved forward since the last check
 
 const ARM_READ_RETRIES = 12;   // with the wait below: 60 s of retries at boot
 const ARM_READ_WAIT_MS = 5000;
@@ -200,6 +200,7 @@ async function readSavedZone(db, inUse) {
 function runMessage(tsMs) {
   _ranFor       = tsMs;
   _saveFailedAt = null;
+  _clockGainMs  = 0;
   const first = _firstAt instanceof Date && tsMs === _firstAt.getTime();
   if (first) _firstAt = null;
   return first
@@ -247,13 +248,14 @@ function acceptCorrectedClock(node, droppedMs) {
 
 const MAKE_UP_UNTIL_MS  = 2 * 3600000;
 const MAKE_UP_STEADY_MS = 30 * 60000;
+const MAKE_UP_OPENED_MS = 21 * 3600000;
 
 // Until 08:00 the check of 06:00 runs once more if it did not run since the
 // start, or if one of its waterings could not be saved. First 30 steady
-// minutes: the check takes the mean of the last hour, and right after a clock
-// correction no reading has the right time. A valve that someone opened in the
-// meantime is left out (claimWatering). Openings stored before a correction
-// carry the old time, so that limit goes back by as much.
+// minutes: the check takes the mean of the last hour. claimWatering leaves out
+// a valve that was opened since 21 hours before, 09:00 the day before. That is
+// after yesterday's check, and it still finds an opening that was stored while
+// the clock was up to 21 hours behind. A larger correction moves it back more.
 function makeUpCheck(injectNode, node) {
   const now = readClockPair();
   const due = next0600(_zone, new Date(now.wallMs - MAKE_UP_UNTIL_MS)).getTime();
@@ -261,8 +263,9 @@ function makeUpCheck(injectNode, node) {
   if (_ranFor >= due && _saveFailedAt === null) return;
   if (now.uptimeMs - Math.max(_clock.uptimeMs, _saveFailedAt) < MAKE_UP_STEADY_MS || clockCorrected(_clock)) return;
   _madeUpFor = due;
+  const since = new Date(due - Math.max(MAKE_UP_OPENED_MS, _clockGainMs)).toISOString();
   node.warn('F-TZ-1: the check of ' + new Date(due).toISOString() + ' is made up now');
-  injectNode.send({ ...runMessage(due), _makeUpSince: new Date(due - _clockGainMs).toISOString() });
+  injectNode.send({ ...runMessage(due), _makeUpSince: since });
 }
 
 // Replace the running task, or retry when that failed. Its old callback does
@@ -562,8 +565,7 @@ function decide(msg, ctx = {}) {
 // No command if it cannot be written, or if it is no longer the value this
 // decision was made on: then another check has watered. The schedule must still
 // meet the conditions of the zones query. A make-up check also leaves out a
-// zone whose valve was opened, or was still to be open, after 06:00. Closing
-// orders have the duration 0; an opening without an order has no planned end.
+// zone whose valve was opened since msg._makeUpSince; 0 seconds is a closing.
 async function claimWatering([command, event, update], msg, { node, osiLib, Date = globalThis.Date }) {
   const zone = msg.zone;
   const label = 'daily check: zone ' + zone.zone_id;
@@ -575,7 +577,7 @@ async function claimWatering([command, event, update], msg, { node, osiLib, Date
       const row = await tx.get('SELECT s.last_triggered_at FROM irrigation_schedules s JOIN irrigation_zones iz ON iz.id = s.irrigation_zone_id' +
         ' WHERE iz.id = ? AND s.enabled = 1 AND iz.deleted_at IS NULL' +
         (since ? ' AND NOT EXISTS (SELECT 1 FROM valve_actuation_expectations e WHERE UPPER(e.device_eui) = UPPER(?)' +
-          ' AND e.commanded_duration_seconds <> 0 AND MAX(e.commanded_at, e.expected_close_at) >= ?)' : ''),
+          ' AND e.commanded_duration_seconds <> 0 AND e.commanded_at >= ?)' : ''),
         since ? [zone.zone_id, zone.valve_deveui, since] : [zone.zone_id]);
       if (!row || row.last_triggered_at !== zone.last_triggered_at) return false;
       await tx.run(update.topic);
@@ -583,7 +585,7 @@ async function claimWatering([command, event, update], msg, { node, osiLib, Date
     });
     if (!claimed) {
       node.warn(label + ' not watered, another check has watered or the schedule was switched off' +
-        (since ? ', or the valve was opened since 06:00' : ''));
+        (since ? ', or the valve was opened after ' + since : ''));
       return null;
     }
   } catch (e) {

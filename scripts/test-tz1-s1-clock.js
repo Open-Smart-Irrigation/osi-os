@@ -296,26 +296,29 @@ run(__filename, {}, (test) => {
   // ── The make-up check until 08:00 ──────────────────────────────────────────
   // The next poll, up to a minute later, finds a correction; from there it is 30 minutes.
   // [name, clock at the start, clock at the correction, corrected to, made up, no opening since]
+  const yesterday = '2026-06-30T09:00:00.000Z';
   for (const [name, start, wrong, right, madeUp, since] of [
-    ['POWER_BACK_0540_ONE_HOUR_BEHIND_CORRECTED_0610', '04:40', '05:10', '06:10', '2026-07-01T06:41:00.000Z', day(1, '05:00')],
-    ['CORRECTED_0728', '05:40', '05:50', '07:28', '2026-07-01T07:59:00.000Z', '2026-07-01T04:22:00.000Z'],
+    ['POWER_BACK_0540_ONE_HOUR_BEHIND_CORRECTED_0610', '04:40', '05:10', '06:10', '2026-07-01T06:41:00.000Z', yesterday],
+    ['POWER_BACK_AFTER_THREE_DAYS_CORRECTED_0610', '2026-06-28T04:40:00Z', '2026-06-28T05:10:00Z', '06:10', '2026-07-01T06:41:00.000Z', '2026-06-28T05:00:00.000Z'],
+    ['CORRECTED_0728', '05:40', '05:50', '07:28', '2026-07-01T07:59:00.000Z', yesterday],
     ['CORRECTED_0729_IS_TOO_LATE', '05:40', '05:50', '07:29', null],
-    ['CORRECTED_0740_IS_TOO_LATE', '04:40', '06:40', '07:40', null],
-    ['CORRECTED_BACK_TO_0610', '08:00', '08:10', '06:10', '2026-07-01T06:41:00.000Z', day(1)],
-    ['POWER_BACK_0630', '06:30', null, null, '2026-07-01T07:00:00.000Z', day(1)],
+    ['CORRECTED_0740_IS_TOO_LATE', '03:40', '05:40', '07:40', null],
+    ['CORRECTED_BACK_TO_0610', '08:00', '08:10', '06:10', '2026-07-01T06:41:00.000Z', yesterday],
+    ['POWER_BACK_0630', '06:30', null, null, '2026-07-01T07:00:00.000Z', yesterday],
     ['RESTART_0730_IS_TOO_LATE', '07:30', null, null, null],
   ]) {
     test(`MAKE_UP_${name}`, async (rig) => {
-      await boot(rig, day(1, start));
+      const clock = (time) => (time.length > 5 ? time : day(1, time));
+      await boot(rig, clock(start));
       if (wrong) {
-        await to(rig, day(1, wrong));
+        await to(rig, clock(wrong));
         rig.clock.set(day(1, right));
       }
       await to(rig, '2026-07-02T06:00:05Z');
       assert.deepEqual(rig.madeUp(), madeUp ? [madeUp] : []);
       assert.deepEqual(rig.state.checks.filter((c) => c.since).map((c) => c.since), madeUp ? [since] : []);
       assert.equal(rig.state.logs.filter((l) => l.includes('is made up now')).length, madeUp ? 1 : 0);
-      assert.deepEqual(rig.times(), [...(name.startsWith('CORRECTED_0740') ? [day(1)] : []), day(2)]);
+      assert.deepEqual(rig.times(), [day(2)]);
       assert.deepEqual(rig.state.errors, []);
     });
   }

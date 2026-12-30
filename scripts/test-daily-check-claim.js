@@ -190,19 +190,19 @@ for (const profile of PROFILES) for (const metric of ['SWT_1', 'DENDRO']) {
     assert.equal((await at(1, 4)).watered, true);
   });
 
-  // [opened, seconds, planned end, left out by a make-up check at 06:40]
+  // [opened, seconds, planned end, left out by a make-up check that looks back to 09:00 the day before]
   for (const [what, opened, seconds, until, skipped] of [
     ['an opening at the valve at 06:05', 5, -1, null, true],
-    ['an opening at the valve at 05:50', -10, -1, null, false],
-    ['an order at 05:50 for 20 minutes', -10, 1200, 10, true],
-    ['an order at 05:30 for 20 minutes', -30, 1200, -10, false],
-    ['an order at 06:00 for 5 minutes', 0, 300, 5, true],
+    ['an opening at the valve at 05:50 that still runs', -10, -1, null, true],
+    ['a check in the old time zone 7 hours before', -420, 1200, -400, true],
+    ['an order at 09:00 the day before', -1260, 1200, -1240, true],
+    ['a make-up check at 08:00 the day before', -1320, 1200, -1300, false],
     ['a closing order at 06:05', 5, 0, 5, false],
   ]) test(name(`a make-up check after ${what} ${skipped ? 'leaves the zone out' : 'waters'}`), async () => {
     const at = (minutes) => (minutes === null ? '' : iso(NOW + minutes * 60000));
     for (const [valve, makeUpSince, waters] of [
-      ['a840410000000001', iso(NOW), !skipped],
-      ['A840410000000009', iso(NOW), true], // the valve of another zone
+      ['a840410000000001', iso(NOW - 21 * HOUR), !skipped],
+      ['A840410000000009', iso(NOW - 21 * HOUR), true], // the valve of another zone
       ['A840410000000001', undefined, true], // the check at 06:00 does not look at openings
     ]) {
       const db = farm(metric, null);
@@ -210,7 +210,7 @@ for (const profile of PROFILES) for (const metric of ['SWT_1', 'DENDRO']) {
         VALUES('x',?,?,?,?,'unknown',?)`).run(valve, at(opened), seconds, at(until), at(opened));
       const out = await check(profile, { metric, db, now: NOW + 40 * 60000, makeUpSince });
       assert.deepEqual([out.watered, out.log.error], [waters, []], valve);
-      if (!waters) assert.match(out.log.warn[0], /zone 2 not watered.*or the valve was opened since 06:00/);
+      if (!waters) assert.match(out.log.warn[0], /zone 2 not watered.*or the valve was opened after /);
     }
   });
 

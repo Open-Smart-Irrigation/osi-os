@@ -258,8 +258,8 @@ Database: class {
       for (let i = 0; i < all.length; i += zones.length) out.push(...all.slice(i, i + zones.length).sort((a, b) => a.zone - b.zone));
       return out;
     },
-    reading(at, kpa = 50) {
-      for (const id of zones) sql(`INSERT INTO device_data(deveui,recorded_at,swt_1) VALUES('A8404100000000${id}2','${at}',${kpa});`);
+    reading(at, kpa = 50, ids = zones) {
+      for (const id of ids) sql(`INSERT INTO device_data(deveui,recorded_at,swt_1) VALUES('A8404100000000${id}2','${at}',${kpa});`);
     },
     triggered: (id) => rows(`SELECT last_triggered_at AS at FROM irrigation_schedules WHERE irrigation_zone_id=${id}`)[0].at,
     // An opening of the valve of one zone; the defaults are those of one that no command explains.
