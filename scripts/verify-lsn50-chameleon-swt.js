@@ -79,24 +79,30 @@ function tableColumns(dbPath, tableName) {
     swt2: { a: 10.40, b: 0.13, c: 7.31 },
     swt3: { a: 10.33, b: 0.12, c: 7.21 },
   };
-  assertIncludes(funcOf('lsn50-apply-config'), 'FROM chameleon_calibrations WHERE array_id = ?', 'calibration is selected by array id');
-  assertIncludes(funcOf('lsn50-apply-config'), 'b: row.sensor1_b', 'Apply Config maps stored coefficients');
 
   const { DatabaseSync } = require('node:sqlite');
   const { executeFunction } = require('./lib/flow-node-harness');
   const calibrationDb = new DatabaseSync(':memory:');
   calibrationDb.exec(fs.readFileSync(path.join(repoRoot, 'database/seed-blank.sql'), 'utf8'));
   calibrationDb.prepare('INSERT INTO chameleon_calibrations(array_id,sensor_id,sensor1_a,sensor1_b,sensor1_c,sensor2_a,sensor2_b,sensor2_c,sensor3_a,sensor3_b,sensor3_c,source,fetched_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run('AABBCCDDEEFF0011','synthetic',1,0.13,3,4,5,6,10.33,0.12,7.21,'synthetic','2026-05-10');
-  let loadedCalibration;
   try {
     const applyNode = nodeById('lsn50-apply-config');
     const applied = await executeFunction({ ...applyNode, func: 'return (async () => {\n' + applyNode.func + '\n})();' }, {
       msg: { payload: [{ chameleon_enabled: 1, dendro_enabled: 0, temp_enabled: 0, device_mode: 1 }], formattedData: { tempC1: null, batV: null, adcV: null, adcCh1V: null, dendroRatio: null, positionMm: null, dendroStemChangeUm: null, devEui: 'A840410000000001', timestamp: '2026-05-10T06:00:00Z', isChameleon: true, chameleonArrayId: 'AABBCCDDEEFF0011', chameleonR1OhmComp: 874, chameleonR2OhmComp: 836, chameleonR3OhmComp: 882 } },
       db: calibrationDb,
-      libOverrides: { chameleon: { ...chameleon, buildChameleonSwtMetrics(sample, options) { loadedCalibration = options.calibration; return chameleon.buildChameleonSwtMetrics(sample, options); } } },
     });
-    assert.deepStrictEqual(applied.errors, []);
-    assert.deepStrictEqual(loadedCalibration, { swt1: { a: 1, b: 0.13, c: 3 }, swt2: { a: 4, b: 5, c: 6 }, swt3: { a: 10.33, b: 0.12, c: 7.21 } }, 'current array-keyed loader preserves every channel coefficient');
+    assert.deepStrictEqual([applied.errors, applied.warnings], [[], []]);
+    const d = applied.result.formattedData;
+    assert.deepStrictEqual([d.swt1Kpa, d.swt2Kpa, d.swt3Kpa, d.calibrationStatus], [2.98, 9.46, 6.02, 'calibrated'], 'every channel reads with its own stored coefficients');
+
+    // A calibration that cannot be read is not a missing one: no estimate.
+    calibrationDb.exec('ALTER TABLE chameleon_calibrations RENAME TO away');
+    const failed = await executeFunction({ ...applyNode, func: 'return (async () => {\n' + applyNode.func + '\n})();' }, {
+      msg: { payload: [{ chameleon_enabled: 1, dendro_enabled: 0, temp_enabled: 0, device_mode: 1 }], formattedData: { ...d } }, db: calibrationDb,
+    });
+    const f = failed.result.formattedData;
+    assert.deepStrictEqual([f.swt1Kpa, f.swt2Kpa, f.swt3Kpa, f.calibrationStatus], [null, null, null, 'pending']);
+    assert.match(failed.warnings.join(), /chameleon calibration lookup failed: no such table/);
   } finally { calibrationDb.close(); }
 
   const sample = {
@@ -128,9 +134,7 @@ function tableColumns(dbPath, tableName) {
 
   assertLibById('lsn50-apply-config', 'chameleon', 'osi-chameleon-helper');
   assertIncludes(funcOf('lsn50-config-query-fn'), 'chameleon_enabled', 'LSN50 config query loads Chameleon enable flag');
-  assertIncludes(funcOf('lsn50-apply-config'), 'sensor1_a, sensor1_b, sensor1_c', 'LSN50 calibration query loads Chameleon coefficients');
-  assertIncludes(funcOf('lsn50-apply-config'), 'chameleon.buildChameleonSwtMetrics', 'Apply Config derives Chameleon SWT');
-  assertIncludes(funcOf('lsn50-apply-config'), 'd.swt1Kpa = swt.swt1Kpa;', 'Apply Config stores SWT1 in formattedData');
+  assertIncludes(funcOf('lsn50-apply-config'), 'await chameleon.applyCalibration(db, d, chameleonEnabled);', 'Apply Config derives Chameleon SWT');
   assertIncludes(funcOf('lsn50-apply-config'), 'if (!dendroEnabled)', 'Apply Config still gates dendrometer by dendro_enabled');
   assertExcludes(funcOf('lsn50-apply-config'), '} else if (d.isChameleon === true) {', 'Chameleon no longer bypasses dendrometer derivation');
   assertExcludes(funcOf('dendro-readings-insert-fn'), 'd.isChameleon === true', 'Dendrometer insert no longer skips Chameleon frames by type');
@@ -151,7 +155,7 @@ function tableColumns(dbPath, tableName) {
   for (const field of ['swt_1', 'swt_2']) {
     assertIncludes(historySource, field + ": 'COALESCE(dd." + field + ", dd.swt_wm" + field.slice(-1) + ")'", 'sensor history allows and coalesces ' + field);
   }
-  assert.strictEqual(chameleon.buildChameleonSwtMetrics(sample, { enabled: 1 }).swt1Kpa, null, 'uncalibrated stays pending');
+  assert.strictEqual(chameleon.buildChameleonSwtMetrics(sample, { enabled: 1 }).swt1Kpa, null, 'without an array id there is no value');
   const queryNode = nodeById('d0b2b1c1a937e16d');
   const loads = [];
   const loader = { require(name) {

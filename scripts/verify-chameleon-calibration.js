@@ -132,13 +132,27 @@ function calibrationFromArrayId(db, arrayId) {
   if (expiredMiss.n !== 0) fail('expected expired miss to be excluded by TTL filter');
   ok('expired miss row not selected by 24h TTL query');
 
-  // Test 6: calibration_status on pending (enabled, no calibration)
-  const ped = helper.buildChameleonSwtMetrics(
-    { r1OhmComp: 10000 },
-    { enabled: true, calibration: null }
-  );
-  if (ped.calibrationStatus !== 'pending') fail('expected calibrationStatus=pending, got ' + ped.calibrationStatus);
-  ok('calibrationStatus is pending when enabled without calibration');
+  // Test 6: without a calibration a healthy reading gets the default curve,
+  // any fault or an unreadable array id leaves it pending and without a value
+  const healthy = { r1OhmComp: 10000, r2OhmComp: 20000, r3OhmComp: 30000, ch3Open: 1, arrayId };
+  const est = helper.buildChameleonSwtMetrics(healthy, { enabled: true, calibration: null });
+  if (est.calibrationStatus !== 'default') fail('expected calibrationStatus=default, got ' + est.calibrationStatus);
+  if (est.swt1Kpa !== 31.35 || est.swt2Kpa !== 39.62 || est.swt3Kpa !== null) fail('default curve: ' + JSON.stringify(est));
+  ok('a healthy reading without calibration gets the default curve, an open channel no value');
+  for (const [what, sample, enabled] of [
+    ['no array id', { ...healthy, arrayId: null }, true],
+    ['an invalid array id', { ...healthy, arrayId: 'NULL' }, true],
+    ['reader missing', { ...healthy, i2cMissing: 1 }, true],
+    ['timeout', { ...healthy, timeout: 1 }, true],
+    ['temperature fault', { ...healthy, tempFault: 1 }, true],
+    ['id fault', { ...healthy, idFault: 1 }, true],
+    ['compensation pending', { ...healthy, compPending: 1 }, true],
+    ['Chameleon switched off', healthy, false],
+  ]) {
+    const none = helper.buildChameleonSwtMetrics(sample, { enabled, calibration: null });
+    if (none.calibrationStatus !== 'pending' || none.swt1Kpa !== null || none.swt2Kpa !== null) fail(what + ': ' + JSON.stringify(none));
+  }
+  ok('a fault, no array id or a switched-off Chameleon stays pending without a value');
 
     console.log('verify-chameleon-calibration PASS');
   } finally {

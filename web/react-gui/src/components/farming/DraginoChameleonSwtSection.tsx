@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { lsn50API } from '../../services/api';
 import type { Device } from '../../types/farming';
 import { useDisplayPreferences } from '../../utils/displayPreferences';
@@ -62,7 +63,7 @@ function buildInitialInputs(device: Device): Record<ChannelNumber, ChannelInput>
 
 interface ChameleonHardwareInfoProps {
   arrayId: string | null;
-  status: 'calibrated' | 'pending' | 'unknown' | null;
+  status: Device['calibration_status'];
   source: string | null;
   onRefresh: () => void;
   refreshing: boolean;
@@ -75,15 +76,18 @@ function ChameleonHardwareInfo({
   onRefresh,
   refreshing,
 }: ChameleonHardwareInfoProps) {
+  const { t } = useTranslation('devices');
   const shortId = arrayId ? arrayId.substring(2, 4) + arrayId.substring(14, 16) : null;
   const badge =
     status === 'calibrated'
       ? { label: 'Calibrated' + (source ? ` via ${source}` : ''), color: 'var(--success)' }
-      : status === 'pending'
-        ? { label: 'Pending sync…', color: 'var(--warning)' }
-        : status === 'unknown'
-          ? { label: 'Calibration unavailable', color: 'var(--text-tertiary)' }
-          : { label: 'No reading yet', color: 'var(--text-tertiary)' };
+      : status === 'default'
+        ? { label: t('deviceCard.swtEstimated', { defaultValue: 'Estimated (default calibration)' }), color: 'var(--warning)' }
+        : status === 'pending'
+          ? { label: 'Pending sync…', color: 'var(--warning)' }
+          : status === 'unknown'
+            ? { label: 'Calibration unavailable', color: 'var(--text-tertiary)' }
+            : { label: 'No reading yet', color: 'var(--text-tertiary)' };
 
   return (
     <div className="rounded-lg border border-[var(--border)] bg-[var(--card)] p-3">
@@ -131,7 +135,7 @@ export const DraginoChameleonSwtSection: React.FC<DraginoChameleonSwtSectionProp
   const [info, setInfo] = useState<string | null>(null);
   const [inputs, setInputs] = useState<Record<ChannelNumber, ChannelInput>>(() => buildInitialInputs(device));
   const [refreshing, setRefreshing] = useState(false);
-  const [calibStatus, setCalibStatus] = useState<'calibrated' | 'pending' | 'unknown' | null>(null);
+  const [calibStatus, setCalibStatus] = useState<Device['calibration_status']>(null);
   const [calibSource, setCalibSource] = useState<string | null>(null);
   const [arrayId, setArrayId] = useState<string | null>(null);
   const { swtUnit } = useDisplayPreferences();
@@ -195,9 +199,11 @@ export const DraginoChameleonSwtSection: React.FC<DraginoChameleonSwtSectionProp
     setRefreshing(true);
     try {
       const result = await lsn50API.refreshChameleonCalibration(device.deveui);
-      setCalibStatus(result.status);
+      // Without a calibration the readings stay estimated.
+      setCalibStatus((current) => (current === 'default' && result.status !== 'calibrated' ? current : result.status));
       setCalibSource(result.source ?? null);
       setInfo(result.status === 'calibrated' ? 'Calibration refreshed.' : 'Calibration not found.');
+      if (result.status === 'calibrated') onUpdate();
     } catch {
       setError('Failed to refresh calibration');
     } finally {

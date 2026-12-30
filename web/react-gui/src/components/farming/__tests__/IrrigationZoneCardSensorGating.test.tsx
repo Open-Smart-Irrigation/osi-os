@@ -175,6 +175,16 @@ describe('water card sensor gating', () => {
     expect(tile.querySelector('[data-swt-status="moist"]')).not.toBeNull();
   });
 
+  it('says on the soil tile when the value is an estimate', async () => {
+    const chameleon = { type_id: 'DRAGINO_LSN50' as const, chameleon_enabled: 1, last_seen: FRESH, latest_data: { swt_1: 45 } };
+    await openCard([sensor({ ...chameleon, calibration_status: 'default' })]);
+    expect(screen.getByTestId('water-soil-tile')).toHaveTextContent('Estimated (default calibration)');
+    cleanup();
+    await openCard([sensor({ ...chameleon, calibration_status: 'calibrated' })]);
+    expect(screen.getByTestId('water-soil-tile')).toHaveTextContent('45.0 kPa');
+    expect(screen.getByTestId('water-soil-tile')).not.toHaveTextContent('Estimated');
+  });
+
   it('hides the soil tile when the zone has no soil sensor', async () => {
     await openCard([sensor({ type_id: 'STREGA_VALVE', name: 'Valve 1' })]);
 

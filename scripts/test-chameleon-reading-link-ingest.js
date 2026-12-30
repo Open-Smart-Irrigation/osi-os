@@ -143,8 +143,10 @@ function runtime(profile, dbPath) {
     const n = flows.find((entry) => entry.id === id);
     assert.ok(n && n.type === 'function', 'function node ' + id);
     const names = (n.libs || []).map((l) => l.var);
-    const fn = new AsyncFunction('msg', 'node', 'flow', 'global', ...names, n.func);
-    return (msg) => fn(msg, node, { get() {}, set() {} }, globalApi, ...names.map((v) => libs[v]));
+    const fn = new AsyncFunction('msg', 'node', 'flow', 'global', 'context', ...names, n.func);
+    const store = new Map();
+    const context = { get: (k) => store.get(k), set: (k, v) => store.set(k, v) };
+    return (msg) => fn(msg, node, { get() {}, set() {} }, globalApi, context, ...names.map((v) => libs[v]));
   };
   const write = compile('460e0bfd95f89e67');
   const aggregate = compile('lsn50-zone-agg-fn');
@@ -165,7 +167,7 @@ function runtime(profile, dbPath) {
     assert.deepEqual(persisted.calibrated, [ARRAY]);
     assert.equal(await backfill(persisted), null);
   }
-  return { deliver, write, insert, persist, calibrate, facade, errors, warnings, chameleon: modules.chameleon };
+  return { deliver, write, insert, persist, calibrate, facade, errors, warnings, libs, chameleon: modules.chameleon, missing: compile('a8267d5391e7bad0'), refresh: compile('bcae891b14ec4604') };
 }
 
 // formattedData as "Apply Config" leaves it for a Chameleon uplink.
@@ -477,6 +479,100 @@ for (const profile of PROFILES) {
     }
     assertOpensAt(await schedule(profile, dbPath), 2, 60);
   });
+
+  // Default curve: two uplinks stored with an estimate, then the calibration.
+  const ESTIMATED = { swt1: 36.8, swt2: 41.2, calibrationStatus: 'default' };
+  const VALUES_SQL = 'SELECT dd.swt_1, dd.swt_2, dd.swt_3, cr.calibration_status AS status FROM device_data dd JOIN chameleon_readings cr ON cr.recorded_at = dd.recorded_at ORDER BY dd.id';
+  const estimates = async (rt) => {
+    await rt.deliver({ ...ESTIMATED, r1: 80000, r2: 60000, fCnt: 8, timestamp: new Date(Date.now() - 20 * 60000).toISOString() });
+    await rt.deliver({ ...ESTIMATED, r1: 90000, r2: 70000, fCnt: 9, timestamp: T0 });
+  };
+  const REAL = [{ swt_1: 80, swt_2: 60, swt_3: null, status: 'calibrated' }, { swt_1: 90, swt_2: 70, swt_3: null, status: 'calibrated' }];
+  const store = (rt) => rt.persist({ payload: { calibrations: [CALIBRATION], not_found: [] } });
+
+  test(`${profile}: an arriving calibration replaces the estimates, as history corrections`, async () => {
+    const dbPath = seedFile({ syncLinked: true });
+    const rt = runtime(profile, dbPath);
+    await estimates(rt);
+    assert.deepEqual(snapshot(dbPath, VALUES_SQL).map((r) => [r.swt_1, r.swt_2, r.status]), [[36.8, 41.2, 'default'], [36.8, 41.2, 'default']]);
+    const estimated = await schedule(profile, dbPath);
+    assert.deepEqual([estimated.row.n_points, estimated.result[0]], [2, null], 'the daily check uses the estimates; 36.8 kPa is below the 50 of the zone');
+    const appendsBefore = snapshot(dbPath, APPEND_EVENTS_SQL)[0].n;
+    await rt.calibrate();
+    assert.deepEqual(snapshot(dbPath, VALUES_SQL), REAL);
+    assert.equal(snapshot(dbPath, APPEND_EVENTS_SQL)[0].n, appendsBefore, 'no replacement append event');
+    const corrections = snapshot(dbPath, "SELECT DISTINCT row_key FROM sync_history_dirty_keys WHERE table_name = 'device_data' AND change_kind = 'correction'");
+    assert.equal(corrections.length, 2, JSON.stringify(corrections));
+    assertOpensAt(await schedule(profile, dbPath), 2, 85);
+    assert.deepEqual(rt.warnings.filter((w) => /calibration/.test(w)), []);
+  });
+
+  test(`${profile}: values made with a calibration are not recalculated when it is loaded again`, async () => {
+    const dbPath = seedFile();
+    const rt = runtime(profile, dbPath);
+    await rt.deliver({ swt1: 12, swt2: 13, calibrationStatus: 'calibrated', r1: 80000, r2: 60000 });
+    await rt.calibrate();
+    assert.deepEqual(snapshot(dbPath, VALUES_SQL), [{ swt_1: 12, swt_2: 13, swt_3: null, status: 'calibrated' }]);
+  });
+
+  test(`${profile}: the refresh button stores the calibration and recalculates the earlier readings`, async () => {
+    const dbPath = seedFile();
+    const rt = runtime(profile, dbPath);
+    await estimates(rt);
+    const [, answer] = await rt.refresh({ _refreshArrayId: ARRAY, _refreshResult: { statusCode: 200, payload: CALIBRATION } });
+    assert.deepEqual([answer.statusCode, answer.payload.status], [200, 'calibrated']);
+    assert.deepEqual(snapshot(dbPath, VALUES_SQL), REAL);
+  });
+
+  test(`${profile}: the refresh button also calculates readings that 0.9.0 only marked as calibrated`, async () => {
+    const dbPath = seedFile({ sql: `${storedRows([{ r1: 20000, r2: 30000 }])}\nUPDATE chameleon_readings SET calibration_status = 'calibrated';` });
+    const rt = runtime(profile, dbPath);
+    await rt.deliver({ swt1: 12, swt2: 13, calibrationStatus: 'calibrated', r1: 80000, r2: 60000 });
+    await rt.refresh({ _refreshArrayId: ARRAY, _refreshResult: { statusCode: 200, payload: CALIBRATION } });
+    assert.deepEqual(snapshot(dbPath, 'SELECT swt_1, swt_2 FROM device_data ORDER BY id'), [{ swt_1: 20, swt_2: 30 }, { swt_1: 12, swt_2: 13 }]);
+    assert.deepEqual(snapshot(dbPath, 'SELECT DISTINCT calibration_status AS s FROM chameleon_readings'), [{ s: 'calibrated' }]);
+  });
+
+  test(`${profile}: a calibration stored without a recalculation is applied at the next look for calibrations`, async () => {
+    const dbPath = seedFile();
+    const before = runtime(profile, dbPath);
+    await estimates(before);
+    await store(before); // a new version brings it, or the power fails here
+    assert.equal(snapshot(dbPath, VALUES_SQL)[0].status, 'default');
+    const rt = runtime(profile, dbPath);
+    assert.equal(await rt.missing({}), null, 'nothing to ask the server for');
+    assert.deepEqual(snapshot(dbPath, VALUES_SQL), REAL);
+    assert.deepEqual(rt.warnings.filter((w) => /calibration/.test(w)), []);
+  });
+
+  test(`${profile}: a long history is recalculated 500 readings at a time, the newest first`, async () => {
+    const dbPath = seedFile({ sql: storedRows(Array.from({ length: 501 }, () => ({ r1: 20000, r2: 30000 }))) });
+    const rt = runtime(profile, dbPath);
+    await store(rt);
+    const empty = () => snapshot(dbPath, 'SELECT id FROM device_data WHERE swt_1 IS NULL ORDER BY id').map((r) => r.id);
+    const [oldest] = empty();
+    await rt.missing({});
+    assert.deepEqual(empty(), [oldest]);
+    await rt.missing({});
+    assert.deepEqual(empty(), []);
+    // Nothing waits any more: no further transaction.
+    rt.facade.transaction = () => { throw new Error('no transaction expected'); };
+    await rt.chameleon.backfillLocalCalibration(rt.facade);
+  });
+
+  test(`${profile}: a failed recalculation is tried again and does not stop the request for a calibration`, async () => {
+    const dbPath = seedFile();
+    const rt = runtime(profile, dbPath);
+    await estimates(rt);
+    let fails = true;
+    rt.libs.chameleon = { ...rt.chameleon, backfillLocalCalibration: async (db) => { if (fails) throw new Error('database is locked'); return rt.chameleon.backfillLocalCalibration(db); } };
+    assert.deepEqual((await rt.missing({})).payload, { array_ids: [ARRAY] });
+    assert.deepEqual(rt.warnings.filter((w) => /calibration/.test(w)), ['calibration recalculation failed: database is locked']);
+    fails = false;
+    await store(rt);
+    assert.equal(await rt.missing({}), null);
+    assert.deepEqual(snapshot(dbPath, VALUES_SQL), REAL);
+  });
 }
 
 // Module functions called directly, through the real osi-db-helper facade.
@@ -553,7 +649,7 @@ for (const profile of PROFILES) {
     const dbPath = seedFile({ sql: storedRows([{ r1: 20000, r2: 30000 }, { r1: 100000, r2: 60000 }, { r1: 80000, r2: 40000, link: false }]) });
     const rt = runtime(profile, dbPath);
     await rt.persist({ payload: { calibrations: [CALIBRATION], not_found: [] } });
-    await rt.chameleon.backfillLocalCalibration(rt.facade, [ARRAY.toLowerCase(), 'not-an-array-id']);
+    await rt.chameleon.backfillLocalCalibration(rt.facade);
     for (const row of snapshot(dbPath, LINKED_SQL)) {
       assert.equal(row.swt_1, row.r1_ohm_comp / 1000, JSON.stringify(row));
       assert.equal(row.swt_2, row.r2_ohm_comp / 1000, JSON.stringify(row));
@@ -561,13 +657,12 @@ for (const profile of PROFILES) {
     assert.deepEqual(snapshot(dbPath, 'SELECT swt_1, swt_2 FROM device_data ORDER BY id').map((r) => [r.swt_1, r.swt_2]), [[20, 30], [100, 60], [80, 40]]);
   });
 
-  test(`${profile}: backfillLocalCalibration opens no transaction for an empty list and rejects inside another node's transaction`, async () => {
+  test(`${profile}: backfillLocalCalibration rejects inside another node's transaction and fills nothing`, async () => {
     const dbPath = seedFile({ sql: storedRows([{ r1: 20000, r2: 30000 }]) });
     const rt = runtime(profile, dbPath);
     await rt.persist({ payload: { calibrations: [CALIBRATION], not_found: [] } });
     await rt.facade.run('BEGIN IMMEDIATE');
-    await rt.chameleon.backfillLocalCalibration(rt.facade, []);
-    await assert.rejects(rt.chameleon.backfillLocalCalibration(rt.facade, [ARRAY]), /transaction within a transaction/);
+    await assert.rejects(rt.chameleon.backfillLocalCalibration(rt.facade), /transaction within a transaction/);
     await rt.facade.run('COMMIT');
     assert.deepEqual(snapshot(dbPath, 'SELECT swt_1 FROM device_data'), [{ swt_1: null }], 'nothing filled');
   });
@@ -604,7 +699,7 @@ test('the insert and backfill nodes call osi-chameleon-helper and carry no SQL o
     const backfillFunc = loadNode('d20948dd9120a3d2', profilePaths(profile).flows).func;
     assert.match(insertFunc, /const row = chameleon\.buildReadingRow\(d\);/);
     assert.match(insertFunc, /await chameleon\.insertReadingWithLink\(db, row\)/);
-    assert.match(backfillFunc, /await chameleon\.backfillLocalCalibration\(db, msg\.calibrated \|\| \[\]\)/);
+    assert.match(backfillFunc, /await chameleon\.backfillLocalCalibration\(db\)/);
     for (const func of [insertFunc, backfillFunc]) assert.doesNotMatch(func, /INSERT INTO|UPDATE device_data|SELECT /);
   }
 });

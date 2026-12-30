@@ -24,10 +24,10 @@ ChirpStack (demo gateway)
 Node-RED LSN50 decoder
   │  decode object fields → _chameleonDecoded
   │  lookup array_id in chameleon_calibrations
-  │  compute kPa inline if calibration present
+  │  compute kPa inline, with the default curve if there is no calibration
   ▼
 SQLite farming.db
-  ├── device_data      (swt_1/2/3 kPa, or NULL if pending)
+  ├── device_data      (swt_1/2/3 kPa, an estimate if default, NULL if pending)
   └── chameleon_readings (r_ohm_comp/raw, calibration_status, comp_pending)
 
 30s sync poll
@@ -35,7 +35,7 @@ SQLite farming.db
   │     POST /api/v1/sync/chameleon/calibrations/lookup
   │     → osi-server queries via.farm → stores result → responds
   │     → edge inserts into chameleon_calibrations
-  │     → calibration-local-backfill recomputes swt_* for pending rows
+  │     → calibration-local-backfill recomputes swt_* for default and pending rows
   └── sync outbox → osi-server CHAMELEON_READING_APPENDED events
 
 osi-server (Spring Boot + Postgres)
@@ -141,10 +141,10 @@ CREATE TABLE chameleon_calibration_misses (
 ### `chameleon_readings`
 One row per uplink. Raw resistance values are the source of truth; kPa is derived.
 
-Key columns: `deveui`, `recorded_at`, `array_id`, `calibration_status` (`'calibrated'` | `'pending'` | `'unknown'`), `comp_pending`, `data_invalid`, `r1_ohm_comp/raw`, `r2_ohm_comp/raw`, `r3_ohm_comp/raw`, `temp_c`, `i2c_missing`, `timeout`, `temp_fault`, `id_fault`.
+Key columns: `deveui`, `recorded_at`, `array_id`, `calibration_status` (`'calibrated'` | `'default'` | `'pending'` | `'unknown'`), `comp_pending`, `data_invalid`, `r1_ohm_comp/raw`, `r2_ohm_comp/raw`, `r3_ohm_comp/raw`, `temp_c`, `i2c_missing`, `timeout`, `temp_fault`, `id_fault`.
 
 ### `device_data`
-`swt_1` / `swt_2` / `swt_3` (kPa) hold the computed soil-water tension for the Chameleon's three channels. NULL when calibration is pending.
+`swt_1` / `swt_2` / `swt_3` (kPa) hold the computed soil-water tension for the Chameleon's three channels. With the status `'default'` they are estimates from the default curve ([values and limits](sync/chameleon-calibration.md)). NULL when calibration is pending.
 
 ---
 
@@ -154,7 +154,8 @@ Key columns: `deveui`, `recorded_at`, `array_id`, `calibration_status` (`'calibr
 1. Decoder extracts `Chameleon_Array_ID` from the uplink object.
 2. `Apply Config` looks up the array_id in `chameleon_calibrations`.
 3. **Hit** → compute kPa inline, write `device_data.swt_*`, set `calibration_status='calibrated'`.
-4. **Miss** → write `device_data.swt_*=NULL`, set `calibration_status='pending'`.
+4. **Miss, healthy reading** → compute kPa with the default curve, set `calibration_status='default'`.
+5. **Miss with a fault or without an array ID, or the lookup failed** → write `device_data.swt_*=NULL`, set `calibration_status='pending'`.
 
 ### Async fetch (every 30 seconds)
 The sync polling cycle runs `calibration-missing-query`:
@@ -184,13 +185,13 @@ Auth: `server_url` and `server_sync_token` both come from one row in `users`: th
 This differs from `sync-outbox-build` on purpose. That node fills in a missing token from `CLOUD_SYNC_TOKEN` or `SYNC_TOKEN`. Calibration never reads a token or an address from the environment, because nothing shows that an environment token belongs to the selected server. The manual refresh below follows the same rule.
 
 ### Local backfill
-After a new calibration row is inserted, `calibration-local-backfill` recomputes `device_data.swt_*` for all existing rows of that `array_id` where `swt_1 IS NULL`. Uses the same kPa formula. Runs inside a single transaction. The edge does **not** emit sync outbox events for these updates (insert-only sync semantics).
+After a new calibration row is inserted, `calibration-local-backfill` recomputes `device_data.swt_*` for the readings of that `array_id` with the status `'default'` and for those without any value, and sets the status to `'calibrated'`. Uses the same kPa formula. One run takes at most 500 readings, the newest first, in one transaction. The edge does **not** emit sync outbox events for these updates (insert-only sync semantics); the history correction phase carries them. `calibration-missing-query` does the same every 30 seconds while readings wait.
 
 ### Not-found
 If osi-server returns an array in `not_found`: insert into `chameleon_calibration_misses`, mark matching `chameleon_readings` rows as `calibration_status='unknown'`. Retried after 24h.
 
 ### Manual refresh
-The "Refresh calibration" button in the GUI calls `POST /api/devices/:deveui/chameleon/refresh-calibration` on the local Node-RED API. This bypasses the 24h miss cache and forces an immediate single-array lookup from osi-server.
+The "Refresh calibration" button in the GUI calls `POST /api/devices/:deveui/chameleon/refresh-calibration` on the local Node-RED API. This bypasses the 24h miss cache and forces an immediate single-array lookup from osi-server. A calibration it finds is stored and applied to the earlier readings in one transaction.
 
 ---
 
@@ -314,8 +315,8 @@ SELECT array_id, calibration_status, r1_ohm_comp FROM chameleon_readings WHERE d
 -- What's calibrated on the edge
 SELECT array_id, sensor_id, source, fetched_at FROM chameleon_calibrations ORDER BY fetched_at DESC;
 
--- What's pending
-SELECT DISTINCT array_id FROM chameleon_readings WHERE calibration_status='pending';
+-- What still runs on the default curve or has no value
+SELECT DISTINCT array_id, calibration_status FROM chameleon_readings WHERE calibration_status IN ('default','pending');
 
 -- Recent miss cache
 SELECT array_id, last_tried, reason FROM chameleon_calibration_misses;

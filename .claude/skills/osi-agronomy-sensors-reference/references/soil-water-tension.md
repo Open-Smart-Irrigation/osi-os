@@ -136,14 +136,17 @@ kPa = a * ln(resistance_kΩ) + b * resistance_kΩ + c
 ...clamped to `[0, 300]` kPa and rounded to 2 decimals; resistances `<= 0` or
 `>= 10,000,000 Ω` (open circuit) are rejected as `null` before the formula
 runs. `calibration_status` is `'calibrated'` (a matching `chameleon_calibrations`
-row exists), `'pending'` (Chameleon enabled, no calibration row yet), or
-implicitly `'unknown'` when the array ID itself can't be read.
+row exists), `'default'` (no row yet: calculated with the median curve
+`a 9.91, b 0.14, c 7.13`, shown as estimated, used by automatic irrigation),
+`'pending'` (no row and a fault or no readable array ID: no value), or
+`'unknown'` on older rows. Details and accuracy:
+[chameleon-calibration.md](../../../../docs/sync/chameleon-calibration.md).
 `chameleon_calibration_misses` is a 24-hour negative cache keyed by
 `array_id` so the sync worker doesn't hammer the cloud for IDs it just
 learned are missing. The Node-RED sync worker polls
 `/api/v1/sync/chameleon/calibrations/lookup` every 30 s (same cadence as
 pending-commands) for any outstanding misses, persists new rows locally, and
-backfills previously-pending `device_data.swt_*` values.
+recalculates the `device_data.swt_*` values of default and pending readings.
 
 **Raw vs canonical:** `chameleon_readings` is the raw/diagnostic mirror (raw +
 compensated resistances, status flags, array ID, calibration_status) —

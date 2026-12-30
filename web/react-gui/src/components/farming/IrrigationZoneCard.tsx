@@ -773,6 +773,9 @@ export const IrrigationZoneCard: React.FC<IrrigationZoneCardProps> = ({
                 {soilTriggerProbeLine && (
                   <p className="text-sm font-semibold text-[var(--warn-text)]">{soilTriggerProbeLine}</p>
                 )}
+                {soilShowsValue && soilNow.includesEstimate && (
+                  <p className="text-sm text-[var(--warn-text)]">{t('deviceCard.swtEstimated', { defaultValue: 'Estimated (default calibration)' })}</p>
+                )}
                 {soilShowsValue && soilNow.includesWatermark && (
                   <p className="mt-2 text-sm text-[var(--text-secondary)]">{t('watermark.automation.zonePhase1Notice')}</p>
                 )}

@@ -10,6 +10,7 @@ const STATUS_LABELS: Record<string, string> = {
   'history.soil.state.moist': 'Moist',
   'history.soil.state.dry': 'Dry',
   'deviceCard.chameleonNoValidSample': 'No valid Chameleon sample',
+  'deviceCard.swtEstimated': 'Estimated (default calibration)',
   'watermark.automation.phase1Notice': 'Phase 1 automation does not use WATERMARK readings to decide irrigation.',
 };
 
@@ -61,6 +62,16 @@ describe('DraginoTempCard SWT unit preference', () => {
 
     expect(screen.getByText('2.48 pF')).toBeInTheDocument();
     expect(screen.queryByText('30.0 kPa')).not.toBeInTheDocument();
+  });
+  it('marks readings made with the default calibration as estimated', () => {
+    const { rerender } = render(<DraginoTempCard device={{ ...chameleonDevice, calibration_status: 'default' }} removeContext="farm" />);
+    expect(screen.getByText('Estimated (default calibration)')).toBeInTheDocument();
+    rerender(<DraginoTempCard device={{ ...chameleonDevice, calibration_status: 'calibrated' }} removeContext="farm" />);
+    expect(screen.queryByText('Estimated (default calibration)')).not.toBeInTheDocument();
+    // Nothing is estimated when no sensor of the array has a value.
+    const none = { ...chameleonDevice.latest_data!, swt_1: null, swt_2: null, swt_3: null };
+    rerender(<DraginoTempCard device={{ ...chameleonDevice, latest_data: none, calibration_status: 'default' }} removeContext="farm" />);
+    expect(screen.queryByText('Estimated (default calibration)')).not.toBeInTheDocument();
   });
   it('keeps pF display while deriving three LSN50 statuses from kPa', () => {
     window.localStorage.setItem('osi.display.swtUnit', 'pF');
