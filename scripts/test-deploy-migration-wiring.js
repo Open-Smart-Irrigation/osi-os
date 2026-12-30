@@ -96,7 +96,7 @@ test('deploy migration wiring self-heal prunes and disk-preflights before stoppi
   );
   const dbBytesIdx = indexOf('db_bytes=$(ls -ln "$DB_PATH" | awk \'{print $5}\')');
   const availKbIdx = indexOf('avail_kb=$(df -k "$backup_dir" | tail -1 | awk \'{print $(NF-2)}\')');
-  const reqKbIdx = indexOf('req_kb=$(( 2 * db_kb + margin_mb * 1024 ))');
+  const reqKbIdx = indexOf('req_kb=$(( 3 * db_kb + margin_mb * 1024 ))');
   const errorIdx = indexOf('ERROR: insufficient disk for a safe schema migration');
   const restartFlagIdx = indexOf('node_red_restart_needed=1');
   const stopIdx = indexOf('/etc/init.d/node-red stop');
@@ -440,7 +440,7 @@ test('deploy migration wiring: the disk preflight counts and names earlier datab
     fs.writeFileSync(`${db}.bak-2026-11-12T00-00-00-000Z`, Buffer.alloc(10 * 1024));
     const bin = path.join(dir, 'bin');
     fs.mkdirSync(bin);
-    // df reports less than twice the database plus the margin.
+    // df reports less than three times the database plus the margin.
     fs.writeFileSync(path.join(bin, 'df'), '#!/bin/sh\necho "Filesystem 1K-blocks Used Available Use% Mounted"\necho "/dev/x 100 50 50 50% /data"\n', { mode: 0o755 });
     // One payload an earlier deploy staged and never switched to (R3, item 4).
     const stub = 'swap_call() { [ "$1" = staleStageSizes ] && echo "20261101T000000Z 30"; }';

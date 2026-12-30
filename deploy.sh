@@ -2764,8 +2764,8 @@ hold_failed_restore() {
     node_red_restart_needed=0 identityd_deploy_state="fatal_hold" RECONCILE_PLANNED_SCHEMA=""
     hfr_op="${1:-migration}"
     hfr_backup_dir="${backup_dir:-/data/backups/migrate}"
-    swap_call writePayloadState "${PRE_STOP_ACTIVE:-}" held "the ${hfr_op} failed and the restore of its pre-migration copy was refused or failed its integrity check or publication; the database needs an operator before anything starts: check it, and restore the pre-migration copy kept in ${hfr_backup_dir} (see the deploy log). Steps: docs/operations/damaged-farm-database.md, sections 2, 3, 5 and 6" deploy.sh >/dev/null 2>&1 || true
-    printf '%s\n' "HELD: Node-RED stopped. The ${hfr_op} failed and the restore of its pre-migration copy was refused or failed its integrity check or publication. Check the database, and restore the pre-migration copy kept in ${hfr_backup_dir} (see the deploy log). Steps: docs/operations/damaged-farm-database.md, sections 2, 3, 5 and 6." > "${DEPLOY_HELD_FILE:-${SWAP_ROOT:-/srv/node-red}/DEPLOY-HELD}" 2>/dev/null || true
+    swap_call writePayloadState "${PRE_STOP_ACTIVE:-}" held "the ${hfr_op} failed and the restore of its pre-migration copy was refused or failed its integrity check or publication; the database needs an operator before anything starts: check it, and restore the pre-migration copy kept in ${hfr_backup_dir} (see the deploy log). Steps: docs/operations/damaged-farm-database.md, sections 2, 3, 4(a), 5 and 6" deploy.sh >/dev/null 2>&1 || true
+    printf '%s\n' "HELD: Node-RED stopped. The ${hfr_op} failed and the restore of its pre-migration copy was refused or failed its integrity check or publication. Check the database, and restore the pre-migration copy kept in ${hfr_backup_dir} (see the deploy log). Steps: docs/operations/damaged-farm-database.md, sections 2, 3, 4(a), 5 and 6." > "${DEPLOY_HELD_FILE:-${SWAP_ROOT:-/srv/node-red}/DEPLOY-HELD}" 2>/dev/null || true
     prove_hold_stops || echo "ERROR: a stop this hold relies on could not be proven again; inspect Node-RED and identityd before anything else" >&2
     echo "ERROR: ${hfr_op} failed and backup restore was refused or failed its integrity check or publication; leaving Node-RED and identityd stopped" >&2
 }
@@ -3355,7 +3355,9 @@ run_schema_migration() {
     avail_kb=$(df -k "$backup_dir" | tail -1 | awk '{print $(NF-2)}')
     db_kb=$(( (db_bytes + 1023) / 1024 ))
     margin_mb="${MIGRATE_MIN_FREE_MARGIN_MB:-128}"
-    req_kb=$(( 2 * db_kb + margin_mb * 1024 ))
+    # The copy taken here, the runner's own copy, and the one a restore writes
+    # beside the database when the migration fails.
+    req_kb=$(( 3 * db_kb + margin_mb * 1024 ))
     case "$avail_kb" in
         ''|*[!0-9]*)
             echo "WARNING: could not parse available disk space for $backup_dir; proceeding without a disk preflight gate" >&2
@@ -3381,7 +3383,7 @@ run_schema_migration() {
                 copies="$copies $(printf '%s\n' "$stale_list" | awk -v root="$PAYLOADS_ROOT" '{ printf "%s/%s ", root, $1 }')"
                 copies_kb=$((copies_kb + stale_kb))
             fi
-            echo "Disk: need ~${req_kb}KB (twice the database plus ${margin_mb}MB) on $backup_dir, have ${avail_kb}KB; earlier database copies and staged payloads take ${copies_kb}KB"
+            echo "Disk: need ~${req_kb}KB (three times the database plus ${margin_mb}MB) on $backup_dir, have ${avail_kb}KB; earlier database copies and staged payloads take ${copies_kb}KB"
             if [ "$avail_kb" -lt "$req_kb" ]; then
                 echo "ERROR: insufficient disk for a safe schema migration on $backup_dir: need ~${req_kb}KB, have ${avail_kb}KB" >&2
                 if [ -n "$copies" ]; then
@@ -3724,7 +3726,7 @@ early_disk_check() {
     for edc_file in "$DB_PATH" "$DB_PATH-wal"; do
         [ -e "$edc_file" ] && edc_db_kb=$((edc_db_kb + ($(ls -ln "$edc_file" | awk '{print $5}') + 1023) / 1024))
     done
-    edc_need_kb=$((2 * edc_db_kb + ${MIGRATE_MIN_FREE_MARGIN_MB:-128} * 1024))
+    edc_need_kb=$((3 * edc_db_kb + ${MIGRATE_MIN_FREE_MARGIN_MB:-128} * 1024))
     edc_free_kb=0
     [ -z "${migrations_dir:-}" ] || edc_free_kb="$(node "$TMP_DIR/scripts/migrate-cli.js" "$DB_PATH" --backup-dir "$edc_backup" --migrations-dir "$migrations_dir" --prune-plan 2>/dev/null || echo 0)"
     case "$edc_free_kb" in ''|*[!0-9]*) edc_free_kb=0 ;; esac
