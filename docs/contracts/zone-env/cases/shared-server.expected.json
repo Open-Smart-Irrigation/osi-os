@@ -400,5 +400,6 @@
     "fallbackReason": null,
     "fallbackReasonCode": null
   },
-  "drift": null
+  "drift": null,
+  "lastDailyCheck": null
 }

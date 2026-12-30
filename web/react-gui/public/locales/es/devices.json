@@ -213,6 +213,7 @@
   },
   "zone": {
     "configure": "Configurar",
+    "soilDataMissing": "Sin riego automático en la comprobación del {{time}}: no hubo ninguna lectura válida del suelo en la hora anterior. Revise los sensores de suelo de esta zona.",
     "chips": {
       "dendroActive": "Dendrómetro activo",
       "schedulerOff": "Programación desactivada",

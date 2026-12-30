@@ -213,6 +213,7 @@
   },
   "zone": {
     "configure": "Konfigurieren",
+    "soilDataMissing": "Keine automatische Bewässerung bei der Prüfung vom {{time}}: Aus der Stunde davor lag keine gültige Bodenmessung vor. Bodensensoren dieser Zone prüfen.",
     "chips": {
       "dendroActive": "Dendrometer aktiv",
       "schedulerOff": "Zeitplan aus",

@@ -1,8 +1,9 @@
 'use strict';
-// The one reviewed difference from the frozen legacy trace: the environment
+// The two reviewed differences from the frozen legacy trace. The environment
 // summary reads both tables' columns and attempts ADD COLUMN only for missing
-// ones. The legacy node attempted all ten on every request. compare() stays
-// strict; callers state the new expectation with these two functions.
+// ones; the legacy node attempted all ten on every request. And a summary ends
+// with one read of the zone's last daily check. compare() stays strict; callers
+// state the new expectation with these two functions.
 const assert = require('node:assert/strict');
 const NODE = 'zone-env-fn';
 const ALTERS = [
@@ -18,9 +19,19 @@ const ALTERS = [
   'ALTER TABLE devices ADD COLUMN deleted_at DATETIME',
 ];
 const READS = ['PRAGMA table_info(irrigation_zones)', 'PRAGMA table_info(devices)'];
+const LAST_CHECK = "SELECT action,reason,strftime('%Y-%m-%dT%H:%M:%SZ',created_at) AS checked_at FROM irrigation_events WHERE irrigation_zone_id=1" +
+  " AND threshold_kpa IS NOT NULL AND created_at>=datetime('now','-2 days') ORDER BY id DESC LIMIT 1";
 const statements = kind => sql => ({ kind, sql, params: [] });
 // Only the legacySchema fixture lacks compatibility columns, and it lacks all ten.
 const needed = c => c.legacySchema ? ALTERS : [];
+// The fixtures hold no daily check, so the new field is null.
+const withNewFields = message => message && message.statusCode === 200
+  ? { ...message, payload: { ...message.payload, lastDailyCheck: null } } : message;
+
+// The same for the messages that the real Node-RED sent.
+function expectNative(native, c) {
+  return c.node === NODE ? { ...native, outputs: native.outputs.map(sent => sent.map(withNewFields)) } : native;
+}
 
 function expectColumnReads(legacy, c) {
   const isAlter = t => String(t.sql).startsWith('ALTER TABLE ');
@@ -35,6 +46,12 @@ function expectColumnReads(legacy, c) {
   const trace = [...legacy.trace.slice(0, at), ...READS.map(statements('all')), ...needed(c).map(statements('run')),
     ...legacy.trace.slice(at + ALTERS.length)];
   const expected = { ...legacy, trace };
+  const served = legacy.result && legacy.result.statusCode === 200;
+  if (served || c.closeError) {
+    trace.splice(trace.findIndex(t => t.kind === 'close'), 0, statements('all')(LAST_CHECK));
+  }
+  // The real Node-RED run has no msg.
+  for (const key of served ? ['result', 'msg'] : []) if (legacy[key]) expected[key] = withNewFields(legacy[key]);
   if (legacy.branches && !c.legacySchema) {
     // The ten swallowed duplicate-column errors are no longer raised.
     const raised = ALTERS.map(sql => ({ sql, message: 'duplicate column name: ' + sql.split(' ')[5] }));
@@ -66,4 +83,4 @@ async function runAdapted(run, c, legacy) {
   assert.deepEqual(reached, mapped.faultSql === undefined ? [] : [target], c.name + ' fault target');
   return result;
 }
-module.exports = { expectColumnReads, faultAfterColumnReads, runAdapted, ALTERS, READS };
+module.exports = { expectColumnReads, expectNative, faultAfterColumnReads, runAdapted, ALTERS, READS, LAST_CHECK };

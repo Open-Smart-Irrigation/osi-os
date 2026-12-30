@@ -213,6 +213,7 @@
   },
   "zone": {
     "configure": "Configura",
+    "soilDataMissing": "Nessuna irrigazione automatica al controllo del {{time}}: nessuna lettura valida del suolo nell'ora precedente. Controllare i sensori del suolo di questa zona.",
     "chips": {
       "dendroActive": "Dendrometro attivo",
       "schedulerOff": "Pianificazione disattivata",

@@ -283,6 +283,12 @@ export const IrrigationZoneCard: React.FC<IrrigationZoneCardProps> = ({
   const hasDendroDevices = lsn50Nodes.some(d => d.dendro_enabled === 1);
   const schedMetric = zone.schedule?.triggerMetric ?? zone.schedule?.trigger_metric;
   const schedEnabled = zone.schedule?.enabled ?? false;
+  // The daily check waters nothing when it finds no valid soil reading of the
+  // last hour. Shown as long as that was the last check and the schedule is on.
+  const lastDailyCheck = environmentSummary?.lastDailyCheck;
+  const checkWithoutSoilData = schedEnabled && lastDailyCheck?.reason === 'no_data_last_hour'
+    ? dateFormat.dateTime(lastDailyCheck.checkedAt)
+    : null;
   const cropType = zone.cropType;
   const catalogueCrop = cropById(cropType);
   const cropLabel = formCropValue(cropType) === 'other'
@@ -556,6 +562,16 @@ export const IrrigationZoneCard: React.FC<IrrigationZoneCardProps> = ({
           </span>
         )}
       </div>
+
+      {/* Outside the water card: a zone without any reading has none. */}
+      {checkWithoutSoilData && (
+        <div data-testid="soil-data-missing" className="mb-4 rounded-xl border border-[var(--warn-border)] bg-[var(--warn-bg)] px-3 py-2 text-sm text-[var(--warn-text)]">
+          {t('zone.soilDataMissing', {
+            time: checkWithoutSoilData,
+            defaultValue: 'No automatic watering at the check of {{time}}: there was no valid soil reading from the hour before. Look at the soil sensors of this zone.',
+          })}
+        </div>
+      )}
 
       {error && (
         <div className="bg-[var(--error-bg)] border border-[var(--error-bg)] text-[var(--error-text)] px-3 py-2 rounded-lg mb-4 text-sm">
