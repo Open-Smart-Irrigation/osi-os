@@ -3734,6 +3734,7 @@ early_disk_check() {
     esac
     if [ $((edc_avail_kb + edc_free_kb)) -lt "$edc_need_kb" ]; then
         echo "ERROR: insufficient disk for a safe schema migration on $edc_backup: need ~${edc_need_kb}KB, have ${edc_avail_kb}KB plus ${edc_free_kb}KB in pre-migration copies the prune removes; refusing before any configuration is changed" >&2
+        echo "About $(((edc_need_kb - edc_avail_kb - edc_free_kb + 1023) / 1024)) MB are missing. Save older database copies ($DB_PATH.bak-*, /data/db/backups/*) on another computer, remove them here and run the deploy again" >&2
         return 1
     fi
 }

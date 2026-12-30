@@ -35,6 +35,8 @@ test('B1: exactly the retained copies: refused before any change, the tree byte-
     assert.notEqual(r.status, 0, r.stdout + r.stderr);
     assert.doesNotMatch(r.stdout, /CONFIGURATION_REACHED/);
     assert.match(r.stderr, /insufficient disk for a safe schema migration .* plus 0KB in pre-migration copies the prune removes; refusing before any configuration is changed/);
+    const [, need, have] = r.stderr.match(/need ~(\d+)KB, have (\d+)KB/).map(Number);
+    assert.match(r.stderr, new RegExp(`About ${Math.ceil((need - have) / 1024)} MB are missing\\. Save older database copies .* and run the deploy again`));
     assert.deepEqual(g.manifest(), before, 'the gateway-side tree is byte-identical');
   } finally { g.cleanup(); }
 });
