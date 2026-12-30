@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import i18next from 'i18next';
 import { I18nextProvider, initReactI18next } from 'react-i18next';
@@ -15,6 +15,7 @@ import ptDevices from '../../../../public/locales/pt/devices.json';
 
 import { IrrigationZoneCard } from '../IrrigationZoneCard';
 import type { Device, IrrigationZone, ZoneEnvironmentSummary } from '../../../types/farming';
+import { createDateFormatter } from '../../../utils/datetime';
 import { SENSOR_FRESHNESS_WINDOW_MS } from '../../../utils/zoneSoil';
 
 const apiMocks = vi.hoisted(() => ({
@@ -831,4 +832,52 @@ describe('soil tile channel and verdict', () => {
     expect(tile).not.toHaveTextContent('Below the trigger');
   });
 
+});
+
+describe('daily check without soil readings', () => {
+  const scheduled = (enabled: boolean) => ({
+    ...zone,
+    schedule: { irrigation_zone_id: 12, trigger_metric: 'SWT_1', threshold_kpa: 30, enabled },
+  } as IrrigationZone);
+  // What a gateway sends for a zone whose sensors never reported: no water card.
+  const withCheck = (reason: string | null) => ({
+    ...summary,
+    water: { ...summary.water, observedAt: null },
+    lastDailyCheck: reason && { action: 'SKIP', reason, checkedAt: '2026-07-08T04:00:00Z' },
+  } as ZoneEnvironmentSummary);
+
+  async function show(reply: ZoneEnvironmentSummary, enabled = true, language: keyof typeof localeDevices = 'en') {
+    apiMocks.getSummary.mockResolvedValue(reply);
+    render(
+      <I18nextProvider i18n={buildTestI18n(language)}>
+        <MemoryRouter>
+          <IrrigationZoneCard zone={scheduled(enabled)} devices={[]} unassignedDevices={[]} onUpdate={vi.fn()} />
+        </MemoryRouter>
+      </I18nextProvider>,
+    );
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(apiMocks.getSummary).toHaveBeenCalled();
+    return screen.queryByTestId('soil-data-missing');
+  }
+
+  it.each(Object.keys(localeDevices) as Array<keyof typeof localeDevices>)(
+    'says on the closed card that nothing was watered, and when: %s', async (language) => {
+      const line = await show(withCheck('no_data_last_hour'), true, language);
+      expect(screen.queryByTestId('water-today-card')).not.toBeInTheDocument();
+      const time = createDateFormatter(language).dateTime('2026-07-08T04:00:00Z') as string;
+      expect(line).toHaveTextContent(localeDevices[language].zone.soilDataMissing.replace('{{time}}', time));
+    },
+  );
+
+  it('says nothing after a check with readings, without a check, or from an older gateway', async () => {
+    expect(await show(withCheck('below_threshold'))).toBeNull();
+    cleanup();
+    expect(await show(withCheck(null))).toBeNull();
+    cleanup();
+    expect(await show(summary)).toBeNull();
+  });
+
+  it('says nothing while the schedule is off', async () => {
+    expect(await show(withCheck('no_data_last_hour'), false)).toBeNull();
+  });
 });

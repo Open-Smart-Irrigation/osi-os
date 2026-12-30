@@ -210,6 +210,7 @@
   },
   "zone": {
     "configure": "Configure",
+    "soilDataMissing": "No automatic watering at the check of {{time}}: there was no valid soil reading from the hour before. Look at the soil sensors of this zone.",
     "chips": {
       "dendroActive": "Dendro active",
       "schedulerOff": "Scheduler off",

@@ -219,6 +219,19 @@ async function getCachedSharedBundle(zoneUuid) {
     lastReceivedAt: ZE.trimToNull(row.last_received_at)
   };
 }
+// The last daily check of this zone, for the warning on the zone card. A check
+// always stores its limit; the events of a valve have none. The scheduler writes
+// one event per day, so an older one means that no check has run since.
+async function lastDailyCheck(zoneId) {
+  try {
+    const rows = await q("SELECT action,reason,strftime('%Y-%m-%dT%H:%M:%SZ',created_at) AS checked_at FROM irrigation_events" +
+      ' WHERE irrigation_zone_id=' + Number(zoneId) + " AND threshold_kpa IS NOT NULL AND created_at>=datetime('now','-2 days') ORDER BY id DESC LIMIT 1");
+    return rows[0] ? { action: rows[0].action, reason: rows[0].reason, checkedAt: rows[0].checked_at } : null;
+  } catch (error) {
+    node.warn('zone-env last daily check failed: ' + String(error && error.message || error));
+    return null;
+  }
+}
 async function putSharedBundle(zone, summary, nowIso) {
   const zoneUuid = ZE.trimToNull(zone && zone.zone_uuid);
   if (!zoneUuid || !summary || typeof summary !== 'object') return;
@@ -827,6 +840,7 @@ try {
     };
   }
 
+  summary.lastDailyCheck = await lastDailyCheck(zone.id);
   await close();
   return respond(summary, 200);
 } catch (error) {

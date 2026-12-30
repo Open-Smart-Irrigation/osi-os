@@ -739,6 +739,8 @@ export interface ZoneEnvironmentSummary {
   forecast: ForecastEnvironment;
   display?: DisplayStatus | null;
   drift?: RecommendationDrift | null;
+  /** The zone's last daily check within two days. Absent on older gateways. */
+  lastDailyCheck?: { action: string; reason: string; checkedAt: string } | null;
 }
 
 export interface DisplayStatus {
