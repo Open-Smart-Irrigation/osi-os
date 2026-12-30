@@ -35,6 +35,7 @@ const CANONICAL_PAYLOAD = [
   'files/etc/nginx',
   'files/etc/redis.conf',
   'files/etc/sysupgrade.conf',
+  'files/etc/uci-defaults/59_osi_farm_redirect',
   'files/etc/uci-defaults/90_osi_rootfs_grow',
   'files/etc/uci-defaults/94_osi_identityd_enable',
   'files/etc/uci-defaults/95_osi_bootstrap_enable',
