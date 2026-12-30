@@ -223,19 +223,20 @@ export function getStregaActuationFeedback(
   timeZone?: string | null,
   t: Translate = defaultTranslate,
   language?: string | null,
-  currentState?: Device['current_state'],
+  device?: Device,
 ): ValveActuationFeedback | null {
   const row = latestActuationForDevice(deviceEui, rows);
   if (!row) return null;
 
   if (row.commandedDurationSeconds === 0) {
     const credited = row.observedCloseAt && row.reconciliationState === 'OBSERVED_CLOSED';
-    if (credited && currentState === 'OPEN') return null;
+    if (credited && device?.current_state === 'OPEN') return null;
     if (row.status === 'CANCELLED') return null;
-    if (row.status === 'COMMAND_FAILED') {
+    if (!credited && row.status === 'COMMAND_FAILED') {
+      if (device && hasNewerDeviceObservationThan(device, row.commandAppliedAt ?? row.commandedAt)) return null;
       return { tone: 'queued', label: t('irrigationOutcomes.status.COMMAND_FAILED', { defaultValue: 'Command failed' }), detail: null };
     }
-    if (currentState === 'OPEN') {
+    if (device?.current_state === 'OPEN' && hasNewerDeviceObservationThan(device, row.commandedAt)) {
       return {
         tone: 'queued',
         label: t('stregaValve.actuationFeedback.closeStillOpen', { defaultValue: 'Close requested · still reporting open' }),
@@ -902,7 +903,7 @@ export const StregaValveCard: React.FC<StregaValveCardProps> = ({
   const isOpen = displayedState === 'OPEN';
   const isUnknown = displayedState === 'UNKNOWN';
   const actuationFeedback = getStregaActuationFeedback(
-    device.deveui, irrigationActuations, timeZone, t as Translate, i18n?.language, device.current_state,
+    device.deveui, irrigationActuations, timeZone, t as Translate, i18n?.language, device,
   );
   const hasActiveActuation = hasActiveValveActuation(device);
   // The intent line only makes sense while there is a commanded target to explain; once it's
