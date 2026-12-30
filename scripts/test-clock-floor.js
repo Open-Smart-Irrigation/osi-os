@@ -25,6 +25,8 @@ const BASE = path.join(REPO, 'openwrt/package/base-files/files');
 const FLOOR = 'etc/osi-clock-floor';
 const HOOK = 'etc/hotplug.d/ntp/70-osi-irrigation-clock';
 const H = 3600;
+// What the service asks of the program: first save, then every so many seconds.
+const [FIRST, EVERY] = [60, 600];
 const at = (text) => Date.parse(`${text}Z`) / 1000;
 const iso = (seconds) => new Date(seconds * 1000).toISOString().slice(0, 16);
 
@@ -124,9 +126,9 @@ class Gateway {
   run(seconds) {
     const end = this.clock + seconds;
     if (fs.existsSync(this.at('usr/libexec/osi-clock-floor'))) {
-      const naps = seconds < 600 ? 0 : 1 + Math.floor((seconds - 600) / H);
+      const naps = seconds < FIRST ? 0 : 1 + Math.floor((seconds - FIRST) / EVERY);
       fs.writeFileSync(this.at('naps'), 'nap\n'.repeat(naps));
-      this.program('loop', '600', String(H));
+      this.program('loop', String(FIRST), String(EVERY));
     }
     this.clock = end;
     if (fs.existsSync(this.at('rtc0'))) fs.writeFileSync(this.at('rtc0'), `${this.chip + seconds}\n`);
@@ -155,7 +157,7 @@ class Gateway {
   }
 }
 
-test('power cut every 12 h without network: the clock goes on, less than an hour behind', (t) => {
+test('power cut every 12 h without network: the clock goes on, at most ten minutes behind', (t) => {
   const start = '2026-12-26T14:00';
   // What happens today: every start is at 14:00 again, and 06:00 never comes.
   const today = new Gateway(t, { clock: start, setting: start, without: ['usr/libexec/osi-clock-floor'] });
@@ -169,19 +171,34 @@ test('power cut every 12 h without network: the clock goes on, less than an hour
   let real = at(start);
   for (let n = 0; n < 4; n += 1) {
     const clock = gateway.boot();
-    assert.ok(clock <= real && real - clock <= n * H, `start ${n}: ${iso(clock)} for ${iso(real)}`);
+    assert.ok(clock <= real && real - clock <= n * EVERY, `start ${n}: ${iso(clock)} for ${iso(real)}`);
     gateway.run(12 * H);
     real += 12 * H;
     gateway.cut();
   }
   assert.ok(gateway.boot() > at('2026-12-28T06:00'), iso(gateway.clock));
-  assert.deepEqual(fs.readFileSync(gateway.at('slept'), 'utf8').split('\n').slice(0, 3), ['600', '3600', '3600']);
+  assert.deepEqual(fs.readFileSync(gateway.at('slept'), 'utf8').split('\n').slice(0, 3), ['60', '600', '600']);
 });
 
-test('a power cut in the first ten minutes changes nothing', (t) => {
+// A daily check refuses while the clock is behind the newest reading, so the
+// clock has to get past it even when the power never stays for long.
+test('many short power cuts without network: every start is later than the one before', (t) => {
+  for (const [minutes, gain] of [[2, 60], [9, 60], [15, 660]]) {
+    const gateway = new Gateway(t, { clock: '1970-01-01T00:00', setting: '2026-12-26T05:00' });
+    let clock = gateway.boot();
+    for (let n = 0; n < 6; n += 1) {
+      gateway.run(minutes * 60);
+      gateway.cut();
+      assert.equal(gateway.boot() - clock, gain, `${minutes} min of power, start ${n + 2}`);
+      clock = gateway.clock;
+    }
+  }
+});
+
+test('a power cut in the first minute changes nothing', (t) => {
   const gateway = new Gateway(t, { clock: '1970-01-01T00:00', setting: '2026-12-26T14:00' });
   gateway.boot();
-  gateway.run(599);
+  gateway.run(59);
   assert.equal(gateway.floor, null);
   gateway.cut();
   assert.equal(iso(gateway.boot()), '2026-12-26T14:00');
@@ -197,7 +214,7 @@ test('a clean restart without network does not turn the clock back', (t) => {
   // The same with the save behind umount: the card is closed and the time is lost.
   const late = new Gateway(t, { clock: '2026-12-26T14:00', setting: '2026-12-25T08:00',
     change: (name, text) => (name === 'etc/init.d/osi-clock-floor' ? text.replace('STOP=89', 'STOP=91') : text) });
-  late.run(300);
+  late.run(59);
   late.stop();
   assert.equal(iso(late.boot()), '2026-12-25T08:00');
 });
@@ -211,7 +228,7 @@ test('a card without the file starts, and the file is an empty regular one, 0600
   assert.ok(stat.isFile());
   assert.equal(stat.size, 0);
   assert.equal(stat.mode & 0o777, 0o600);
-  assert.equal(iso(gateway.floor), '2026-12-26T14:10');
+  assert.equal(iso(gateway.floor), '2026-12-26T14:11');
   assert.equal(gateway.log, '');
 });
 
@@ -245,8 +262,8 @@ test('a full, read-only or broken place stops neither start, service, hook nor s
     assert.equal(gateway.ntp().status, 0, fault);
     assert.equal(JSON.parse(fs.readFileSync(gateway.at('run/marker.json'), 'utf8')).stratum, 3, fault);
     fs.writeFileSync(gateway.at('naps'), 'nap\nnap\nnap\n');
-    gateway.program('loop', '600', '3600');
-    assert.equal(fs.readFileSync(gateway.at('slept'), 'utf8'), '600\n3600\n3600\n3600\n', `${fault}: the loop goes on`);
+    gateway.program('loop', '60', '600');
+    assert.equal(fs.readFileSync(gateway.at('slept'), 'utf8'), '60\n600\n600\n600\n', `${fault}: the loop goes on`);
     const before = iso(gateway.clock);
     gateway.stop();
     // A card that only refused the sync still gets the time from umount.
@@ -298,6 +315,21 @@ test('file and clock chip in the future: NTP corrects the file, a clean stop the
   assert.equal(gateway.boot(), real);
 });
 
+test('a clock 20 months ahead at the start: the first save keeps it, internet time puts the file right at once', (t) => {
+  const real = at('2026-12-26T14:00');
+  for (const chip of [false, true]) {
+    const gateway = new Gateway(t, { clock: '1970-01-01T00:00', setting: '2028-08-26T14:00' });
+    if (chip) fs.writeFileSync(gateway.at('rtc0'), `${at('2028-08-26T14:00')}\n`);
+    gateway.boot();
+    gateway.run(FIRST);
+    assert.equal(iso(gateway.floor), '2028-08-26T14:01', 'nothing on the gateway can tell that this is wrong');
+    gateway.ntp(real + FIRST);
+    assert.equal(gateway.floor, real + FIRST);
+    gateway.cut();
+    assert.equal(gateway.floor, real + FIRST, 'also on the card');
+  }
+});
+
 // Two results the design accepts, written down before the first run.
 test('accepted: a future file, NTP, then a power cut: right without a chip, future with one until NTP', (t) => {
   const real = at('2026-12-26T14:00');
@@ -311,7 +343,7 @@ test('accepted: a future file, NTP, then a power cut: right without a chip, futu
     gateway.run(700);
     gateway.ntp(real + 700);
     assert.equal(gateway.clock, real + 700);
-    assert.equal(gateway.floor, chip ? real + 700 : real + 600);
+    assert.equal(gateway.floor, chip ? real + 700 : real + 660);
   }
 });
 
@@ -332,7 +364,7 @@ test('every profile ships the same files, executable, and none ships the time fi
   }
   for (const profile of PROFILES) assert.equal(fs.existsSync(path.join(profile, FLOOR)), false);
   assert.match(fs.readFileSync(path.join(PROFILES[0], 'etc/init.d/osi-clock-floor'), 'utf8'),
-    /^\tprocd_set_param command \/usr\/libexec\/osi-clock-floor loop 600 3600$/m);
+    /^\tprocd_set_param command \/usr\/libexec\/osi-clock-floor loop 60 600$/m);
 });
 
 test('DENDRO replay after a cut uses the date at the next check, including Kolkata', t => {
@@ -353,8 +385,8 @@ test('DENDRO replay after a cut uses the date at the next check, including Kolka
     const last = new Date(trigger * 1000).toISOString();
     assert.equal(decision(trigger, null)[0].payload.data.action, 'OPEN_FOR_DURATION');
     for (const saved of [false, true]) {
-      const gateway = new Gateway(t, { clock: iso(at(floor) - 600), setting: '2026-12-25T00:00' });
-      if (saved) gateway.run(600);
+      const gateway = new Gateway(t, { clock: iso(at(floor) - FIRST), setting: '2026-12-25T00:00' });
+      if (saved) gateway.run(FIRST);
       gateway.clock = trigger + 1;
       gateway.cut();
       const boot = gateway.boot();
