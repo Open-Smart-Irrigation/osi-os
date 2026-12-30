@@ -1,11 +1,13 @@
 'use strict';
-// The two reviewed differences from the frozen legacy trace. The environment
+// The three reviewed differences from the frozen legacy trace. The environment
 // summary reads both tables' columns and attempts ADD COLUMN only for missing
 // ones; the legacy node attempted all ten on every request. And a summary ends
-// with one read of the zone's last daily check. compare() stays strict; callers
-// state the new expectation with these two functions.
+// with one read of the zone's last daily check. The recent runs carry what the
+// valve reported without internet time. compare() stays strict; callers state
+// the new expectation with these two functions.
 const assert = require('node:assert/strict');
 const NODE = 'zone-env-fn';
+const RUNS_NODE = 'get-actuations-response';
 const ALTERS = [
   "ALTER TABLE irrigation_zones ADD COLUMN timezone TEXT DEFAULT 'UTC'",
   'ALTER TABLE irrigation_zones ADD COLUMN latitude REAL',
@@ -33,7 +35,19 @@ function expectNative(native, c) {
   return c.node === NODE ? { ...native, outputs: native.outputs.map(sent => sent.map(withNewFields)) } : native;
 }
 
+// The fixtures hold no such report, so the new field is null on every run.
+function expectUntimedReport(legacy) {
+  if (!legacy.result) return legacy;
+  const expected = { ...legacy };
+  for (const key of ['result', 'msg']) {
+    const payload = legacy[key].payload;
+    expected[key] = { ...legacy[key], payload: { ...payload, actuations: payload.actuations.map(run => ({ ...run, untimedReport: null })) } };
+  }
+  return expected;
+}
+
 function expectColumnReads(legacy, c) {
+  if (c.node === RUNS_NODE) return expectUntimedReport(legacy);
   const isAlter = t => String(t.sql).startsWith('ALTER TABLE ');
   const at = legacy.trace.findIndex(isAlter);
   // A request that never reaches the compatibility DDL must not read columns.

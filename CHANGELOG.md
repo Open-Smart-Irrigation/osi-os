@@ -25,6 +25,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   the check, not the UTC date, and a zone also waits 12 hours after a watering
   if the clock was corrected in between. A watering by the saved time, without internet
   time since the start, leaves one line in the log.
+- The farm page after an opening without internet time since the last start.
+  The gateway does not date the valve's reports while its clock is not
+  confirmed, so the page showed "Waiting for valve" while the valve reported
+  open, then "Attention" and "Open timeout" for a watering that had ended. It
+  now shows what the valve reports, marks it "time not confirmed", and names
+  the litres that are missing in the day's total. The watering itself was
+  never affected.
+- "Recent irrigations" calls an opening from the gateway's own page manual
+  instead of "Cloud".
+- The remaining minutes and the closing time of a running valve count from the
+  reported opening, not from the click.
 
 ---
 

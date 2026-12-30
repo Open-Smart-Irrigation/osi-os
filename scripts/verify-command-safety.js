@@ -413,8 +413,8 @@ function assertFrontendValveControls() {
     if (stregaCard.includes("action === 'OPEN' ? 'OPEN_FOR_DURATION' : 'CLOSE'")) {
         throw new Error('StregaValveCard must not send CLOSE from the main valve controls');
     }
-    if (!stregaCard.includes('hasActiveValveActuation(device)')) {
-        throw new Error('StregaValveCard must gate cancel rendering on an active VAE row');
+    if (!stregaCard.includes('const canCancelOpen = hasQueuedOpen(device, irrigationActuations);') || !stregaCard.includes('{canCancelOpen && (')) {
+        throw new Error('StregaValveCard must gate cancel rendering on an open that still waits for the valve');
     }
 
     // C-1 (final fix wave review): the devices-tab card's own farm-level device
@@ -442,8 +442,9 @@ function assertFrontendValveControls() {
     }
 
     // Cancel must be gated on an actual active/unconfirmed actuation, not offered unconditionally.
-    if (!valveTile.includes("activeActuation?.reconciliationState === 'PENDING_OBSERVATION'")) {
-        throw new Error('ValveTile must gate the Cancel action on an active PENDING_OBSERVATION actuation');
+    // The tile's state comes from deriveValveGlyphState, which says 'pending' only for such a run.
+    if (!valveTile.includes("const isPendingCommand = glyph.state === 'pending';") || !valveTile.includes('deriveValveGlyphState(valve, nowMs, runs)')) {
+        throw new Error('ValveTile must gate the Cancel action on an open that still waits for the valve');
     }
     if (!valveTile.includes('isPendingCommand') || !/primaryAction\s*=\s*isPendingCommand/.test(valveTile)) {
         throw new Error('ValveTile must swap the primary action to Cancel only while a command is pending, never unconditionally');

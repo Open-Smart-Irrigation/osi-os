@@ -2407,6 +2407,8 @@ export interface IrrigationActuation {
   commandResult: string | null;
   commandResultDetail: string | null;
   commandAppliedAt: string | null;
+  /** The valve reported this run while the gateway had no internet time since its start. */
+  untimedReport?: 'OPEN' | 'CLOSED' | null;
   status: IrrigationActuationStatus;
 }
 

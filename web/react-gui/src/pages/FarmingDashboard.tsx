@@ -323,6 +323,7 @@ export const FarmingDashboard: React.FC = () => {
                   onUpdate={handleUpdate}
                   canWrite={canWrite}
                   batteryByEui={batteryByEui}
+                  irrigationActuations={irrigationActuations}
                   onOpenPolicyEditor={(valve, schedule) => setPolicyEditorRequest({ valve, schedule })}
                 />
               </div>

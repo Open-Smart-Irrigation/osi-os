@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import useSWR, { useSWRConfig, type Cache } from 'swr';
 import { useTranslation } from 'react-i18next';
-import { devicesAPI, valvesAPI } from '../../../services/api';
+import { devicesAPI, valvesAPI, type IrrigationActuation } from '../../../services/api';
 import { useSessionFence } from '../../../contexts/AuthSessionDataBoundary';
 import type { ValveSchedule, ValveSummary } from '../../../types/farming';
 import { deriveValveGlyphState } from './valveState';
@@ -36,6 +36,8 @@ export interface ValveControlPanelProps {
   // normaliseDevice). Undefined/missing entries render the tile with no battery line, same
   // as before this prop existed.
   batteryByEui?: Map<string, { batPct?: unknown; batV?: unknown }>;
+  /** The recent runs, as the dashboard already loads them (GET /api/irrigation/recent-actuations). */
+  irrigationActuations?: IrrigationActuation[];
   /** Opens the single conditional-policy editor for a selected policy row. */
   onOpenPolicyEditor?: (valve: ValveSummary, schedule?: ValveSchedule) => void;
 }
@@ -53,7 +55,7 @@ function actionErrorKey(error: unknown): 'resumeRefusedClearPending' | 'actionFa
   return code === 'conditional_readiness_pending' ? 'resumeRefusedClearPending' : 'actionFailed';
 }
 
-export const ValveControlPanel: React.FC<ValveControlPanelProps> = ({ onUpdate, canWrite, batteryByEui, onOpenPolicyEditor }) => {
+export const ValveControlPanel: React.FC<ValveControlPanelProps> = ({ onUpdate, canWrite, batteryByEui, irrigationActuations, onOpenPolicyEditor }) => {
   const { t } = useTranslation('valves');
   const sessionFence = useSessionFence();
   const { cache } = useSWRConfig();
@@ -75,10 +77,10 @@ export const ValveControlPanel: React.FC<ValveControlPanelProps> = ({ onUpdate, 
 
   const hasLiveValve = useMemo(
     () => (valves ?? []).some((v) => {
-      const state = deriveValveGlyphState(v, nowMs).state;
+      const state = deriveValveGlyphState(v, nowMs, irrigationActuations).state;
       return state === 'open' || state === 'pending';
     }),
-    [valves, nowMs],
+    [valves, nowMs, irrigationActuations],
   );
 
   useEffect(() => {
@@ -296,6 +298,7 @@ export const ValveControlPanel: React.FC<ValveControlPanelProps> = ({ onUpdate, 
             <ValveTile
               key={valve.deviceEui}
               valve={valve}
+              runs={irrigationActuations}
               nowMs={nowMs}
               busy={actionBusyEui === valve.deviceEui}
               onOpen={() => openDialog(valve.deviceEui, 'open')}

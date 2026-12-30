@@ -172,7 +172,7 @@ describe('valve clocks outside the tile', () => {
       commandedAt: '2026-07-08T03:00:00.000Z',
       commandedDurationSeconds: 1800,
       expectedCloseAt: '2026-07-08T03:30:00.000Z',
-      observedOpenAt: '2026-07-08T03:01:00.000Z',
+      observedOpenAt: '2026-07-08T03:00:00.000Z',
       observedCloseAt: null,
       estimatedGrossLiters: null,
       flowRateLpm: null,

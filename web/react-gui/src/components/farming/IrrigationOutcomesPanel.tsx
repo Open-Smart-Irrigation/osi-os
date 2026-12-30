@@ -159,13 +159,44 @@ function statusLabel(status: IrrigationActuationStatus, t: (k: string, o?: Recor
   return t(`irrigationOutcomes.status.${status}`, { defaultValue: fallbacks[status] });
 }
 
-const StatusBadge: React.FC<{ status: IrrigationActuationStatus }> = ({ status }) => {
+/**
+ * A run the valve reported while the gateway had no internet time keeps the status of a run that
+ * never opened. Say what the valve reported, without calling the watering confirmed.
+ */
+function untimedReportOf(row: IrrigationActuation): 'OPEN' | 'CLOSED' | null {
+  if (row.untimedReport === 'CLOSED') return 'CLOSED';
+  return row.untimedReport === 'OPEN' && row.status === 'PENDING_OPEN' ? 'OPEN' : null;
+}
+
+/** Opened but never reported closed: a missing close, also when the opening has no confirmed time. */
+function shownStatus(row: IrrigationActuation): IrrigationActuationStatus {
+  return row.untimedReport === 'OPEN' && row.status === 'OPEN_TIMEOUT' ? 'CLOSE_TIMEOUT' : row.status;
+}
+
+const StatusBadge: React.FC<{ row: IrrigationActuation }> = ({ row }) => {
   const { t } = useTranslation('devices');
-  const style = STATUS_STYLES[status];
+  const untimed = untimedReportOf(row);
+  const status = shownStatus(row);
+  const style = STATUS_STYLES[untimed === 'CLOSED' ? 'UNKNOWN' : untimed === 'OPEN' ? 'RUNNING' : status];
   return (
     <span className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-semibold ${style.bg} ${style.fg} ${style.border}`}>
-      {statusLabel(status, t as Translate)}
+      {untimed === 'CLOSED' ? t('irrigationOutcomes.reportsClosed', { defaultValue: 'Valve reports closed' })
+        : untimed === 'OPEN' ? t('irrigationOutcomes.reportsOpen', { defaultValue: 'Valve reports open' })
+        : statusLabel(status, t as Translate)}
     </span>
+  );
+};
+
+const UntimedNote: React.FC<{ row: IrrigationActuation }> = ({ row }) => {
+  const { t } = useTranslation('devices');
+  if (!untimedReportOf(row)) return null;
+  // The day's total leaves out a run that went stale (osi-zone-env/run-projection.js todayLiters).
+  const litersMissing = row.reconciliationState === 'STALE_NO_OBSERVATION' && row.estimatedGrossLiters != null;
+  return (
+    <p className="text-xs text-[var(--text-tertiary)]">
+      {t('irrigationOutcomes.timeNotConfirmed', { defaultValue: 'time not confirmed' })}
+      {litersMissing && <> · {t('irrigationOutcomes.litersMissing', { defaultValue: "these litres are missing in the day's total" })}</>}
+    </p>
   );
 };
 
@@ -230,7 +261,7 @@ const CompactActuationRow: React.FC<{
             <span className="truncate font-normal text-[var(--text-secondary)]">{row.deviceName ?? row.deviceEui}</span>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            {needsCompactStatusFlag(row.status) && <StatusBadge status={row.status} />}
+            {needsCompactStatusFlag(row.status) && <StatusBadge row={row} />}
             {row.trigger && <TriggerChip trigger={row.trigger} />}
           </div>
         </div>
@@ -243,6 +274,7 @@ const CompactActuationRow: React.FC<{
           </span>
           {metric.compactLabel && <span>{metric.compactLabel}</span>}
         </div>
+        <UntimedNote row={row} />
       </div>
     </li>
   );
@@ -253,7 +285,7 @@ const AdvancedActuationRow: React.FC<{
   zoneContext?: IrrigationOutcomeZoneContext | null;
 }> = ({ row, zoneContext }) => {
   const { t } = useTranslation('devices');
-  const isFailure = row.status === 'OPEN_TIMEOUT' || row.status === 'CLOSE_TIMEOUT' || row.status === 'COMMAND_FAILED';
+  const isFailure = !untimedReportOf(row) && (row.status === 'OPEN_TIMEOUT' || row.status === 'CLOSE_TIMEOUT' || row.status === 'COMMAND_FAILED');
   const metric = buildIrrigationMetric(row, zoneContext, t as Translate);
   return (
     <li className="rounded-lg border border-[var(--border)] bg-[var(--card)] p-3 flex flex-col gap-1.5">
@@ -264,7 +296,7 @@ const AdvancedActuationRow: React.FC<{
           <span className="text-[var(--text-secondary)]">{row.deviceName ?? row.deviceEui}</span>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <StatusBadge status={row.status} />
+          <StatusBadge row={row} />
           {row.trigger && <TriggerChip trigger={row.trigger} />}
         </div>
       </div>
@@ -294,6 +326,7 @@ const AdvancedActuationRow: React.FC<{
         {metric.totalVolumeLabel && <span>{metric.totalVolumeLabel}</span>}
         {metric.irrigatedLabel && <span>{metric.irrigatedLabel}</span>}
       </div>
+      <UntimedNote row={row} />
       {isFailure && row.commandResultDetail && (
         <p className="text-xs text-[var(--error-text, #991b1b)] mt-1 italic">{row.commandResultDetail}</p>
       )}

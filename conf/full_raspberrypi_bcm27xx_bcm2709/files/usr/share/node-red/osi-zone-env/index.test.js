@@ -1063,3 +1063,20 @@ test('linked water overlay maps the legacy coverage alias only when the current 
   assert.deepEqual(ZE.overlayLocalWaterIrrigationSplit(null, { rainTodayMm: 0, rainTodayReceivedMm: 3 }, '2026-10-08'),
     { rainTodayMm: 0, rainTodayReceivedMm: 3 });
 });
+
+// The shape osi-valve-control/workers.js attachUntrustedReportTx writes; its use is pinned in
+// scripts/test-valve-v081-equivalence.js.
+test('recent runs say what the valve reported while the gateway had no confirmed time', () => {
+  const report = { received_at: '2026-07-11T09:00:00.000Z', reason: 'clock_untrusted' };
+  const row = (fields) => ({ expectation_id: 'run', device_eui: 'A840410000000001', commanded_at: '2026-07-11T08:59:00.000Z',
+    commanded_duration_seconds: 60, expected_close_at: '2026-07-11T09:00:00.000Z', reconciliation_state: 'PENDING_OBSERVATION', ...fields });
+  const shown = (fields) => ZE.formatActuations({ payload: [row(fields)] }, { Date }).payload.actuations[0].untimedReport;
+  assert.equal(shown({ transport_json: JSON.stringify({ untrusted_report: { open: report } }) }), 'OPEN');
+  assert.equal(shown({ transport_json: JSON.stringify({ untrusted_report: { open: report, closed: report } }) }), 'CLOSED');
+  assert.equal(shown({ reconciliation_state: 'STALE_NO_OBSERVATION', transport_json: JSON.stringify({ untrusted_report: { open: report, closed: report } }) }), 'CLOSED');
+  // No report, no note, an unreadable note, or a confirmed opening: nothing to add.
+  assert.equal(shown({ transport_json: JSON.stringify({ phase: 'ACCEPTED' }) }), null);
+  assert.equal(shown({ transport_json: null }), null);
+  assert.equal(shown({ transport_json: '{' }), null);
+  assert.equal(shown({ observed_open_at: '2026-07-11T09:00:00.000Z', transport_json: JSON.stringify({ untrusted_report: { open: report } }) }), null);
+});

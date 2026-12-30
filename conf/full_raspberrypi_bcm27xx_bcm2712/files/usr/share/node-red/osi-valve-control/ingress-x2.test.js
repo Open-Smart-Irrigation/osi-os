@@ -32,6 +32,10 @@ test('copied bodies allow only the approved diagnostics, valve-unavailable 503 a
 }
 return [msg, null];`);
     }
+    if (patch.entry === 'buildValveCommand') {
+      // A click on the gateway's own page names itself, or the list calls it a cloud command.
+      original = original.replace(/    duration_minutes: durationMinutes\n(  \}\n\};\nreturn \[ actuatorMsg)/, "    duration_minutes: durationMinutes,\n    trigger: 'manual'\n$1");
+    }
     const restore = source => source.replace(/catch\((e[23467])\) \{ node.warn\('X2 fan [^']+: ' \+ String\(\1 && \1.message \|\| \1\)\); \}/g, 'catch($1) {}').replace("catch (error) { node.warn('X2 cancel close: ' + String(error && error.message || error)); }", 'catch (_) {}').replace('err.statusCode = 503;', 'err.statusCode = 500;');
     const source = restore(require('../osi-command-ingress')[patch.entry].toString());
     if (patch.id !== ROUTER) assert.ok(source.includes(original), patch.entry + ': body changed');
@@ -72,6 +76,7 @@ test('manual builder defers success, keeps HTTP handles on top, and writes no lo
   assert.deepEqual(state.effects.map(effect => effect[0]), ['uuid']);
   assert.equal(command.payload.data.action, 'OPEN_FOR_DURATION');
   assert.equal(command.payload.data.duration_minutes, 2);
+  assert.equal(command._stregaExpectationCommand.trigger, 'manual');
 });
 
 test('router preserves duration precedence, actor propagation, port lengths and exact rejection ACK text', () => {

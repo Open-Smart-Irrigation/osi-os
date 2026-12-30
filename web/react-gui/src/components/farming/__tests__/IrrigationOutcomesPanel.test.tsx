@@ -112,3 +112,35 @@ it('retains irrigations with null or missing duration', () => {
   expect(screen.getByText('North Valve')).toBeInTheDocument();
   expect(screen.getByText('South Valve')).toBeInTheDocument();
 });
+
+describe('a run the valve reported while the gateway had no internet time', () => {
+  const show = (overrides: Partial<IrrigationActuation>) =>
+    render(<IrrigationOutcomesPanel response={response([makeActuation({ estimatedGrossLiters: 20, ...overrides })])} loading={false} error={null} />);
+
+  it('says the valve reports closed and that the time is not confirmed', () => {
+    show({ status: 'PENDING_OPEN', reconciliationState: 'PENDING_OBSERVATION', untimedReport: 'CLOSED' });
+    expect(screen.getByText('Valve reports closed')).toBeInTheDocument();
+    expect(screen.getByText('time not confirmed')).toBeInTheDocument();
+    expect(screen.queryByText(/Pending open|Completed|missing/)).toBeNull();
+  });
+
+  it('says so too after the run went stale, and that its litres are missing', () => {
+    show({ status: 'OPEN_TIMEOUT', reconciliationState: 'STALE_NO_OBSERVATION', untimedReport: 'CLOSED' });
+    expect(screen.getByText('Valve reports closed')).toBeInTheDocument();
+    expect(screen.getByText(/time not confirmed · these litres are missing in the day's total/)).toBeInTheDocument();
+    expect(screen.queryByText('Open timeout')).toBeNull();
+  });
+
+  it('says the valve reports open while the run lasts, and names a missing close afterwards', () => {
+    show({ status: 'PENDING_OPEN', reconciliationState: 'PENDING_OBSERVATION', untimedReport: 'OPEN' });
+    expect(screen.getByText('Valve reports open')).toBeInTheDocument();
+    show({ status: 'OPEN_TIMEOUT', reconciliationState: 'STALE_NO_OBSERVATION', untimedReport: 'OPEN' });
+    expect(screen.getByText('Close timeout')).toBeInTheDocument();
+  });
+
+  it('keeps "Open timeout" for an open the valve never reported', () => {
+    show({ status: 'OPEN_TIMEOUT', reconciliationState: 'STALE_NO_OBSERVATION', untimedReport: null });
+    expect(screen.getByText('Open timeout')).toBeInTheDocument();
+    expect(screen.queryByText(/time not confirmed/)).toBeNull();
+  });
+});
