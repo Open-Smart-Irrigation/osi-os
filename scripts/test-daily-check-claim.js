@@ -12,6 +12,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { performance } = require('node:perf_hooks');
 const { DatabaseSync } = require('node:sqlite');
 const { ROOT, PROFILES } = require('./lib/daily-scheduler-harness');
 
@@ -34,9 +35,18 @@ function farm(metric, last) {
   return db;
 }
 
+const modules = (profile) => path.join(ROOT, 'conf', profile, 'files/usr/share/node-red');
+
+// The scheduler as after a start of Node-RED.
+function started(profile) {
+  const dir = path.join(modules(profile), 'osi-daily-scheduler');
+  for (const file of Object.keys(require.cache)) if (file.startsWith(dir + path.sep)) delete require.cache[file];
+  return require(dir);
+}
+
 // One check of a dry zone. `during` runs between the read of the schedule and
 // the decision; `claim` replaces the transaction of osi-db-helper.
-async function check(profile, { metric = 'SWT_1', now = NOW, last = null, trusted = true, computed = now - HOUR, during = () => {}, claim, db = farm(metric, last) } = {}) {
+async function check(profile, { metric = 'SWT_1', now = NOW, last = null, trusted = true, computed = now - HOUR, during = () => {}, claim, checkZone, db = farm(metric, last), mod = started(profile) } = {}) {
   db.prepare('INSERT INTO device_data(deveui,recorded_at,swt_1) VALUES(?,?,?)').run('A840410000000002', iso(now - 600000), 50);
   db.prepare('INSERT OR REPLACE INTO zone_daily_recommendations(zone_id,date,irrigation_action,computed_at) VALUES(2,?,?,?)')
     .run(iso(now).slice(0, 10), 'maintain', iso(computed));
@@ -58,19 +68,17 @@ async function check(profile, { metric = 'SWT_1', now = NOW, last = null, truste
       return out;
     } catch (error) { db.exec('ROLLBACK'); throw error; }
   }) };
-  const modules = path.join(ROOT, 'conf', profile, 'files/usr/share/node-red');
-  const mod = require(path.join(modules, 'osi-daily-scheduler'));
   const deps = {
     env: { get: () => '0' },
     node: { warn: (m) => log.warn.push(String(m)), error: (m) => log.error.push(String(m)) },
     osiLib: { require: (name) => ({ ok: true, value: {
-      'scheduler-mean-query': require(path.join(modules, 'osi-scheduler-mean-query')),
+      'scheduler-mean-query': require(path.join(modules(profile), 'osi-scheduler-mean-query')),
       'osi-irrigation-policy': { readRuntimeClock: () => ({}), clockStatus: () => ({ trusted, reason: 'synthetic' }) },
       'osi-db-helper': helper,
     }[name] }) },
     Date: Clock,
   };
-  const start = { payload: null };
+  const start = { payload: null, ...(checkZone && { _checkZone: checkZone }) };
   const [zone] = db.prepare(mod.buildZonesQuery(start, deps).topic).all();
   const msg = mod.buildMeanQuery({ ...start, payload: { ...zone } }, deps);
   msg.payload = db.prepare(msg.topic).all().map((r) => ({ ...r }));
@@ -137,6 +145,38 @@ for (const profile of PROFILES) for (const metric of ['SWT_1', 'DENDRO']) {
     } finally { process.env.TZ = tz; }
   });
 
+  test(name('the date is the one of the saved time zone, not of the process'), async () => {
+    for (const [zone, waters] of [['Asia/Tokyo', false], ['UTC', true]]) { // 06:00, then 09:35 in Tokyo
+      const out = await check(profile, { metric, checkZone: zone, last: '2026-01-09T21:00:00Z', now: Date.parse('2026-01-10T00:35:00Z') });
+      assert.equal(out.watered, waters, zone);
+    }
+  });
+
+  // The first check runs at 06:00 of a clock that is 20 hours behind. Internet
+  // time returns an hour later, so the next real 06:00 is 4 hours of uptime away.
+  test(name('after a check on a wrong clock the next one waits 12 hours of uptime'), async (t) => {
+    let uptime = 60000;
+    t.mock.method(performance, 'now', () => uptime);
+    const at = async (days, hours, more = {}) => {
+      uptime += hours * HOUR;
+      return check(profile, { metric, db, mod, now: NOW + days * 24 * HOUR, ...more });
+    };
+    let mod = started(profile), db = farm(metric, null);
+    assert.equal((await at(0, 0, { trusted: false })).watered, true);
+    const held = await at(1, 4);
+    assert.deepEqual([held.watered, held.reason, held.last], [false, 'clock_jump_backward_suppressed', iso(NOW)]);
+    assert.equal((await at(2, 24)).watered, true, 'the day after waters again');
+
+    [mod, db] = [started(profile), farm(metric, null)];
+    assert.equal((await at(0, 0, { trusted: false })).watered, true);
+    assert.equal((await at(1, 12)).watered, true, '12 hours are enough');
+
+    // A watering that was not saved did not happen and holds nothing.
+    [mod, db] = [started(profile), farm(metric, null)];
+    assert.equal((await at(0, 0, { claim: async () => { throw new Error('database is locked'); } })).watered, false);
+    assert.equal((await at(1, 4)).watered, true);
+  });
+
   test(name('watering by the saved time leaves one log line'), async () => {
     const out = await check(profile, { metric, trusted: false });
     assert.equal(out.watered, true, 'no internet does not stop the watering');
@@ -157,7 +197,8 @@ for (const profile of PROFILES) {
         return await executor({ get: async () => ({ last_triggered_at: null }), run: async () => {} });
       } finally { open--; }
     };
-    const outs = await Promise.all([0, 1, 2, 3, 4, 5].map((i) => check(profile, { claim: claim(i === 1) })));
+    const mod = started(profile);
+    const outs = await Promise.all([0, 1, 2, 3, 4, 5].map((i) => check(profile, { mod, claim: claim(i === 1) })));
     assert.deepEqual(outs.map((o) => o.watered), [true, false, true, true, true, true]);
     assert.equal(most, 1);
   });

@@ -22,7 +22,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   power cut in that moment can no longer lead to a second watering after the
   restart. If the watering cannot be saved, the zone is not watered and the
   log says why. "Already watered today" now means the date in the time zone of
-  the check, not the UTC date. A watering by the saved time, without internet
+  the check, not the UTC date, and a zone also waits 12 hours after a watering
+  if the clock was corrected in between. A watering by the saved time, without internet
   time since the start, leaves one line in the log.
 
 ---

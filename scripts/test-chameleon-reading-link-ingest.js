@@ -21,6 +21,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { DatabaseSync } = require('node:sqlite');
 const { executeFunction, loadNode } = require('./lib/flow-node-harness');
+const { passDay } = require('./lib/daily-scheduler-harness');
 
 const root = path.resolve(__dirname, '..');
 const PROFILES = ['bcm2712', 'bcm2709'];
@@ -203,6 +204,7 @@ const LINKED_SQL = `SELECT dd.id AS device_data_id, dd.deveui AS data_eui, dd.re
 const APPEND_EVENTS_SQL = "SELECT COUNT(*) AS n FROM sync_outbox WHERE upper(op) = 'DEVICE_DATA_APPENDED'";
 
 async function schedule(profile, dbPath, metric = 'SWT_1') {
+  passDay();
   const flowsPath = profilePaths(profile).flows;
   const meanQuery = require(path.join(profilePaths(profile).nodeRed, 'osi-scheduler-mean-query'));
   const scheduler = require(path.join(profilePaths(profile).nodeRed, 'osi-daily-scheduler'));

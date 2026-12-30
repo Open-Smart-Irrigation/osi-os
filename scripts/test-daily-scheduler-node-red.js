@@ -12,7 +12,7 @@ const { spawnSync, execFileSync } = require('node:child_process');
 const { cases: baseCases } = require('./lib/daily-scheduler-cases');
 const { additionalCases, nativeBoundaryCases } = require('./lib/daily-scheduler-additional-cases');
 const cases = () => [...baseCases(), ...additionalCases(), ...nativeBoundaryCases()];
-const { PROFILES, ROOT, dependencies, normalize, completeSoil, legacyView } = require('./lib/daily-scheduler-harness');
+const { PROFILES, ROOT, dependencies, normalize, completeSoil, legacyView, passDay } = require('./lib/daily-scheduler-harness');
 const { runtimeConfig } = require('./lib/release-smoke-runtimes');
 const legacy = require('./fixtures/daily-scheduler/legacy-nodes.json');
 const adapters = require('./fixtures/daily-scheduler/adapters.json');
@@ -138,6 +138,7 @@ async function child(profile, variant, output, negative) {
     for (const c of cases()) {
       for (const list of Object.values(state)) list.length = 0;
       active = { c, deps: dependencies(c, profile) };
+      passDay();
       if(c.scopeReadFailure) {
         const dbfile=path.join(dir,'scope.db');if(fs.existsSync(dbfile))fs.unlinkSync(dbfile);
         execFileSync('sqlite3',[dbfile],{input:fs.readFileSync(path.join(ROOT,'database/seed-blank.sql'),'utf8')+"\nINSERT INTO users(id,username,password_hash,user_uuid,created_at,role) VALUES(1,'actor''s name','h','synthetic-actor','2026-01-01','researcher'); INSERT INTO irrigation_zones(id,name,user_id,zone_uuid) VALUES(2,'Synthetic',1,'synthetic-zone');"});

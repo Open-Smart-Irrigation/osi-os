@@ -13,6 +13,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { executeFunction, loadNode } = require('./lib/flow-node-harness');
+const { passDay } = require('./lib/daily-scheduler-harness');
 
 const root = path.resolve(__dirname, '..');
 const PROFILES = {
@@ -101,6 +102,7 @@ function zoneRow(metric) {
 async function schedule(profile, db, metric) {
   const flowsPath = PROFILES[profile];
   const zone = zoneRow(metric);
+  passDay();
   const { build, errors } = queryNode(profile);
   const query = build({ payload: zone });
   assert.deepEqual(errors, []);

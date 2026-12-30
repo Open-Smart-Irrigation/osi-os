@@ -510,10 +510,12 @@ function buildZonesQuery(msg, ctx = {}) {
 
 const { decide: _origDecide, bootClockStatus } = require('./decision');
 let _claims = Promise.resolve(); // the zones of one check claim one after the other
+const _wateredAt = new Map(); // zone id -> process uptime of its last watering
 
 function decide(msg, ctx = {}) {
   const checkZone = msg._checkZone === undefined ? _zone : msg._checkZone;
-  const out = _origDecide(msg, { ...ctx, checkZone });
+  const wateredMsAgo = readClockPair().uptimeMs - _wateredAt.get(msg.zone && msg.zone.zone_id);
+  const out = _origDecide(msg, { ...ctx, checkZone, wateredMsAgo });
   if (!out || !out[0]) return out;
   // Each claim opens its own connection. Four that wait for the write lock hold
   // all worker threads of the driver, and the one that has the lock stands still.
@@ -546,6 +548,7 @@ async function claimWatering([command, event, update], msg, { node, osiLib, Date
     node.error(label + ' not watered, the watering could not be saved: ' + (e && e.message || e), msg);
     return null;
   }
+  _wateredAt.set(zone.zone_id, readClockPair().uptimeMs);
   if (bootClockStatus(osiLib, Date).trusted !== true) {
     node.warn(label + ' waters by the saved time, time not confirmed by the internet');
   }

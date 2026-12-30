@@ -6,6 +6,13 @@ const { NOW } = require('./daily-scheduler-cases');
 process.env.TZ = 'UTC'; // the zone of a check when none is stored
 const ROOT = path.resolve(__dirname, '../..');
 const PROFILES = ['full_raspberrypi_bcm27xx_bcm2712', 'full_raspberrypi_bcm27xx_bcm2709'];
+// The scheduler waits 12 hours of uptime after a watering, the frozen nodes do
+// not. So a day of uptime passes between two cases for the same zone.
+// test-daily-check-claim.js covers the wait.
+const uptime = performance.now.bind(performance);
+let daysUp = 0;
+performance.now = () => uptime() + daysUp * 86400000;
+function passDay() { daysUp++; }
 function normalize(value) {
   if (value === undefined) return { $undefined: true };
   if (typeof value === 'number' && !Number.isFinite(value)) return { $number: String(value) };
@@ -106,6 +113,7 @@ function legacyOutputs(result, trace) {
   return claim && result ? [result[0], result[1], { topic: claim[1] }] : result;
 }
 async function execute(source, c, profile, invoke, overrides = {}) {
+  passDay();
   const msg = structuredClone(c.msg);
   const deps = Object.assign(dependencies(c, profile), overrides);
   completeSoil(c, msg);
@@ -130,4 +138,4 @@ async function execute(source, c, profile, invoke, overrides = {}) {
   }
   return legacyView(normalize({ result, msg, trace, error, ...(c.dispatchRefused ? { downstream } : {}) }), c, profile, trace);
 }
-module.exports = { ROOT, PROFILES, normalize, dependencies, execute, completeSoil, legacyView };
+module.exports = { ROOT, PROFILES, passDay, normalize, dependencies, execute, completeSoil, legacyView };
