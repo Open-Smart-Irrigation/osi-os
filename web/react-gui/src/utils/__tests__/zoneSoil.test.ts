@@ -729,6 +729,21 @@ describe('summarizeZoneSoil WATERMARK provenance', () => {
     ] as WatermarkLatest['channels'],
   });
 
+  it('marks a value that a Chameleon read with the default curve', () => {
+    const estimated = device({ deveui: 'CHAMELEON', type_id: 'DRAGINO_LSN50', chameleon_enabled: 1,
+      calibration_status: 'default', last_seen: FRESH, latest_data: { swt_1: 40, swt_2: 30 } });
+    const kiwi = device({ deveui: 'KIWI', last_seen: FRESH, latest_data: { swt_1: 20 } });
+    const marked = (devices: Device[], channel: 'swt_1' | 'swt_2' | 'mean') => summarizeZoneSoil(devices, NOW, channel).includesEstimate;
+    expect(marked([estimated, kiwi], 'swt_1')).toBe(true);
+    expect(marked([estimated, kiwi], 'mean')).toBe(true);
+    expect(marked([kiwi], 'swt_1')).toBe(false);
+    expect(marked([{ ...estimated, calibration_status: 'calibrated' }], 'swt_1')).toBe(false);
+    // An older estimate beside a current reading does not count.
+    expect(marked([{ ...estimated, last_seen: STALE }, kiwi], 'swt_1')).toBe(false);
+    // After a change to the WATERMARK board the status is that of the old one.
+    expect(marked([{ ...estimated, latest_data: { swt_1: 70, watermark: watermark(FRESH, 70, null) } }], 'swt_1')).toBe(false);
+  });
+
   it('marks only the selected channel and selected mean contributors', () => {
     const zone = [
       device({ deveui: 'CHAMELEON', last_seen: FRESH, latest_data: { swt_1: 10, swt_2: 30 } }),

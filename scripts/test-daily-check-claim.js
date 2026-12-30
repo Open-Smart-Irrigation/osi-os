@@ -46,8 +46,8 @@ function started(profile) {
 
 // One check of a dry zone. `during` runs between the read of the schedule and
 // the decision; `claim` replaces the transaction of osi-db-helper.
-async function check(profile, { metric = 'SWT_1', now = NOW, last = null, trusted = true, computed = now - HOUR, during = () => {}, claim, checkZone, zoneChange, db = farm(metric, last), mod = started(profile) } = {}) {
-  db.prepare('INSERT INTO device_data(deveui,recorded_at,swt_1) VALUES(?,?,?)').run('A840410000000002', iso(now - 600000), 50);
+async function check(profile, { metric = 'SWT_1', now = NOW, last = null, trusted = true, computed = now - HOUR, during = () => {}, claim, reading = 50, checkZone, zoneChange, db = farm(metric, last), mod = started(profile) } = {}) {
+  if (reading !== null) db.prepare('INSERT INTO device_data(deveui,recorded_at,swt_1) VALUES(?,?,?)').run('A840410000000002', iso(now - 600000), reading);
   db.prepare('INSERT OR REPLACE INTO zone_daily_recommendations(zone_id,date,irrigation_action,computed_at) VALUES(2,?,?,?)')
     .run(iso(now).slice(0, 10), 'maintain', iso(computed));
   class Clock extends Date {
@@ -227,6 +227,47 @@ for (const profile of PROFILES) {
     }
     assert.equal((await check(profile, { metric: 'DENDRO', trusted: false, computed: NOW + 5000 })).watered, true, 'within the tolerance');
   });
+
+  // The estimate waters at 06:00, the real calibration arrives at 06:20 and
+  // changes the stored values of the same morning in either direction.
+  for (const [what, c] of [['drier', 40], ['wetter', -10]]) {
+    test(`${profile}: a calibration that arrives after the watering does not water again (${what})`, async () => {
+      const chameleon = require(path.join(ROOT, 'conf', profile, 'files/usr/share/node-red/osi-chameleon-helper'));
+      const array = 'AABBCCDDEEFF0011';
+      const db = farm('SWT_1', null);
+      db.exec("UPDATE devices SET type_id='DRAGINO_LSN50', chameleon_enabled=1 WHERE deveui='A840410000000002'");
+      const scope = { get: async (sql, p) => db.prepare(sql).get(...p), all: async (sql, p) => db.prepare(sql).all(...p), run: async (sql, p) => { db.prepare(sql).run(...p); } };
+      const uplink = async (at) => {
+        const d = { chameleonArrayId: array, chameleonR1OhmComp: 20000 };
+        await chameleon.applyCalibration(scope, d, true);
+        const data = db.prepare('INSERT INTO device_data(deveui,recorded_at,swt_1) VALUES(?,?,?) RETURNING id').get('A840410000000002', iso(at), d.swt1Kpa).id;
+        const id = db.prepare('INSERT INTO chameleon_readings(deveui,recorded_at,array_id,r1_ohm_comp,payload_version,calibration_status) VALUES(?,?,?,?,2,?) RETURNING id')
+          .get('A840410000000002', iso(at), array, 20000, d.calibrationStatus).id;
+        db.prepare('INSERT INTO chameleon_reading_links(chameleon_reading_id,device_data_id) VALUES(?,?)').run(id, data);
+        return [d.swt1Kpa, d.calibrationStatus];
+      };
+      const values = () => db.prepare('SELECT swt_1 FROM device_data ORDER BY id').all().map((r) => r.swt_1);
+
+      assert.deepEqual(await uplink(NOW - 20 * 60000), [39.62, 'default']);
+      assert.deepEqual(await uplink(NOW - 5 * 60000), [39.62, 'default']);
+      assert.equal((await check(profile, { db, reading: null })).watered, true, 'the estimate waters');
+
+      db.prepare(`INSERT INTO chameleon_calibrations(array_id,sensor_id,sensor1_a,sensor1_b,sensor1_c,sensor2_a,sensor2_b,sensor2_c,sensor3_a,sensor3_b,sensor3_c,source,fetched_at)
+        VALUES(?,'F8C1',9.9,0.14,?,9.9,0.14,7,9.9,0.14,7,'via_api','2026-07-01')`).run(array, c);
+      await chameleon.recalculateSwt(scope, [array]);
+      const real = chameleon.resistanceOhmsToKpa(20000, { a: 9.9, b: 0.14, c });
+      assert.deepEqual(values(), [real, real]);
+      assert.equal(real > 30, what === 'drier');
+
+      const second = await check(profile, { db, reading: null, now: NOW + 30 * 60000 });
+      assert.deepEqual([second.watered, second.last], [false, iso(NOW)], second.reason);
+      assert.equal(db.prepare("SELECT COUNT(*) AS n FROM irrigation_events WHERE action='IRRIGATE'").get().n, 1);
+
+      // The next morning decides by the real calibration.
+      assert.deepEqual(await uplink(NOW + 24 * HOUR - 5 * 60000), [real, 'calibrated']);
+      assert.equal((await check(profile, { db, reading: null, now: NOW + 24 * HOUR })).watered, what === 'drier');
+    });
+  }
 
   // The server's clock is a minute ahead of a gateway without internet time.
   test(`${profile} DENDRO: a recommendation of the server is not compared with the server's clock`, async () => {

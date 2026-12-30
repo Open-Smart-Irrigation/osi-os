@@ -265,7 +265,8 @@ export interface Device {
   chameleon_swt1_depth_cm?: number | null;
   chameleon_swt2_depth_cm?: number | null;
   chameleon_swt3_depth_cm?: number | null;
-  calibration_status?: 'calibrated' | 'pending' | 'unknown' | null;
+  /** 'default': soil tension from the default curve until the array's own calibration arrives. */
+  calibration_status?: 'calibrated' | 'default' | 'pending' | 'unknown' | null;
   strega_model?: StregaModel | string | null;
 
   // Irrigation zone assignment

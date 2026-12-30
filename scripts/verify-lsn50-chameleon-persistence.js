@@ -318,7 +318,7 @@ async function verifyV3EndToEnd() {
     const db = v3Database();
     const d = await deliverV3(db, V3_HEALTHY_R2_OPEN, 41);
     assert.strictEqual(d.chameleonPayloadVersion, 3, 'decode carries payload_version 3');
-    assert.strictEqual(d.calibrationStatus, 'pending', 'no calibration yet: pending');
+    assert.strictEqual(d.calibrationStatus, 'default', 'no calibration yet: default curve');
     let rows = v3Rows(db);
     assert.strictEqual(rows.reading.payload_version, 3);
     assert.strictEqual(rows.reading.data_invalid, 0);
@@ -330,13 +330,15 @@ async function verifyV3EndToEnd() {
     assert.strictEqual(rows.reading.r1_ohm_comp, 1100);
     assert.strictEqual(rows.reading.r3_ohm_comp, 101200);
     assert.strictEqual(rows.reading.array_id, V3_ARRAY);
-    assert.strictEqual(rows.data.swt_1, null, 'no SWT before calibration');
-    assert.strictEqual(rows.data.swt_3, null);
+    assert.strictEqual(rows.reading.calibration_status, 'default');
+    assert.strictEqual(rows.data.swt_1, 8.23, 'swt_1 estimated with the default curve');
+    assert.strictEqual(rows.data.swt_2, null, 'the open channel has no estimate');
+    assert.strictEqual(rows.data.swt_3, 67.05, 'swt_3 estimated with the default curve');
 
     await calibrate(db);
     rows = v3Rows(db);
-    assert.strictEqual(rows.data.swt_1, V3_EXPECT_SWT1, 'swt_1 backfilled from the fixture coefficients');
-    assert.strictEqual(rows.data.swt_3, V3_EXPECT_SWT3, 'swt_3 backfilled from the fixture coefficients');
+    assert.strictEqual(rows.data.swt_1, V3_EXPECT_SWT1, 'swt_1 recalculated with the fixture coefficients');
+    assert.strictEqual(rows.data.swt_3, V3_EXPECT_SWT3, 'swt_3 recalculated with the fixture coefficients');
     assert(Number.isFinite(rows.data.swt_1) && Number.isFinite(rows.data.swt_3), 'swt_1 and swt_3 are finite');
     assert.strictEqual(rows.data.swt_2, null, 'the open channel stays null after backfill');
     assert.strictEqual(rows.reading.calibration_status, 'calibrated');

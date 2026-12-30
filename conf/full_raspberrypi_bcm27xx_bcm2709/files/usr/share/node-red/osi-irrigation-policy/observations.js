@@ -52,7 +52,7 @@ async function chameleonEligibility(db, device, dueMs, selectedChannel) {
   const latest = rows[0];
   if (latest && parseInstant(latest.recorded_at) == null) return { eligible: false, reason: 'invalid_health_timestamp' };
   if (latest && Number(latest.version_ok) === 0) return { eligible: false, reason: 'payload_version_unqualified' };
-  if (!latest || latest.calibration_status !== 'calibrated') return { eligible: false, reason: 'calibration_unavailable' };
+  if (!latest || !['calibrated', 'default'].includes(latest.calibration_status)) return { eligible: false, reason: 'calibration_unavailable' };
   if (hasFault(latest, selectedChannel)) return { eligible: false, reason: 'sensor_fault' };
   return { eligible: true };
 }

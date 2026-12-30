@@ -1350,6 +1350,7 @@
     "closeSettings": "Geräteeinstellungen schliessen",
     "advancedSettings": "Erweiterte Geräteeinstellungen",
     "chameleonNoValidSample": "Keine gültige Chameleon-Messung",
+    "swtEstimated": "Geschätzt (Standardkalibrierung)",
     "tapToMonitorStemChange": "Antippen, um die Stammänderung im Zeitverlauf zu verfolgen",
     "zones": "Zonen:",
     "noZones": "Keine Zonen zugewiesen"

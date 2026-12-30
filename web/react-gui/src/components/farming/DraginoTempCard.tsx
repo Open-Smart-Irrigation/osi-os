@@ -269,6 +269,9 @@ export const DraginoTempCard: React.FC<DraginoTempCardProps> = ({
               <p className="text-base font-bold text-[var(--warn-text)]">{t('deviceCard.chameleonNoValidSample', { defaultValue: 'No valid Chameleon sample' })}</p>
             ) : (
               <div className="grid grid-cols-1 gap-2">
+                {device.calibration_status === 'default' && (
+                  <p className="text-sm text-[var(--warn-text)]">{t('deviceCard.swtEstimated', { defaultValue: 'Estimated (default calibration)' })}</p>
+                )}
                 {chameleonChannels.map((channel) => (
                   <button
                     key={channel.field}

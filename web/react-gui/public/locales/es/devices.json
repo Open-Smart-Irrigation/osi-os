@@ -1350,6 +1350,7 @@
     "closeSettings": "Cerrar configuración del dispositivo",
     "advancedSettings": "Configuración avanzada del dispositivo",
     "chameleonNoValidSample": "No hay ninguna muestra válida de Chameleon",
+    "swtEstimated": "Estimado (calibración predeterminada)",
     "tapToMonitorStemChange": "Toque para seguir el cambio del tallo en el tiempo",
     "zones": "Zonas:",
     "noZones": "Sin zonas asignadas"

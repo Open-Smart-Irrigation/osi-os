@@ -1350,6 +1350,7 @@
     "closeSettings": "Close device settings",
     "advancedSettings": "Advanced device settings",
     "chameleonNoValidSample": "No valid Chameleon sample",
+    "swtEstimated": "Estimated (default calibration)",
     "tapToMonitorStemChange": "Tap to monitor stem change over time",
     "zones": "Zones:",
     "noZones": "No zones assigned"

@@ -1350,6 +1350,7 @@
     "closeSettings": "Fermer les paramètres de l'appareil",
     "advancedSettings": "Paramètres avancés de l'appareil",
     "chameleonNoValidSample": "Aucun échantillon Chameleon valide",
+    "swtEstimated": "Estimé (étalonnage par défaut)",
     "tapToMonitorStemChange": "Touchez pour suivre la variation du tronc dans le temps",
     "zones": "Zones :",
     "noZones": "Aucune zone attribuée"

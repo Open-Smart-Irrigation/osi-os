@@ -326,6 +326,14 @@ test('real SQLite Chameleon V3 rows are not eligible to drive conditional irriga
   assert.equal(textResult.sources[0].eligible, false);
   assert.equal(textResult.sources[0].reason, 'payload_version_unqualified');
 
+  // The default curve counts like a calibration, except on a payload V3 reader.
+  for (const [eui, version, eligible] of [['0016C001F1000082', 2, true], ['0016C001F1000083', 3, false]]) {
+    insertDevice.run(eui);
+    insertData.run(eui, '2026-10-16 05:55:00', 40);
+    db.raw.prepare("INSERT INTO chameleon_readings (deveui, recorded_at, calibration_status, payload_version) VALUES (?, '2026-10-16 05:55:00', 'default', ?)").run(eui, version);
+    assert.equal((await readEvidence({ db, policy: policyFor(eui), dueAt })).sources[0].eligible, eligible, 'default, version ' + version);
+  }
+
   for (const [i, version] of [null, 1, 2].entries()) {
     const eui = `0016C001F10000${60 + i}`;
     insertDevice.run(eui);

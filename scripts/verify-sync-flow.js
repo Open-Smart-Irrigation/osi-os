@@ -2555,8 +2555,8 @@ expectIncludes('Build Telemetry', 'dendro.isUnreadChameleonV3(data)', 'drops an 
 expectFileIncludes('dragino_lsn50_decoder.js', lsn50CodecSource, 'function isChameleonV2Frame(bytes)', 'ships Chameleon V2 frame detection');
 expectFileIncludes('dragino_lsn50_decoder.js', lsn50CodecSource, 'decode.Chameleon_Data_Invalid', 'ships simplified Chameleon V2 status handling');
 expectIncludes('Apply Config', 'd.modeCodeToStore = d.observedModeCode != null ? d.observedModeCode : effectiveMode;', 'stores observed or configured LSN50 mode on ingest');
-expectIncludes('Apply Config', 'chameleon.buildChameleonSwtMetrics', 'derives Chameleon SWT metrics without bypassing dendrometer logic');
-expectIncludes('Apply Config', 'd.swt1Kpa = swt.swt1Kpa;', 'stores derived SWT1 in formattedData');
+expectIncludes('Apply Config', 'await chameleon.applyCalibration(db, d, chameleonEnabled);', 'derives Chameleon SWT metrics without bypassing dendrometer logic');
+expectFileIncludes('osi-chameleon-helper/index.js', chameleonHelperSource, 'd.swt1Kpa = swt.swt1Kpa;', 'stores derived SWT1 in formattedData');
 expectIncludes('Apply Config', 'if (!dendroEnabled)', 'keeps dendrometer enablement as the persistence gate after Chameleon derivation');
 expectExcludes('Apply Config', '} else if (d.isChameleon === true) {', 'the old dedicated Chameleon bypass branch');
 expectIncludes('Apply Config', 'Chameleon flags 0x', 'surfaces Chameleon status in node status text');
@@ -2622,7 +2622,7 @@ expectExcludes('Build Dendrometer Readings INSERT', 'd.isChameleon === true', 't
 expectLibById('lsn50-decode-fn', 'dendro', 'osi-dendro-helper', 'imports osi-dendro-helper in Decode LSN50');
 expectLibById('lsn50-apply-config', 'dendro', 'osi-dendro-helper', 'imports osi-dendro-helper in Apply Config');
 expectLibById('lsn50-apply-config', 'chameleon', 'osi-chameleon-helper', 'imports osi-chameleon-helper in Apply Config');
-expectIncludesById('lsn50-apply-config', 'await loadChameleonCalibration(d.chameleonArrayId)', 'loads Chameleon calibration through the async SQLite helper in Apply Config');
+expectFileIncludes('osi-chameleon-helper/index.js', chameleonHelperSource, 'const calibration = await loadCalibration(db, d.chameleonArrayId);', 'loads Chameleon calibration through the async SQLite helper');
 expectExcludesById('lsn50-apply-config', 'chameleon.calibrationFromArrayId(cdb', 'does not call the synchronous Chameleon calibration helper with osi-db-helper');
 expectLibById('chameleon-readings-insert-fn', 'osiDb', 'osi-db-helper', 'imports osi-db-helper in Insert Chameleon Reading');
 expectLibById('chameleon-readings-insert-fn', 'chameleon', 'osi-chameleon-helper', 'imports osi-chameleon-helper in Insert Chameleon Reading');

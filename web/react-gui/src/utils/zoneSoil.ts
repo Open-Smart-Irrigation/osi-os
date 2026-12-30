@@ -61,6 +61,8 @@ export interface ZoneSoilStatus {
   stale: boolean;
   /** The selected numeric value includes an accepted WATERMARK-linked SWT sample. */
   includesWatermark: boolean;
+  /** The selected numeric value includes a Chameleon read with the default curve. */
+  includesEstimate: boolean;
   /** No eligible value is available, and at least one measurement is invalid or faulted. */
   invalid: boolean;
   /**
@@ -94,6 +96,7 @@ const ABSENT: ZoneSoilStatus = {
   observedAt: null,
   stale: false,
   includesWatermark: false,
+  includesEstimate: false,
   invalid: false,
   probeNames: [],
   staleTrigger: null,
@@ -238,6 +241,7 @@ function summarizeVolumetric(devices: Device[], nowMs: number): ZoneSoilStatus {
     observedAt,
     stale: !Number.isFinite(observedMs) || nowMs - observedMs > SENSOR_FRESHNESS_WINDOW_MS,
     includesWatermark: false,
+    includesEstimate: false,
     invalid: reportedCount > 0 && usableValues.length === 0,
     probeNames: [],
     staleTrigger: null,
@@ -263,10 +267,11 @@ interface TensionBucket {
   depths: Map<SoilChannel, number | null>;
   names: Map<SoilChannel, string[]>;
   watermarkChannels: Set<SoilChannel>;
+  estimatedChannels: Set<SoilChannel>;
 }
 
 function emptyTensionBucket(): TensionBucket {
-  return { values: new Map(), observedAt: new Map(), depths: new Map(), names: new Map(), watermarkChannels: new Set() };
+  return { values: new Map(), observedAt: new Map(), depths: new Map(), names: new Map(), watermarkChannels: new Set(), estimatedChannels: new Set() };
 }
 
 function chameleonChannelFaulted(device: Device, channel: SoilChannel): boolean {
@@ -356,7 +361,11 @@ function summarizeTension(
         continue;
       }
       if (!fresh && !isHistorical) continue;
-      appendTension(fresh ? current : historical, channel, raw, device.last_seen, probeDepthCm(device, channel), device.name, device.latest_data?.watermark != null);
+      const bucket = fresh ? current : historical;
+      const watermark = device.latest_data?.watermark != null;
+      appendTension(bucket, channel, raw, device.last_seen, probeDepthCm(device, channel), device.name, watermark);
+      // As above: beside a WATERMARK observation the Chameleon status is an old one.
+      if (device.calibration_status === 'default' && !watermark) bucket.estimatedChannels.add(channel);
     }
   }
 
@@ -382,9 +391,9 @@ function summarizeTension(
   const staleTrigger = triggerElsewhere && !invalidTrigger && historicalAvailable.includes(requested)
     ? { channel: requested, observedAt: historical.observedAt.get(requested) ?? null }
     : null;
-  const includesWatermark = channel === 'mean'
-    ? available.some((candidate) => bucket.watermarkChannels.has(candidate))
-    : channel !== null && bucket.watermarkChannels.has(channel);
+  const includes = (marked: Set<SoilChannel>) => (channel === 'mean'
+    ? available.some((candidate) => marked.has(candidate))
+    : channel !== null && marked.has(channel));
 
   return {
     hasSensor: true,
@@ -395,7 +404,8 @@ function summarizeTension(
     depthCm: channel && channel !== 'mean' ? bucket.depths.get(channel) ?? null : null,
     observedAt: resolvedObservedAt,
     stale: !usingCurrent,
-    includesWatermark,
+    includesWatermark: includes(bucket.watermarkChannels),
+    includesEstimate: includes(bucket.estimatedChannels),
     invalid: hasInvalidReading && currentAvailable.length === 0 && historicalAvailable.length === 0,
     probeNames: channel && channel !== 'mean' ? bucket.names.get(channel) ?? [] : [],
     staleTrigger,

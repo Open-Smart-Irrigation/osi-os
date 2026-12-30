@@ -292,6 +292,45 @@ test('due worker claims and sends one MET occurrence, then replays without readi
   }
 });
 
+test('a calibration that arrives after an occurrence recalculates its samples without a second opening', async () => {
+  const value = await fixture();
+  const { db } = value;
+  const chameleon = require('../osi-chameleon-helper');
+  const SENSOR = 'A840410000000002';
+  const ARRAY = 'AABBCCDDEEFF0011';
+  try {
+    await db.run(`INSERT INTO devices(deveui,name,type_id,user_id,irrigation_zone_id,chameleon_enabled,created_at,updated_at)
+      VALUES (?,'Chameleon','DRAGINO_LSN50',1,1,1,'2026-01-01','2026-01-01')`, [SENSOR]);
+    await db.run('UPDATE irrigation_policies SET condition_json=? WHERE policy_uuid=?',
+      [JSON.stringify({ kind: 'SWT', threshold_kpa: 30, sources: [{ device_eui: SENSOR, channel: 'swt_1' }] }), 'policy-1']);
+    const uplink = async (at) => {
+      const d = { chameleonArrayId: ARRAY, chameleonR1OhmComp: 20000 };
+      await chameleon.applyCalibration(db, d, true);
+      const data = await db.get('INSERT INTO device_data(deveui,recorded_at,swt_1) VALUES (?,?,?) RETURNING id', [SENSOR, at, d.swt1Kpa]);
+      const reading = await db.get(`INSERT INTO chameleon_readings(deveui,recorded_at,array_id,r1_ohm_comp,payload_version,calibration_status)
+        VALUES (?,?,?,20000,2,?) RETURNING id`, [SENSOR, at, ARRAY, d.calibrationStatus]);
+      await db.run('INSERT INTO chameleon_reading_links(chameleon_reading_id,device_data_id) VALUES (?,?)', [reading.id, data.id]);
+    };
+    await uplink('2026-10-19T05:50:00.000Z');
+    const sends = { count: 0 };
+    const options = (extra) => workerOptions(value, { sends, qualificationProvider: () => ({ qualified: true, identity: 'fixture-gen1', margin_seconds: 0 }), ...extra });
+    await worker.runDue(options());
+    assert.equal(sends.count, 1, 'the estimate opens');
+    const decided = await db.all('SELECT * FROM irrigation_occurrences');
+
+    await db.run(`INSERT INTO chameleon_calibrations(array_id,sensor_id,sensor1_a,sensor1_b,sensor1_c,sensor2_a,sensor2_b,sensor2_c,sensor3_a,sensor3_b,sensor3_c,source,fetched_at)
+      VALUES (?,'F8C1',9.9,0.14,40,9.9,0.14,7,9.9,0.14,7,'via_api','2026-10-19')`, [ARRAY]);
+    await db.transaction((t) => chameleon.recalculateSwt(t, [ARRAY]));
+    assert.equal((await db.get('SELECT swt_1 FROM device_data WHERE deveui=?', [SENSOR])).swt_1, 72.46);
+    for (const now of ['2026-10-19T06:06:00.000Z', '2026-10-19T09:00:00.000Z']) await worker.runDue(options({ now }));
+    assert.equal(sends.count, 1, 'the recalculated samples open nothing');
+    const after = await db.all('SELECT * FROM irrigation_occurrences');
+    assert.deepEqual(after.map((row) => [row.local_date, row.decision_evidence_json]), decided.map((row) => [row.local_date, row.decision_evidence_json]));
+  } finally {
+    value.cleanup();
+  }
+});
+
 test('production qualification remains false and records an explicit skip', async () => {
   const value = await fixture();
   let evidenceReads = 0;
