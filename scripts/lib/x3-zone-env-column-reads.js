@@ -24,6 +24,14 @@ const LAST_CHECK = "SELECT action,reason,strftime('%Y-%m-%dT%H:%M:%SZ',created_a
 const statements = kind => sql => ({ kind, sql, params: [] });
 // Only the legacySchema fixture lacks compatibility columns, and it lacks all ten.
 const needed = c => c.legacySchema ? ALTERS : [];
+// The fixtures hold no daily check, so the new field is null.
+const withNewFields = message => message && message.statusCode === 200
+  ? { ...message, payload: { ...message.payload, lastDailyCheck: null } } : message;
+
+// The same for the messages that the real Node-RED sent.
+function expectNative(native, c) {
+  return c.node === NODE ? { ...native, outputs: native.outputs.map(sent => sent.map(withNewFields)) } : native;
+}
 
 function expectColumnReads(legacy, c) {
   const isAlter = t => String(t.sql).startsWith('ALTER TABLE ');
@@ -42,10 +50,8 @@ function expectColumnReads(legacy, c) {
   if (served || c.closeError) {
     trace.splice(trace.findIndex(t => t.kind === 'close'), 0, statements('all')(LAST_CHECK));
   }
-  // The fixtures hold no daily check, so the new field is null.
-  for (const key of served ? ['result', 'msg'] : []) {
-    expected[key] = { ...legacy[key], payload: { ...legacy[key].payload, lastDailyCheck: null } };
-  }
+  // The real Node-RED run has no msg.
+  for (const key of served ? ['result', 'msg'] : []) if (legacy[key]) expected[key] = withNewFields(legacy[key]);
   if (legacy.branches && !c.legacySchema) {
     // The ten swallowed duplicate-column errors are no longer raised.
     const raised = ALTERS.map(sql => ({ sql, message: 'duplicate column name: ' + sql.split(' ')[5] }));
@@ -77,4 +83,4 @@ async function runAdapted(run, c, legacy) {
   assert.deepEqual(reached, mapped.faultSql === undefined ? [] : [target], c.name + ' fault target');
   return result;
 }
-module.exports = { expectColumnReads, faultAfterColumnReads, runAdapted, ALTERS, READS, LAST_CHECK };
+module.exports = { expectColumnReads, expectNative, faultAfterColumnReads, runAdapted, ALTERS, READS, LAST_CHECK };
