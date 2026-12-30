@@ -50,7 +50,7 @@ When the flush removes identifiable timed closes, `dropped_timed_closes`
 gives their count. Check `queue_scope` before drawing conclusions.
 
 - `target_only` means the gateway removed the queued open and refilled the queue.
-- `not_queued` leaves the queue untouched. An old timed close can still run.
+- `not_queued` leaves the queue untouched. The valve finishes its run. An old timed close can still run.
 - `full_flush` removes the whole queue if it cannot be read or the target
   cannot be identified safely. An unreadable queue gives no reliable counts.
 

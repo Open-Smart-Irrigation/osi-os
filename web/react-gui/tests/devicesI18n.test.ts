@@ -26,6 +26,8 @@ test('devices locale files include irrigation actuation translation keys', () =>
     'stregaValve.actuationFeedback.open',
     'stregaValve.actuationFeedback.openClosesAt',
     'stregaValve.actuationFeedback.openQueued',
+    'stregaValve.actuationFeedback.closeWaiting',
+    'stregaValve.actuationFeedback.closeStillOpen',
     'stregaValve.actuationFeedback.waitingForUplink',
     'irrigationOutcomes.duration',
     'irrigationOutcomes.totalVolume',
@@ -60,4 +62,12 @@ test('valve removal notice: lg ships the English source text until a human Lugan
   const en = readDevices('en');
   const lg = readDevices('lg');
   for (const key of PENDING_HUMAN_LUGANDA) assert.equal(getPath(lg, key), getPath(en, key), key);
+});
+
+test('plain CLOSE feedback uses English pending human Luganda review', () => {
+  const en = readDevices('en');
+  const lg = readDevices('lg');
+  for (const key of ['closeWaiting', 'closeStillOpen']) {
+    assert.equal(lg.stregaValve.actuationFeedback[key], en.stregaValve.actuationFeedback[key]);
+  }
 });

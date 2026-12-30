@@ -137,6 +137,8 @@
       "closedAt": "Fermée à {{time}}",
       "open": "OUVERTE",
       "openClosesAt": "OUVERTE — fermeture à {{time}}",
+      "closeStillOpen": "Fermeture demandée · la vanne se signale toujours ouverte",
+      "closeWaiting": "Fermeture demandée · en attente du retour de la vanne",
       "openQueued": "Ouverture en attente",
       "waitingForUplink": "en attente du rapport de la vanne (≈ {{minutes}} min)"
     },

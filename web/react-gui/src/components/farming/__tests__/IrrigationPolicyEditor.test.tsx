@@ -1,5 +1,6 @@
 import '@testing-library/jest-dom/vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { IrrigationPolicyEditor } from '../IrrigationPolicyEditor';
 import { irrigationPolicyAPI, systemSettingsAPI } from '../../../services/api';
@@ -570,5 +571,97 @@ describe('IrrigationPolicyEditor', () => {
     vi.mocked(irrigationPolicyAPI.get).mockResolvedValueOnce(existing);
     render(<IrrigationPolicyEditor zone={zone} devices={devices} open onClose={vi.fn()} />);
     expect(await screen.findByText(/VWC conditions are turned off on this gateway/i)).toBeInTheDocument();
+  });
+
+  describe('cleared number fields', () => {
+    type SavedDraft = {
+      observationWindowMinutes?: number; minIntervalMinutes?: number; maxDailyMinutes?: number;
+      deliverySettings?: Record<string, { deliveryIntervalMinutes: number }>;
+      condition?: { threshold?: number }; schedules?: Array<{ durationMinutes?: number }>;
+    };
+    const swt: IrrigationPolicyView['policy'] = {
+      policyUuid: 'policy-1', zoneUuid: 'zone-1',
+      condition: { kind: 'SWT', thresholdKpa: 29.9, sources: [{ deviceEui: 'AA11', channel: 'swt_1' }] },
+      timezone: 'Europe/Zurich', enabled: true, observationWindowMinutes: 60,
+      minIntervalMinutes: 60, maxDailyMinutes: 240, deliverySettings: { BB22: { deliveryIntervalMinutes: 15 } }, syncVersion: 4,
+    };
+    const vwc: IrrigationPolicyView['policy'] = {
+      ...swt!, condition: { kind: 'VWC', thresholdPercent: 25, sources: [{ deviceEui: 'AA11', channel: 'vwc_1' }] },
+    };
+    const deliveryLabel = 'BB22 Delivery interval (min)';
+    const vwcLabel = 'VWC threshold (%)';
+    const fields: Array<[string, (draft: SavedDraft) => number | undefined, string[]]> = [
+      ['Observation window (min)', draft => draft.observationWindowMinutes, ['0', '1441', '10.5']],
+      ['Minimum gap (min)', draft => draft.minIntervalMinutes, ['1441', '10.5']],
+      ['Daily budget (min)', draft => draft.maxDailyMinutes, ['0', '1441', '10.5']],
+      [deliveryLabel, draft => draft.deliverySettings?.BB22?.deliveryIntervalMinutes, ['0', '61', '10.5']],
+      ['Valve schedule-1 Duration (min)', draft => draft.schedules?.[0]?.durationMinutes, ['0', '241', '10.5']],
+      ['irrigationPreference.customThreshold', draft => draft.condition?.threshold, ['0', '300.1']],
+      [vwcLabel, draft => draft.condition?.threshold, ['100.1']],
+    ];
+    const openEditor = async (label: string, extraDevices: typeof devices = []) => {
+      const existing = view();
+      existing.policy = label === vwcLabel ? vwc : swt;
+      existing.schedules = [{ scheduleUuid: 'schedule-1', syncVersion: 2, deviceEui: 'BB22', kind: 'WEEKLY', weekdaysMask: 127, startTime: '06:00', durationMinutes: 20, enabled: true, execution: 'conditional', conditionPolicyUuid: 'policy-1' }];
+      vi.mocked(irrigationPolicyAPI.get).mockResolvedValueOnce(existing);
+      vi.mocked(irrigationPolicyAPI.save).mockResolvedValueOnce(existing);
+      render(<IrrigationPolicyEditor zone={zone} devices={[...devices, ...extraDevices]} open onClose={vi.fn()} />);
+      await screen.findByRole('button', { name: /save policy/i });
+      return userEvent.setup();
+    };
+    const field = (label: string) => screen.getByLabelText(label) as HTMLInputElement;
+    const savePolicy = () => screen.getByRole('button', { name: /save policy/i });
+    const convert = () => screen.getByRole('button', { name: /convert to always/i });
+    const savedDraft = () => vi.mocked(irrigationPolicyAPI.save).mock.calls[0]?.[1] as SavedDraft;
+
+    it.each(fields)('replaces a cleared "%s" with exactly 40 and saves 40', async (label, saved) => {
+      const user = await openEditor(label);
+      await user.clear(field(label));
+      // A browser appends to what the field shows; user-event keeps its own text and hides "040".
+      for (const digit of '40') fireEvent.change(field(label), { target: { value: field(label).value + digit } });
+      expect(field(label).value).toBe('40');
+      await user.click(savePolicy());
+      await waitFor(() => expect(irrigationPolicyAPI.save).toHaveBeenCalledTimes(1));
+      expect(saved(savedDraft())).toBe(40);
+    });
+
+    it.each(fields)('saves nothing, by Save or by Convert to Always, while "%s" is blank or out of range', async (label, _saved, outOfRange) => {
+      const user = await openEditor(label);
+      for (const value of ['', ...outOfRange]) {
+        await user.clear(field(label));
+        if (value) await user.type(field(label), value);
+        await user.click(savePolicy());
+        await user.click(convert());
+        expect(irrigationPolicyAPI.save).not.toHaveBeenCalled();
+        expect(field(label).value).toBe(value);
+        // A new VWC condition starts blank, so a VWC threshold only holds the buttons.
+        if (label !== vwcLabel) expect(screen.getByRole('alert')).toBeInTheDocument();
+      }
+    });
+
+    it('still saves a minimum gap of 0', async () => {
+      const user = await openEditor('Minimum gap (min)');
+      await user.clear(field('Minimum gap (min)'));
+      await user.type(field('Minimum gap (min)'), '0');
+      await user.click(savePolicy());
+      await waitFor(() => expect(irrigationPolicyAPI.save).toHaveBeenCalledTimes(1));
+      expect(savedDraft().minIntervalMinutes).toBe(0);
+    });
+
+    it('restores the stored delivery interval when a valve with a blank one is unselected', async () => {
+      const user = await openEditor(deliveryLabel, [{ deveui: 'CC44', name: 'South', type_id: 'STREGA_VALVE', latest_data: {} } as any]);
+      await user.click(screen.getByRole('checkbox', { name: 'South' }));
+      const northValve = screen.getByRole('checkbox', { name: 'Valve' });
+      await user.clear(field(deliveryLabel));
+      await user.click(northValve);
+      await user.click(northValve);
+      expect(field(deliveryLabel).value).toBe('15');
+      await user.clear(field(deliveryLabel));
+      await user.click(northValve);
+      // Convert to Always covers the stored rows of an unselected valve too.
+      await user.click(convert());
+      await waitFor(() => expect(irrigationPolicyAPI.save).toHaveBeenCalledTimes(1));
+      expect(savedDraft().deliverySettings).toBeUndefined();
+    });
   });
 });

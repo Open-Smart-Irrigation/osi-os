@@ -130,6 +130,8 @@
       "closedAt": "Geschlossen um {{time}}",
       "open": "OFFEN",
       "openClosesAt": "OFFEN — schliesst um {{time}}",
+      "closeStillOpen": "Schliessen angefordert · Ventil meldet weiterhin offen",
+      "closeWaiting": "Schliessen angefordert · wartet auf Rückmeldung des Ventils",
       "openQueued": "Öffnung in Warteschlange",
       "waitingForUplink": "wartet auf Rückmeldung des Ventils (≈ {{minutes}} min)"
     },
