@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ComponentProps, ReactNode } from 'react';
 
 import { ValveTile } from '../ValveTile';
+import type { IrrigationActuation } from '../../../../services/api';
 import type { ValveSummary } from '../../../../types/farming';
 
 const { translateForTest } = vi.hoisted(() => {
@@ -489,6 +490,18 @@ describe('ValveTile pending-cancel label (M-2)', () => {
 // D04 (owner decision 2026-10-18): the cancel control carries the verbatim help text, reachable
 // on touch (tap the help button), keyboard (focus) and assistive technology (the button's
 // accessible description).
+describe('ValveTile without internet time', () => {
+  it('shows Open and no cancel button once the valve has reported open', () => {
+    renderTile({
+      currentState: 'OPEN', lastUplinkAt: '2026-08-19T10:00:39Z',
+      activeActuation: { expectationId: 'e', reconciliationState: 'PENDING_OBSERVATION', commandedAt: '2026-08-19T10:00:00Z', expectedCloseAt: '2026-08-19T10:01:00Z', durationSeconds: 60, trigger: 'manual' },
+    }, { runs: [{ expectationId: 'e', deviceEui: '0016C001F1000001', commandedAt: '2026-08-19T10:00:00Z', observedOpenAt: null, reconciliationState: 'PENDING_OBSERVATION', untimedReport: 'OPEN' } as unknown as IrrigationActuation] });
+    expect(screen.queryByRole('button', { name: 'Cancel queued open' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Open' })).toBeInTheDocument();
+    expect(screen.getByText(/irrigationOutcomes\.timeNotConfirmed/)).toBeInTheDocument();
+  });
+});
+
 describe('ValveTile cancel help (D04)', () => {
   const pending = {
     activeActuation: {

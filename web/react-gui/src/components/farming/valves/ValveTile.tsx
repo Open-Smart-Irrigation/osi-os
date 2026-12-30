@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { IrrigationActuation } from '../../../services/api';
 import type { ValveSummary } from '../../../types/farming';
 import { deriveValveGlyphState } from './valveState';
 import { ValveGlyph, valveGlyphLabel, type Translate } from './ValveGlyph';
@@ -12,6 +13,8 @@ import { useValveOpenHeld } from '../../../services/valveCommandHold';
 
 export interface ValveTileProps {
   valve: ValveSummary;
+  /** The recent runs of all valves; the tile picks its own. */
+  runs?: IrrigationActuation[];
   nowMs: number;
   onOpen: () => void;
   onSchedule: () => void;
@@ -60,6 +63,7 @@ const Spinner: React.FC = () => (
 
 export const ValveTile: React.FC<ValveTileProps> = ({
   valve,
+  runs,
   nowMs,
   onOpen,
   onSchedule,
@@ -93,7 +97,7 @@ export const ValveTile: React.FC<ValveTileProps> = ({
   useDismissOnPointerDown(menuContainerRef, () => setMenuOpen(false));
 
 
-  const glyph = deriveValveGlyphState(valve, nowMs);
+  const glyph = deriveValveGlyphState(valve, nowMs, runs);
   const menuItems = () =>
     Array.from(
       menuContainerRef.current?.querySelectorAll<HTMLButtonElement>(
@@ -161,7 +165,7 @@ export const ValveTile: React.FC<ValveTileProps> = ({
     if (menuContainerRef.current && nextTarget && menuContainerRef.current.contains(nextTarget)) return;
     setMenuOpen(false);
   };
-  const isPendingCommand = valve.activeActuation?.reconciliationState === 'PENDING_OBSERVATION';
+  const isPendingCommand = glyph.state === 'pending';
   // #171 item 2: a valve that has never reported must not render as "closed and fine".
   // Only overrides the label when the glyph would otherwise resolve to a plain "closed" --
   // an active/pending actuation already carries its own honest label regardless of uplink history.
@@ -173,6 +177,7 @@ export const ValveTile: React.FC<ValveTileProps> = ({
     statusDetails.push(t('remaining', { minutes: Math.max(0, Math.ceil(glyph.remainingSeconds / 60)) }));
     if (glyph.closesAt) statusDetails.push(t('closesAt', { time: clock(glyph.closesAt) }));
   }
+  if (glyph.timeUnconfirmed) statusDetails.push(tDevices('irrigationOutcomes.timeNotConfirmed'));
   if (glyph.state === 'pending') {
     // #171 item 3: a commanded-but-unconfirmed open says so, matching the honesty
     // StregaValveCard's actuationFeedback badge already has.

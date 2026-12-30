@@ -242,6 +242,19 @@ function deriveStatus(r) {
   }
   return 'UNKNOWN';
 }
+// An OPEN or CLOSED report that came while the gateway had no internet time since its start is
+// noted on the run (osi-valve-control/workers.js attachUntrustedReportTx), but its time never
+// becomes observed_open_at or observed_close_at. Without this the page cannot tell such a run
+// from one that never opened.
+function untimedReport(r) {
+  if (r.observed_open_at || !r.transport_json) return null;
+  try {
+    const seen = (JSON.parse(r.transport_json) || {}).untrusted_report;
+    return seen && seen.open ? (seen.closed ? 'CLOSED' : 'OPEN') : null;
+  } catch (_) {
+    return null;
+  }
+}
 const rows = msg.payload || [];
 msg.statusCode = 200;
 msg.payload = {
@@ -266,6 +279,7 @@ msg.payload = {
     commandResult: r.command_result || null,
     commandResultDetail: r.command_result_detail || null,
     commandAppliedAt: r.command_applied_at || null,
+    untimedReport: untimedReport(r),
     status: deriveStatus(r)
   }))
 };

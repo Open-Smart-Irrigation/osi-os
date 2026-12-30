@@ -126,8 +126,17 @@ function hasNewerDeviceObservationThan(device: Device, terminalAtIso: string | n
 }
 
 /**
+ * What the valve reported about this opening while the gateway had no internet time since its
+ * start. Only the gateway can tell which opening a report belongs to: a valve that is open for
+ * another reason says nothing about an opening that still waits.
+ */
+function untimedRunState(row: IrrigationActuation): 'OPEN' | 'CLOSED' | null {
+  return row.untimedReport === 'OPEN' || row.untimedReport === 'CLOSED' ? row.untimedReport : null;
+}
+
+/**
  * Classifies an unconfirmed command target using the same reconciliation signals
- * `hasActiveValveActuation`/`getStregaActuationFeedback` already read (the actuation
+ * `hasQueuedOpen`/`getStregaActuationFeedback` already read (the actuation
  * expectation's reconciliation state, then the latest command-ACK-path status for this
  * device), so the intent word shown next to "Target: …" always agrees with the actuation
  * badge rendered just below it. Returns null -- render no intent line at all -- whenever the
@@ -135,15 +144,18 @@ function hasNewerDeviceObservationThan(device: Device, terminalAtIso: string | n
  * 'pending' just because nothing else matched.
  */
 export function getStregaTargetIntent(device: Device, rows: IrrigationActuation[] = []): StregaTargetIntent | null {
+  const row = latestActuationForDevice(device.deveui, rows);
+  // A plain CLOSE has its own feedback. Its projected opening timeout is meaningless.
+  if (row?.commandedDurationSeconds === 0) return null;
+  if (row && untimedRunState(row)) return null;
+
   const active = device.activeValveActuation ?? device.active_valve_actuation ?? null;
   const activeState = String(active?.reconciliationState ?? active?.reconciliation_state ?? '').trim().toUpperCase();
-  if (activeState === 'OBSERVED_RUNNING') return 'acknowledged';
+  // A running open says nothing about a requested close.
+  if (activeState === 'OBSERVED_RUNNING') return device.target_state === 'CLOSED' ? 'pending' : 'acknowledged';
   if (activeState === 'PENDING_OBSERVATION') return 'pending';
 
-  const row = latestActuationForDevice(device.deveui, rows);
   if (!row) return null;
-  // A plain CLOSE has its own feedback. Its projected opening timeout is meaningless.
-  if (row.commandedDurationSeconds === 0) return null;
   if (RESOLVED_ACTUATION_STATUSES.has(row.status)) return null;
   if (row.status === 'RUNNING') return 'acknowledged';
   if (row.status === 'PENDING_OPEN') return 'pending';
@@ -240,8 +252,14 @@ export function getStregaActuationFeedback(
       return {
         tone: 'queued',
         label: t('stregaValve.actuationFeedback.closeStillOpen', { defaultValue: 'Close requested · still reporting open' }),
-        detail: null,
+        detail: t('stregaValve.actuationFeedback.closeAgain', {
+          defaultValue: 'If it still reports open after the next report, close it again.',
+        }),
       };
+    }
+    // Without internet time the gateway never credits the closure; the valve's report stands.
+    if (!credited && device?.current_state === 'CLOSED' && hasNewerDeviceObservationThan(device, row.commandedAt)) {
+      return { tone: 'closed', label: t('stregaValve.actuationFeedback.closed', { defaultValue: 'Closed' }), detail: null };
     }
     if (!credited) {
       return {
@@ -250,6 +268,19 @@ export function getStregaActuationFeedback(
         detail: null,
       };
     }
+  }
+
+  const untimed = untimedRunState(row);
+  if (untimed) {
+    // The runs are read less often than the valve, and an opening by magnet is not among them.
+    if (device?.current_state && device.current_state !== untimed) return null;
+    return {
+      tone: untimed === 'OPEN' ? 'running' : 'closed',
+      label: untimed === 'OPEN'
+        ? t('stregaValve.actuationFeedback.open', { defaultValue: 'OPEN' })
+        : t('stregaValve.actuationFeedback.closed', { defaultValue: 'Closed' }),
+      detail: t('irrigationOutcomes.timeNotConfirmed', { defaultValue: 'time not confirmed' }),
+    };
   }
 
   if (row.observedCloseAt || row.status === 'COMPLETED') {
@@ -264,7 +295,12 @@ export function getStregaActuationFeedback(
   }
 
   if (row.observedOpenAt || row.status === 'RUNNING') {
-    const closeAt = formatTimeOnly(row.expectedCloseAt, timeZone, language);
+    // The valve counts the minutes from its opening, not from the click.
+    const opened = toEpochMs(row.observedOpenAt);
+    const closes = opened !== null && row.commandedDurationSeconds > 0
+      ? new Date(opened + row.commandedDurationSeconds * 1000).toISOString()
+      : row.expectedCloseAt;
+    const closeAt = formatTimeOnly(closes, timeZone, language);
     return {
       tone: 'running',
       label: closeAt
@@ -303,12 +339,17 @@ const ValveActuationBadge: React.FC<{ feedback: ValveActuationFeedback }> = ({ f
   </div>
 );
 
-const ACTIVE_VALVE_ACTUATION_STATES = new Set(['PENDING_OBSERVATION', 'OBSERVED_RUNNING']);
-
-export function hasActiveValveActuation(device: Device): boolean {
+/**
+ * True while an opening still waits for the valve, the only thing "Cancel queued open" can
+ * delete. A running open is not: the gateway would book it as cancelled while the water flows.
+ */
+export function hasQueuedOpen(device: Device, rows: IrrigationActuation[] = []): boolean {
   const active = device.activeValveActuation ?? device.active_valve_actuation ?? null;
   const state = String(active?.reconciliationState ?? active?.reconciliation_state ?? '').trim().toUpperCase();
-  return ACTIVE_VALVE_ACTUATION_STATES.has(state);
+  if (state !== 'PENDING_OBSERVATION' || device.target_state === 'CLOSED') return false;
+  const id = active?.expectationId ?? active?.expectation_id;
+  const row = rows.find((candidate) => candidate.expectationId === id);
+  return !(row && (row.commandedDurationSeconds === 0 || untimedRunState(row)));
 }
 
 type WaterAction = 'timed' | 'partial' | 'flush';
@@ -905,7 +946,7 @@ export const StregaValveCard: React.FC<StregaValveCardProps> = ({
   const actuationFeedback = getStregaActuationFeedback(
     device.deveui, irrigationActuations, timeZone, t as Translate, i18n?.language, device,
   );
-  const hasActiveActuation = hasActiveValveActuation(device);
+  const canCancelOpen = hasQueuedOpen(device, irrigationActuations);
   // The intent line only makes sense while there is a commanded target to explain; once it's
   // shown, classify it with the same ACK-path vocabulary as the actuation badge below it.
   const targetIntent = shouldShowStregaTargetState(device)
@@ -1191,7 +1232,7 @@ export const StregaValveCard: React.FC<StregaValveCardProps> = ({
         </div>
       )}
 
-      {!readOnly && <div className={`grid gap-3 ${hasActiveActuation ? 'grid-cols-2' : 'grid-cols-1'}`}>
+      {!readOnly && <div className={`grid gap-3 ${canCancelOpen ? 'grid-cols-2' : 'grid-cols-1'}`}>
         <div>
           <label htmlFor={`strega-duration-${device.deveui}`} className="text-xs text-[var(--text-secondary)]">
             {t('stregaValve.durationMin', { defaultValue: 'Duration (min)' })}
@@ -1229,7 +1270,7 @@ export const StregaValveCard: React.FC<StregaValveCardProps> = ({
             )}
           </button>
         </div>
-        {hasActiveActuation && (
+        {canCancelOpen && (
           <div className="flex items-end">
             <ValveCancelButton
               device={device}

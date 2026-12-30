@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { deriveValveGlyphState, estimateLiters, weekdaysFromMask, maskFromWeekdays, sortWeekdaysForDisplay, windowEnd } from '../valveState';
+import type { IrrigationActuation } from '../../../../services/api';
 import type { ValveSummary } from '../../../../types/farming';
 
 const base: ValveSummary = { deviceEui: '0016C001F1000001', name: 'A', zoneId: 1, zoneName: 'Z', zoneUuid: 'u', timezone: 'Europe/Zurich', currentState: 'CLOSED', targetState: null, stregaGeneration: 'GEN1', flowRateLpm: null, flowRateSource: null, defaultOpenMinutes: null, schedulerStatus: 'ACTIVE', skipTodayDate: null, lastUplinkAt: null, activeActuation: null, recentStaleState: null, nextRun: null, scheduleCount: 0, pushState: { queued: 0, acked: 0, failed: 0, lastPlanQueuedAt: null, lastPlanAckedAt: null }, lastClockSyncAckedAt: null, enclosureTemperatureC: null, enclosureHumidityPct: null, enclosureMeasuredAt: null };
@@ -31,6 +32,43 @@ describe('deriveValveGlyphState', () => {
   it('open with unknown duration (unexplained) has null progress', () => {
     const v = { ...base, currentState: 'OPEN' as const, activeActuation: { expectationId: 'e', reconciliationState: 'OBSERVED_RUNNING', commandedAt: '2026-08-19T09:50:00Z', expectedCloseAt: '2026-08-20T09:50:00Z', durationSeconds: 0, trigger: 'unexplained' } };
     const r = deriveValveGlyphState(v, now); expect(r.state).toBe('open'); expect(r.progress).toBeNull(); expect(r.remainingSeconds).toBeNull();
+  });
+});
+
+describe('deriveValveGlyphState with the recent runs', () => {
+  const run = (overrides: Partial<IrrigationActuation> = {}): IrrigationActuation => ({ expectationId: 'e', deviceEui: base.deviceEui, deviceName: 'A', zoneId: 1, zoneName: 'Z', commandId: 'c', commandedAt: '2026-08-19T10:00:00Z', commandedDurationSeconds: 60, expectedCloseAt: '2026-08-19T10:01:00Z', observedOpenAt: null, observedCloseAt: null, estimatedGrossLiters: null, flowRateLpm: null, reconciliationState: 'PENDING_OBSERVATION', cancelReason: null, trigger: 'manual', commandResult: null, commandResultDetail: null, commandAppliedAt: null, status: 'PENDING_OPEN', ...overrides });
+  const active = (reconciliationState: string) => ({ expectationId: 'e', reconciliationState, commandedAt: '2026-08-19T10:00:00Z', expectedCloseAt: '2026-08-19T10:01:00Z', durationSeconds: 60, trigger: 'manual' });
+  const at = (iso: string) => Date.parse(iso);
+
+  it('counts the minutes from the reported opening, not from the click', () => {
+    const v = { ...base, currentState: 'OPEN' as const, activeActuation: active('OBSERVED_RUNNING') };
+    const opened = [run({ observedOpenAt: '2026-08-19T10:09:40Z', status: 'RUNNING' })];
+    expect(deriveValveGlyphState(v, at('2026-08-19T10:10:00Z'), opened)).toMatchObject({ state: 'open', remainingSeconds: 40, closesAt: '2026-08-19T10:10:40.000Z' });
+    expect(deriveValveGlyphState(v, at('2026-08-19T10:10:41Z'), opened).state).toBe('closing');
+  });
+  it('shows a run as open once the gateway noted the open report, although it stays pending without internet time', () => {
+    const v = { ...base, currentState: 'OPEN' as const, lastUplinkAt: '2026-08-19T10:00:39Z', activeActuation: active('PENDING_OBSERVATION') };
+    expect(deriveValveGlyphState(v, now, [run({ untimedReport: 'OPEN' })])).toMatchObject({ state: 'open', timeUnconfirmed: true });
+    // Open for another reason: the opening still waits and can be cancelled.
+    expect(deriveValveGlyphState(v, now, [run()]).state).toBe('pending');
+    expect(deriveValveGlyphState(v, now).state).toBe('pending');
+  });
+  it('raises no alarm for a stale run the valve reported as closed, but keeps it for one it never reported', () => {
+    const v = { ...base, recentStaleState: 'STALE_NO_OBSERVATION', lastUplinkAt: '2026-08-19T11:30:00Z' };
+    const stale = { reconciliationState: 'STALE_NO_OBSERVATION', status: 'OPEN_TIMEOUT' as const };
+    expect(deriveValveGlyphState(v, now, [run({ ...stale, untimedReport: 'CLOSED' })]).state).toBe('closed');
+    expect(deriveValveGlyphState(v, now, [run(stale)]).state).toBe('failed');
+    expect(deriveValveGlyphState(v, now, [run({ ...stale, untimedReport: 'OPEN' })]).state).toBe('failed');
+    // The newest stale run decides, and only this valve's.
+    expect(deriveValveGlyphState(v, now, [run({ ...stale, untimedReport: 'CLOSED' }), run({ ...stale, commandedAt: '2026-08-19T10:30:00Z' })]).state).toBe('failed');
+    expect(deriveValveGlyphState(v, now, [run({ ...stale, untimedReport: 'CLOSED', deviceEui: 'A840410000000002' })]).state).toBe('failed');
+  });
+  it('raises no alarm for a stale close once the valve reports closed after it', () => {
+    const v = { ...base, recentStaleState: 'STALE_NO_OBSERVATION', lastUplinkAt: '2026-08-19T10:30:00Z' };
+    const close = run({ commandedDurationSeconds: 0, reconciliationState: 'STALE_NO_OBSERVATION', status: 'OPEN_TIMEOUT' });
+    expect(deriveValveGlyphState(v, now, [close]).state).toBe('closed');
+    expect(deriveValveGlyphState({ ...v, currentState: 'OPEN' }, now, [close]).state).toBe('failed');
+    expect(deriveValveGlyphState({ ...v, lastUplinkAt: '2026-08-19T09:59:00Z' }, now, [close]).state).toBe('failed');
   });
 });
 

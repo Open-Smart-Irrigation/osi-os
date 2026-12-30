@@ -576,7 +576,8 @@ are ready, enable them for `lg` in `web/react-gui/src/analysis/quantityNames.ts`
 In `devices.json`, `stregaValve.quickActionNote` explains how to open the valve
 for a set time and where to close it. Both controls use English until a human
 Luganda translation is ready. Keep `{{closeButton}}` so the text names
-the actual button in valve settings.
+the actual button, and keep the path "Valve control > Valve settings" in the
+words the page uses for these headings.
 
 ## STREGA close reports
 
@@ -584,3 +585,8 @@ In `devices.json`, `stregaValve.actuationFeedback.closeStillOpen` and
 `stregaValve.actuationFeedback.closeWaiting` use English until a Luganda
 translator checks the distinction between a valve reporting open and a
 valve that has yet to report.
+
+`stregaValve.actuationFeedback.closeAgain` and, under `irrigationOutcomes`,
+`timeNotConfirmed`, `reportsClosed`, `reportsOpen` and `litersMissing` are
+also English. "Time not confirmed" means that the gateway knows the valve's
+position but not since when. It does not mean that the watering failed.

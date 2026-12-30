@@ -235,20 +235,20 @@ describe('StregaValveCard', () => {
         expect(document.body.textContent).toMatch(/15 min/);
     });
 
-    it('shows running feedback with the expected close time once the VAE row is observed open', async () => {
+    it('shows running feedback with the close time counted from the reported opening, not from the click', async () => {
         const expectedCloseLabel = new Intl.DateTimeFormat(undefined, {
             hour: '2-digit',
             minute: '2-digit',
             timeZone: 'America/New_York',
-        }).format(new Date('2026-05-29T10:15:00Z'));
+        }).format(new Date('2026-05-29T10:19:00Z'));
 
         renderCard({}, {
             timeZone: 'America/New_York',
             irrigationActuations: [
                 actuationFixture({
                     status: 'RUNNING',
-                    observedOpenAt: '2026-05-29T10:01:00Z',
-                    expectedCloseAt: '2026-05-29T10:15:00Z',
+                    observedOpenAt: '2026-05-29T10:09:00Z',
+                    expectedCloseAt: '2026-05-29T10:10:00Z',
                 }),
             ],
         });
@@ -579,6 +579,7 @@ describe('plain CLOSE feedback', () => {
         });
         expect(screen.getByText('stregaValve.open')).toBeInTheDocument();
         expect(screen.getByText('Close requested · still reporting open')).toBeInTheDocument();
+        expect(screen.getByText('If it still reports open after the next report, close it again.')).toBeInTheDocument();
         expect(document.body.textContent).not.toMatch(/Translated closed|targetIntent.expired/);
     });
 
@@ -648,5 +649,75 @@ describe('plain CLOSE feedback', () => {
         });
         expect(screen.getByText('Command failed')).toBeInTheDocument();
         expect(screen.queryByText(/Close requested|Translated queued/)).toBeNull();
+    });
+});
+
+describe('what the card says while water runs or without internet time', () => {
+    const active = (reconciliationState: string) => ({
+        activeValveActuation: { expectationId: 'exp-1', reconciliationState, commandedAt: '2026-05-29T10:00:00Z' },
+    } as Partial<Device>);
+    const cancelButton = () => screen.queryByRole('button', { name: /cancel queued open/i });
+
+    it('offers no "Cancel queued open" for a running open: it would be booked as cancelled', () => {
+        renderCard({ current_state: 'OPEN', target_state: 'OPEN', ...active('OBSERVED_RUNNING') });
+        expect(cancelButton()).toBeNull();
+    });
+
+    it.each([
+        ['the open still waits for the valve', {}],
+        ['the valve is open for another reason', { current_state: 'OPEN', last_seen: '2026-05-29T10:01:00Z' }],
+    ] as const)('offers it while %s', (_name, device) => {
+        renderCard({ target_state: 'OPEN', ...active('PENDING_OBSERVATION'), ...device } as Partial<Device>, { irrigationActuations: [actuationFixture()] });
+        expect(cancelButton()).toBeInTheDocument();
+    });
+
+    it.each([
+        ['the gateway noted the open report', { current_state: 'CLOSED' }, [actuationFixture({ untimedReport: 'OPEN' })]],
+        ['the gateway noted the closed report', { current_state: 'CLOSED' }, [actuationFixture({ untimedReport: 'CLOSED' })]],
+        ['a Close is waiting', { current_state: 'OPEN' }, [actuationFixture({ commandedDurationSeconds: 0 })]],
+    ] as const)('offers none when %s', (_name, device, irrigationActuations) => {
+        renderCard({ target_state: 'OPEN', ...active('PENDING_OBSERVATION'), ...device } as Partial<Device>, { irrigationActuations });
+        expect(cancelButton()).toBeNull();
+    });
+
+    it('never calls a requested close acknowledged because the open before it runs', () => {
+        const device = { ...mockDevice, current_state: 'OPEN', target_state: 'CLOSED', ...active('OBSERVED_RUNNING') } as Device;
+        const running = actuationFixture({ expectationId: 'open', commandedAt: '2026-05-29T09:00:00Z', status: 'RUNNING' });
+        expect(getStregaTargetIntent(device, [running])).toBe('pending');
+        expect(getStregaTargetIntent(device, [running, actuationFixture({ commandedDurationSeconds: 0 })])).toBeNull();
+    });
+
+    it('shows a run without internet time as reported, not as confirmed or waiting', () => {
+        renderCard({ current_state: 'OPEN', target_state: 'OPEN' }, { irrigationActuations: [actuationFixture({ untimedReport: 'OPEN' })] });
+        expect(screen.getByText('Translated open')).toBeInTheDocument();
+        expect(screen.getByText('time not confirmed')).toBeInTheDocument();
+        expect(screen.queryByText('Translated queued')).toBeNull();
+    });
+
+    it.each(['PENDING_OPEN', 'OPEN_TIMEOUT'] as const)('shows it as closed after the closed report, row status %s', (status) => {
+        renderCard({ current_state: 'CLOSED', target_state: 'OPEN' }, { irrigationActuations: [actuationFixture({ status, untimedReport: 'CLOSED' })] });
+        expect(screen.getByText('Translated closed')).toBeInTheDocument();
+        expect(screen.getByText('time not confirmed')).toBeInTheDocument();
+        expect(document.body.textContent).not.toMatch(/targetIntent|Translated queued|Translated closed at/);
+    });
+
+    it.each(['PENDING_OPEN', 'OPEN_TIMEOUT'] as const)('does not call it queued again when no closed report comes, row status %s', (status) => {
+        renderCard({ current_state: 'OPEN', target_state: 'OPEN' }, { irrigationActuations: [actuationFixture({ status, untimedReport: 'OPEN' })] });
+        expect(screen.getByText('time not confirmed')).toBeInTheDocument();
+        expect(screen.queryByText('Translated queued')).toBeNull();
+    });
+
+    it.each([['OPEN', 'CLOSED'], ['CLOSED', 'OPEN']] as const)('leaves the note away when the valve reports %s and the run %s', (current_state, untimedReport) => {
+        renderCard({ current_state, target_state: 'OPEN' }, { irrigationActuations: [actuationFixture({ untimedReport })] });
+        expect(screen.queryByText('time not confirmed')).toBeNull();
+        expect(document.body.textContent).not.toMatch(/Translated (open|closed|queued)|targetIntent/);
+    });
+
+    it('takes a newer CLOSED report as the answer to a close the gateway cannot credit', () => {
+        renderCard({ current_state: 'CLOSED', target_state: 'CLOSED', last_seen: '2026-05-29T10:01:00Z' }, {
+            irrigationActuations: [actuationFixture({ commandedDurationSeconds: 0 })],
+        });
+        expect(screen.getByText('Translated closed')).toBeInTheDocument();
+        expect(screen.queryByText(/Close requested/)).toBeNull();
     });
 });

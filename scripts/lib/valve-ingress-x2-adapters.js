@@ -40,9 +40,28 @@ function comparable(result, name) {
   normalize(copy);
   return copy;
 }
-// Keep the frozen observations intact. Only a previously successful local
-// timed close moves to the HTTP error wire. Compare every other effect.
+// The builder behind the gateway's own valve buttons names its trigger; the
+// frozen one left it out, and the farm page then showed the run as "Cloud".
+const MANUAL_BUILDER = 'dde8e1ef265e96d7';
+function namedTrigger(value) {
+  if (!value || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(namedTrigger);
+  const copy = Object.fromEntries(Object.entries(value).map(([key, child]) => [key, namedTrigger(child)]));
+  if (copy._stregaExpectationCommand) copy._stregaExpectationCommand.trigger = 'manual';
+  return copy;
+}
+// The same for tests that run the frozen builder itself.
+function frozenFunc(node) {
+  if (node.id !== MANUAL_BUILDER) return node.func;
+  const func = node.func.replace(/duration_minutes: durationMinutes\n(\s+\}\n\};\nreturn \[ actuatorMsg)/, "duration_minutes: durationMinutes,\n    trigger: 'manual'\n$1");
+  if (func === node.func) throw new Error('the frozen manual builder has another end');
+  return func;
+}
+// Keep the frozen observations intact. Besides the trigger above, only a
+// previously successful local timed close changes: it moves to the HTTP error
+// wire. Compare every other effect.
 function expectedIngress(before, tc) {
+  if (tc.id === MANUAL_BUILDER) return namedTrigger(before);
   const original = before.events
     ? before.events.find(event => event[0] === 'output' && event[1] === 0)?.[3]
     : before.value?.[0];
@@ -66,4 +85,4 @@ function expectedIngress(before, tc) {
   }
   return { ...before, msg: refused(before.msg), value: [null, refused(before.value[0])], clones: [null, refused(before.clones[0])] };
 }
-module.exports = { expectedIngress, adaptFlows, entryBridge, comparable, DIAGNOSTICS };
+module.exports = { expectedIngress, frozenFunc, adaptFlows, entryBridge, comparable, DIAGNOSTICS };

@@ -91,7 +91,8 @@ function systemDefinition(label, root, options = {}) {
   if (options.x2 === 'rendered') flows = require('./valve-ingress-x2-adapters').adaptFlows(shippedFlows);
   if (options.x2 === 'legacy') {
     const frozen = require('../fixtures/valve-ingress-x2/baseline.json').nodes;
-    flows = shippedFlows.map(node => { const old = frozen.find(n => n.id === node.id); return old ? {...node, func:old.func, libs:old.libs} : node; });
+    const { frozenFunc } = require('./valve-ingress-x2-adapters');
+    flows = shippedFlows.map(node => { const old = frozen.find(n => n.id === node.id); return old ? {...node, func:frozenFunc(old), libs:old.libs} : node; });
   }
   const nodes = {};
   for (const [name, id] of Object.entries(NODE)) {

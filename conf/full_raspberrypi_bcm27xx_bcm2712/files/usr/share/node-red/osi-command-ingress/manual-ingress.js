@@ -328,7 +328,8 @@ const actuatorMsg = {
     command_id: commandId,
     device_eui: deveui,
     action,
-    duration_minutes: durationMinutes
+    duration_minutes: durationMinutes,
+    trigger: 'manual'
   }
 };
 return [ actuatorMsg, null, null ];
