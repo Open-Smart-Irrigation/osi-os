@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import type { ValveSchedule, ValveSummary } from '../../../types/farming';
 import { valvesAPI } from '../../../services/api';
 import { sortWeekdaysForDisplay, weekdaysFromMask, windowEnd } from './valveState';
+import { formatDateTime } from '../../../utils/datetime';
 import { isConditionalSchedule } from '../../../utils/irrigationPolicy';
 
 export interface ValveScheduleOverviewProps {
@@ -26,7 +27,7 @@ type Translate = (key: string, options?: Record<string, unknown>) => string;
  * cost, and it is paid once per valve on one screen.
  */
 const ValveScheduleRow: React.FC<{ valve: ValveSummary; onOpen: () => void; onOpenPolicyEditor?: (schedule: ValveSchedule) => void }> = ({ valve, onOpen, onOpenPolicyEditor }) => {
-  const { t } = useTranslation('valves');
+  const { t, i18n } = useTranslation('valves');
   const td = t as Translate;
   const { data, error } = useSWR(
     `/api/valves/${valve.deviceEui}/schedules`,
@@ -41,7 +42,8 @@ const ValveScheduleRow: React.FC<{ valve: ValveSummary; onOpen: () => void; onOp
       const window = s.startTime ? `${s.startTime}–${windowEnd(s.startTime, s.durationMinutes)}` : '—';
       return `${days} · ${window} · ${s.durationMinutes} min`;
     }
-    return `${s.fireAt ?? '—'} · ${s.durationMinutes} min`;
+    const start = formatDateTime(s.fireAt, i18n.language, { timeZone: valve.timezone });
+    return `${start ?? '—'} · ${s.durationMinutes} min`;
   };
 
   // A schedule the farmer switched off still exists and still matters — show it, marked off,

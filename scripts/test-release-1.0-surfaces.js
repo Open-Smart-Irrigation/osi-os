@@ -20,7 +20,7 @@ const env = {
 };
 const unavailable = /(?:\/history\/(?:workspaces(?:\/|$)|.*\/advanced$)|\/analysis\/views(?:\/|$))/i;
 const uc512FlowRefs = new Set([
-  'catalog-response', 'post-devices-auth', 'post-devices-insert', '934bf2bc19a8ce22',
+  'post-devices-auth', 'post-devices-insert', '934bf2bc19a8ce22',
   'cs-reg-cloud-fn', 'sync-init-fn', 'cmd-type-registry', 'reject-indefinite-open',
   'write-strega-expectation', 'c571729fb2943059', '6b28e0d879808dd9', 'a2fc996126ab0cdd',
 ]);
@@ -160,11 +160,20 @@ for (const profile of ['bcm2712', 'bcm2709']) {
     }
   });
 
+  test(`${profile}: Add device only offers types with farm cards`, async () => {
+    const { result } = await run(node('catalog-response'), null, {});
+    const offered = result.payload.map(({ id }) => id);
+    assert.ok(!offered.includes(UC512), 'UC512 has no farm card');
+    for (const file of ['pages/FarmingDashboard.tsx', 'components/farming/IrrigationZoneCard.tsx']) {
+      const source = fs.readFileSync(path.join(__dirname, '../web/react-gui/src', file), 'utf8');
+      const types = new Set(Array.from(source.matchAll(/\.type_id === '([A-Z0-9_]+)'/g), m => m[1]));
+      for (const id of offered) assert.ok(types.has(id), `${file} has no card for ${id}`);
+    }
+  });
+
   test(`${profile}: UC512 registration and uplink keep their Actuators profile and six readings`, async () => {
     const db = seedScopedDb();
     try {
-      const catalog = await run(node('catalog-response'), db, {});
-      assert.match(JSON.stringify(catalog.result.payload), /MILESIGHT_UC512/);
       const body = { deveui: EUI, name: 'Valve fixture', type_id: UC512, appkey: 'A'.repeat(32) };
       const route = requestHandler(flows, 'POST', '/api/devices');
       const { result: [claim] } = await run(route, db, request('POST', '/api/devices', {}, {}, body));

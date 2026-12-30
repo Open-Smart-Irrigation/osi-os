@@ -1998,12 +1998,14 @@ if (!typeCheckMatch) {
             failures.push('device-type vocabulary audit found zero function nodes enumerating device types -- the detectors themselves have regressed (expected at least catalog-response, post-devices-auth, post-devices-insert, sync-init-fn, cs-reg-cloud-fn)');
         }
         for (const { id, name, covered } of inScopeNodes) {
-            const missing = schemaTypes.filter((t) => !covered.has(t));
+            // UC512 still registers through the API but has no farm card.
+            const expected = id === 'catalog-response' ? schemaTypes.filter(t => t !== 'MILESIGHT_UC512') : schemaTypes;
+            const missing = expected.filter((t) => !covered.has(t));
             if (missing.length > 0) {
                 failures.push('device-type vocabulary: ' + id + ' (' + name + ') does not cover device type(s) ' + missing.join(', ')
                     + ' -- a type in the devices.type_id CHECK constraint that this node\'s list has fallen behind on');
             } else {
-                console.log('OK  device-type vocabulary: ' + id + ' (' + name + ') covers all ' + schemaTypes.length + ' device types in the devices CHECK constraint');
+                console.log('OK  device-type vocabulary: ' + id + ' (' + name + ') covers all ' + expected.length + ' expected device types');
             }
         }
     }
