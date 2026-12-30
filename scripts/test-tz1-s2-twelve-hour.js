@@ -131,6 +131,8 @@ for (const profile of PROFILES) {
     });
   }
 
+  // A last watering later than an unconfirmed clock ends in its own refusal, see
+  // test-daily-soil-clock.js; here it is only within the tolerance.
   test(`T6 ${profile}: a wet SWT zone does not water, whatever the last watering`, () => {
     for (const last of [null, 'not-a-date', iso(NOW - HOUR), iso(NOW - 48 * HOUR), iso(NOW + 1000)]) {
       const out = afterWatering(profile, 'SWT', last, true, { kpa: 29 });

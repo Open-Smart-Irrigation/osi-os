@@ -19,7 +19,7 @@ This page is written from the code, its automated tests and calendar arithmetic.
 A gateway without a battery-backed clock can start with an old time and correct it minutes later. The scheduler compares the clock with the process uptime before each check and every 60 seconds. If they differ by more than 5 seconds since the timer was armed or last corrected, the clock was corrected.
 
 - The check that was due is dropped, and the next one is the first 06:00 after the corrected time. The log shows `F-TZ-1: gateway clock corrected by <seconds> s, next check moves to the next 06:00`, then a new armed line.
-- A correction that passes 06:00 skips that day's check. So does one in the last minute before 06:00, forward or back. The scheduler does not make it up, so one watering can be missed.
+- A correction that passes 06:00 skips that day's check. So does one after the last of these comparisons before 06:00, forward or back. The scheduler does not make it up, so one watering can be missed.
 - Small corrections in the same direction add up until their sum passes 5 seconds.
 - A process that was held up over 06:00 while the clock stayed right still makes up the check once.
 - If the dropped check was the first in a new zone, the next check takes its place and the 12-hour rule applies there.
@@ -37,7 +37,7 @@ If none of these reasons stops the check first, a dry zone already watered on th
 
 With a confirmed clock, future readings and a last watering on a later UTC date are ignored with a warning, and the check goes on with the remaining readings. Internet time is not required: without it, a check whose times are plausible runs as before.
 
-Some limits remain. A clock that is wrong but steady looks correct to the scheduler if no reading or watering lies in its future. Without a confirmed clock, a sensor that stores future times stops soil watering in its zone until those times have passed. Dendrometer schedules get the timer correction only, not the checks on reading times.
+Some limits remain. A clock that is wrong but steady looks correct to the scheduler if no reading or watering lies in its future. Without a confirmed clock, a sensor that stores future times stops soil watering in its zone until those times have passed. One stored reading far in the future is enough; internet time ends it, and so does taking the sensor out of the zone. After a power cut the clock goes on from the last saved time, so without internet time the readings from before the cut count as newer than they are. After a check on a wrong clock, the corrected 06:00 can be only a few hours away, and a dry zone can then be watered twice within 12 hours. Dendrometer schedules get the timer correction only, not the checks on reading times.
 
 ## Step 1 (blocking): read both zones
 
