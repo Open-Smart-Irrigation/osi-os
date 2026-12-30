@@ -18,7 +18,8 @@
 // The matrix with the real v0.8.0 payload booting under Node-RED is in the
 // pull request; here the old boot's effect on the database is reproduced by
 // recreating those objects with their bodies at schema 70.
-const test = require('node:test');
+const { splitTests } = require('./helpers/split-tests');
+const test = splitTests(require('node:test'));
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -372,12 +373,13 @@ exec ${JSON.stringify(real)} "$@"
 // flows' 5000 ms busy timeout. A WAL reader is never made busy by a writer,
 // so the fixture is switched to a rollback journal, where another process's
 // BEGIN EXCLUSIVE makes every reader busy until it ends.
-function exclusiveLock(g, seconds, name) {
+// The lock ends when the shell command `until` returns.
+function exclusiveLock(g, until, name) {
   const marker = path.join(g.root, `${name}.locked`);
   const done = path.join(g.root, `${name}.done`);
   return {
     marker, done,
-    script: `{ echo 'BEGIN EXCLUSIVE;'; echo ${JSON.stringify(`.shell touch '${marker}'`)}; sleep ${seconds}; echo 'COMMIT;'; } | sqlite3 ${JSON.stringify(g.db)}; touch ${JSON.stringify(done)}`,
+    script: `{ echo 'BEGIN EXCLUSIVE;'; echo ${JSON.stringify(`.shell touch '${marker}'`)}; ${until}; echo 'COMMIT;'; } | sqlite3 ${JSON.stringify(g.db)}; touch ${JSON.stringify(done)}`,
   };
 }
 const waitFor = (file) => spawnSync('sh', ['-c', `i=0; while [ ! -e ${JSON.stringify(file)} ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done; [ -e ${JSON.stringify(file)} ]`]).status === 0;
@@ -386,7 +388,7 @@ test('a lock released after about a second: the boot waits and takes its normal 
   const g = await gateway();
   assert.equal(migrate(g.db, { commit: 1 }).signal, 'SIGKILL');
   assert.equal(spawnSync('sqlite3', [g.db, 'PRAGMA journal_mode=DELETE;'], { encoding: 'utf8' }).stdout.trim(), 'delete');
-  const lock = exclusiveLock(g, 1, 'short');
+  const lock = exclusiveLock(g, 'sleep 1', 'short');
   spawn('sh', ['-c', lock.script], { stdio: 'ignore', detached: true }).unref();
   assert.ok(waitFor(lock.marker), 'the lock is held before the boot reads');
   const r = boot(g);
@@ -401,8 +403,10 @@ test('a lock held past the 5 s timeout at the fingerprint read: held, with the f
   assert.equal(migrate(g.db, { commit: 1 }).signal, 'SIGKILL');
   assert.equal(spawnSync('sqlite3', [g.db, 'PRAGMA journal_mode=DELETE;'], { encoding: 'utf8' }).stdout.trim(), 'delete');
   // The ledger reads; the lock is taken just before the fingerprint table
-  // check, and held for 7 s.
-  const lock = exclusiveLock(g, 7, 'long');
+  // check, and held until the boot has ended (at most 60 s), however slow
+  // the machine is.
+  const release = path.join(g.root, 'long.release');
+  const lock = exclusiveLock(g, `i=0; while [ ! -e ${JSON.stringify(release)} ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done`, 'long');
   const real = spawnSync('sh', ['-c', 'command -v sqlite3'], { encoding: 'utf8' }).stdout.trim();
   fs.mkdirSync(path.join(g.root, 'boot-bin'), { recursive: true });
   fs.writeFileSync(path.join(g.root, 'boot-bin', 'sqlite3'), `#!/bin/sh
@@ -415,6 +419,8 @@ exec ${JSON.stringify(real)} "$@"
   const started = Date.now();
   const r = boot(g);
   const waited = Date.now() - started;
+  assert.ok(!fs.existsSync(lock.done), 'the lock was held until the boot ended');
+  fs.writeFileSync(release, '');
   assert.ok(waitFor(lock.done));
   assert.equal(r.started, false, r.log);
   assert.match(r.log, /HELD: Node-RED not started: the database's stamped schema fingerprints could not be read/);

@@ -205,6 +205,7 @@ test('boot publication orders hold policy, init, then checker so every cut keeps
   fs.writeFileSync(target, execFileSync('git', ['show', 'bda200db621b997c6303144a3d3b1488d7cd85ef:conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-db-integrity/index.js'], { cwd: ROOT }));
   for (const name of ['recovery-hold.js', 'index.js']) {
     fs.copyFileSync(path.join(files, 'usr/share/node-red/osi-db-integrity', name), path.join(installed, name));
+    assert.ok(process.env.EB19_STOCK_NODE || !process.env.GITHUB_ACTIONS, 'the workflow job must set EB19_STOCK_NODE to the gateway\'s stock Node');
     const loaded = spawnSync(process.env.EB19_STOCK_NODE || process.execPath, ['-e', 'require(process.argv[1]); console.log("loadable")', target], { encoding: 'utf8' });
     assert.equal(loaded.status, 0, 'cut after ' + name + ': ' + loaded.stderr);
     assert.equal(loaded.stdout.trim(), 'loadable');

@@ -88,6 +88,14 @@
     {
       "path": "scripts/test-x3-zone-env-runtime.js",
       "runner": "scripts/verify-x3-zone-env-handoff.js"
+    },
+    {
+      "path": "scripts/deploy-payload-kill-matrix.test.js",
+      "runner": "scripts/deploy-payload-kill-matrix.part1of4.test.js"
+    },
+    {
+      "path": "scripts/deploy-cut-during-migration.test.js",
+      "runner": "scripts/deploy-cut-during-migration.part1of4.test.js"
     }
   ],
   "excluded": [

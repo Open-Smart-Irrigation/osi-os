@@ -8,7 +8,13 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
 jobs:
-  migrations:
+  # The parts below run side by side. The last job, migrations, is the
+  # required check: it succeeds only when every part did. A new part needs a
+  # line in its `needs` and its test; scripts/test-required-check-jobs.js
+  # fails without them.
+  # The migration runner, the ledger, the seed, the static schema gates and the
+  # X1 adapter suite, which is here to balance the parts.
+  migrations-ledger:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
@@ -17,37 +23,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          # verify-sync-flow resolves pinned historical seed baselines via git show.
+          # full history in every part, for the reason given at migrations-runtime
           fetch-depth: 0
-      - uses: actions/checkout@v4
-        with:
-          repository: Open-Smart-Irrigation/osi-server
-          token: ${{ secrets.OSI_SERVER_RO_TOKEN }}
-          path: osi-server
-          persist-credentials: false
-      - name: Prefer matching osi-server branch
-        env:
-          OSI_SERVER_RO_TOKEN: ${{ secrets.OSI_SERVER_RO_TOKEN }}
-          OSI_SERVER_REF: ${{ github.head_ref || github.ref_name }}
-        run: |
-          set -euo pipefail
-          cd osi-server
-          auth_header="$(printf 'x-access-token:%s' "$OSI_SERVER_RO_TOKEN" | base64 | tr -d '\n')"
-          if git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth_header}" \
-              ls-remote --exit-code --heads origin "$OSI_SERVER_REF" >/dev/null; then
-            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth_header}" \
-              fetch --depth=1 origin "refs/heads/${OSI_SERVER_REF}"
-            git checkout --detach FETCH_HEAD
-            echo "Using osi-server branch ${OSI_SERVER_REF}"
-          else
-            echo "No osi-server branch ${OSI_SERVER_REF}; using default checkout"
-          fi
-      - name: Verify osi-server checkout
-        run: |
-          test -f osi-server/backend/src/main/java/org/osi/server/sync/EdgeSyncService.java || {
-            echo "::error::osi-server checkout missing EdgeSyncService.java. Configure OSI_SERVER_RO_TOKEN with read access to Open-Smart-Irrigation/osi-server."
-            exit 1
-          }
       - uses: actions/setup-node@v4
         with:
           node-version: '20.18.3'
@@ -112,6 +89,53 @@ jobs:
       - run: OSI_BASELINE_RUNNER=node-sqlite node --test scripts/check-sync-parity.test.js scripts/restamp-fingerprints.test.js scripts/verify-migrations.test.js scripts/verify-no-stray-ddl.test.js scripts/verify-no-new-silent-catch.test.js scripts/test-error-recording-flow.js scripts/test-auth-credential-isolation.js scripts/flows-bare-require-scan.test.js scripts/test-outbox-retention.js scripts/test-outbox-retry-backoff.js scripts/test-sync-health-honesty.js scripts/test-work-request-status-idempotency.js scripts/verify-helper-registration.test.js scripts/semantic-schema-compare.test.js scripts/verify-devices-rebuild-fence.test.js scripts/gen-devices-columns.test.js scripts/repair-sync-outbox-v2.test.js scripts/baseline-existing-db.test.js scripts/flows-size-scan.test.js scripts/verify-flows-size-ratchet.test.js scripts/migrate-cli.test.js scripts/test-deploy-migration-wiring.js scripts/test-deploy-reconcile-probe.js scripts/test-deploy-fresh-install.js scripts/test-deploy-db-integrity-first.js scripts/eb19-recovery-handoff.test.js scripts/eb19-writer-hold.test.js scripts/test-deploy-gateway-state-preflight.js scripts/test-deploy-real-prefix.js scripts/test-deploy-native-sqlite3.js scripts/deploy-payload-swap.test.js scripts/test-deploy-atomic-payload-wiring.js scripts/reconcile-ledger-numbering.test.js scripts/reconcile-ledger-scratch-cleanup.test.js scripts/helpers/test-owned-scratch.js scripts/verify-head-cli.test.js scripts/deploy-runner-checksums.test.js
       - name: Merge allowance preservation checker tests
         run: node --test scripts/verify-merge-allowance-preservation.test.js
+      - name: X1 prepared adapters preserve authorization and request isolation
+        run: node scripts/test-daily-scheduler-prepared-adapters.js tests
+      - run: node --test scripts/migration-caller-corpus.test.js scripts/ops/rebuild-corpus.test.js scripts/deploy-corpus.test.js
+      - run: node scripts/verify-migrations.js
+      # deploy.sh checks every fetched runner file against this list before it
+      # stops Node-RED (#762); a runner change regenerates it with --write.
+      - run: node scripts/deploy-runner-checksums.js
+      - run: node scripts/verify-no-stray-ddl.js
+      - run: node scripts/verify-flows-size-ratchet.js
+      - run: node scripts/verify-seed-replay.js
+      # The bundled seed must ship stamped at head, or every fresh install
+      # falls into baseline-existing-db's reference-chain rebuild on the Pi.
+      - run: node scripts/verify-seed-db-ledger.js
+      # The calibration seed must reach every bundled image (on copies; the
+      # tracked databases are only read).
+      - run: node --test scripts/test-apply-chameleon-calibration-seed.js
+      # Replays migrations/seed/boot DDL/bundled DBs with sqlite3's function_arg limit
+      # pinned to the gateway's 127. CI's sqlite3 and node:sqlite both allow 1000, which
+      # is how migration 0046's 150-arg json_object reached a live Pi (2026-08-14).
+      - run: node scripts/verify-sqlite-cli-limits.js
+  # History, scheduler and valve suites, the sync gate and the helper modules.
+  migrations-runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # verify-sync-flow resolves pinned historical seed baselines via git show.
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'  # node:sqlite (used by rehearse-devices-rebuild) requires Node >=22.5
+      # The conditional irrigation replication tests validate payloads against the
+      # sync contract schema with the pinned AJV in scripts/package.json.
+      - name: Install scripts AJV dependencies
+        run: npm ci --ignore-scripts --prefix scripts
+      - name: Install sqlite3 CLI
+        run: |
+          if ! command -v sqlite3 >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y sqlite3
+          fi
+      - name: Fetch migration base ref
+        run: git fetch --no-tags origin main:refs/remotes/origin/main
       - run: node scripts/test-history-helper.js
       - name: Nightly CSV day selection across DST transitions, both profiles
         run: node scripts/test-history-dst-day-selection.js
@@ -142,29 +166,9 @@ jobs:
       - run: node scripts/test-daily-scheduler-sequences.js
       - run: node scripts/test-daily-scheduler-handoff.js
       - run: node --test scripts/test-daily-scheduler-boundaries.js
-      - name: X1 prepared adapters preserve authorization and request isolation
-        run: node scripts/test-daily-scheduler-prepared-adapters.js tests
       - run: node --test scripts/test-scheduler-clock-jump.js
       - run: node --test scripts/test-tz1-s2-twelve-hour.js
       - run: node --test scripts/test-crash-loop-escalation.js
-      - run: node --test scripts/migration-caller-corpus.test.js scripts/ops/rebuild-corpus.test.js scripts/deploy-corpus.test.js
-      - run: node scripts/verify-migrations.js
-      # deploy.sh checks every fetched runner file against this list before it
-      # stops Node-RED (#762); a runner change regenerates it with --write.
-      - run: node scripts/deploy-runner-checksums.js
-      - run: node scripts/verify-no-stray-ddl.js
-      - run: node scripts/verify-flows-size-ratchet.js
-      - run: node scripts/verify-seed-replay.js
-      # The bundled seed must ship stamped at head, or every fresh install
-      # falls into baseline-existing-db's reference-chain rebuild on the Pi.
-      - run: node scripts/verify-seed-db-ledger.js
-      # The calibration seed must reach every bundled image (on copies; the
-      # tracked databases are only read).
-      - run: node --test scripts/test-apply-chameleon-calibration-seed.js
-      # Replays migrations/seed/boot DDL/bundled DBs with sqlite3's function_arg limit
-      # pinned to the gateway's 127. CI's sqlite3 and node:sqlite both allow 1000, which
-      # is how migration 0046's 150-arg json_object reached a live Pi (2026-08-14).
-      - run: node scripts/verify-sqlite-cli-limits.js
       - run: node scripts/verify-sync-flow.js
       - run: node scripts/verify-no-new-silent-catch.js
       - run: node scripts/verify-runtime-schema-parity.js
@@ -189,13 +193,6 @@ jobs:
       - run: node scripts/verify-devices-rebuild-fence.js
       - run: node scripts/verify-heartbeat-health.js
       - run: node scripts/verify-helper-registration.js
-      # Daily agronomy parity: the contract, and the cloud's copies of crop-kc.json,
-      # kc-vectors.json and et0-vectors.json in the same-named osi-server branch.
-      - run: node scripts/verify-agronomy-contract.js osi-server
-      # Daily agronomy parity: the GUI texts the edge shares with the paired osi-server branch.
-      - run: node --test scripts/test-shared-agronomy-locales.js
-        env:
-          OSI_SERVER_ROOT: osi-server
       - run: node scripts/verify-osi-lib-db-caller-binding.js
       - run: node --test scripts/verify-osi-lib-db-caller-binding.test.js
       - run: |
@@ -295,6 +292,75 @@ jobs:
           OSI_PERF_BUDGET_SCALE: "20"
       - run: node --test scripts/sync-protocol-capability-cli.test.js scripts/installation-recovery-adapter.test.js
       - run: node scripts/capture-zone-env-vectors.js --verify
+  # Migration rehearsals on real databases, the access suites and every check
+  # that reads the osi-server checkout. No other part has that checkout.
+  migrations-rehearsals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # full history in every part, for the reason given at migrations-runtime
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          repository: Open-Smart-Irrigation/osi-server
+          token: ${{ secrets.OSI_SERVER_RO_TOKEN }}
+          path: osi-server
+          persist-credentials: false
+      - name: Prefer matching osi-server branch
+        env:
+          OSI_SERVER_RO_TOKEN: ${{ secrets.OSI_SERVER_RO_TOKEN }}
+          OSI_SERVER_REF: ${{ github.head_ref || github.ref_name }}
+        run: |
+          set -euo pipefail
+          cd osi-server
+          auth_header="$(printf 'x-access-token:%s' "$OSI_SERVER_RO_TOKEN" | base64 | tr -d '\n')"
+          if git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth_header}" \
+              ls-remote --exit-code --heads origin "$OSI_SERVER_REF" >/dev/null; then
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth_header}" \
+              fetch --depth=1 origin "refs/heads/${OSI_SERVER_REF}"
+            git checkout --detach FETCH_HEAD
+            echo "Using osi-server branch ${OSI_SERVER_REF}"
+          else
+            echo "No osi-server branch ${OSI_SERVER_REF}; using default checkout"
+          fi
+      - name: Verify osi-server checkout
+        run: |
+          test -f osi-server/backend/src/main/java/org/osi/server/sync/EdgeSyncService.java || {
+            echo "::error::osi-server checkout missing EdgeSyncService.java. Configure OSI_SERVER_RO_TOKEN with read access to Open-Smart-Irrigation/osi-server."
+            exit 1
+          }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20.18.3'
+      - name: Retain stock gateway Node for offline repair qualification
+        run: echo "EB19_STOCK_NODE=$(command -v node)" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'  # node:sqlite (used by rehearse-devices-rebuild) requires Node >=22.5
+      # The conditional irrigation replication tests validate payloads against the
+      # sync contract schema with the pinned AJV in scripts/package.json.
+      - name: Install scripts AJV dependencies
+        run: npm ci --ignore-scripts --prefix scripts
+      - name: Install sqlite3 CLI
+        run: |
+          if ! command -v sqlite3 >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y sqlite3
+          fi
+      - name: Fetch migration base ref
+        run: git fetch --no-tags origin main:refs/remotes/origin/main
+      # Daily agronomy parity: the contract, and the cloud's copies of crop-kc.json,
+      # kc-vectors.json and et0-vectors.json in the same-named osi-server branch.
+      - run: node scripts/verify-agronomy-contract.js osi-server
+      # Daily agronomy parity: the GUI texts the edge shares with the paired osi-server branch.
+      - run: node --test scripts/test-shared-agronomy-locales.js
+        env:
+          OSI_SERVER_ROOT: osi-server
       - run: node --test scripts/rehearse-devices-rebuild.test.js
       # Isolate /proc: the offline repair's fail-closed FD scan must inspect
       # the fixture's process family, not unrelated/nondumpable runner jobs.
@@ -402,11 +468,34 @@ jobs:
       - name: Rename-swap FK fence scan (migrations, ops SQL/generators, flows function nodes)
         run: node scripts/verify-rename-swap-fence.js
       - run: node --test scripts/verify-rename-swap-fence.test.js
+  migrations:
+    # always(): without it a failed part would skip this job, and GitHub
+    # counts a skipped required check as passed.
+    if: ${{ always() }}
+    needs:
+      - migrations-ledger
+      - migrations-runtime
+      - migrations-rehearsals
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: none
+    steps:
+      - name: Every part succeeded
+        env:
+          LEDGER: ${{ needs.migrations-ledger.result }}
+          RUNTIME: ${{ needs.migrations-runtime.result }}
+          REHEARSALS: ${{ needs.migrations-rehearsals.result }}
+        run: |
+          test "$LEDGER" = success
+          test "$RUNTIME" = success
+          test "$REHEARSALS" = success
+
   # scripts/rehearse-ledger-cutover.js end to end: a gateway database on an
   # earlier lineage's ledger numbering with rows in every table the pending
   # migrations touch (interrupted once, then restarted), a database already on
   # main's numbering, and corrupted ledgers. A job of its own so its minutes
-  # stay outside the budget of the job above.
+  # stay outside the budget of the jobs above.
   cutover-rehearsal:
     runs-on: ubuntu-latest
     timeout-minutes: 45
