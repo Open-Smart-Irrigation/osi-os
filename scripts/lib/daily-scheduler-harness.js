@@ -3,6 +3,7 @@ const vm = require('node:vm');
 const crypto = require('node:crypto');
 const path = require('node:path');
 const { NOW } = require('./daily-scheduler-cases');
+process.env.TZ = 'UTC'; // the zone of a check when none is stored
 const ROOT = path.resolve(__dirname, '../..');
 const PROFILES = ['full_raspberrypi_bcm27xx_bcm2712', 'full_raspberrypi_bcm27xx_bcm2709'];
 function normalize(value) {
@@ -43,7 +44,7 @@ function legacyView(value, c, profile, trace) {
     if (Array.isArray(v)) {
       if (v[0] === 'mean-query' && v.length === 5) return v.slice(0, 4);
       return v.filter(item => !(item && item[0] === 'require' && item[1] === 'osi-irrigation-policy')
-        && !/^scheduler: zone \d+ ignored a future last watering/.test(item && (item[0] === 'warn' ? item[1] : item.message))).map(view);
+        && !/^scheduler: zone \d+ ignored a future last watering|time not confirmed by the internet$/.test(item && (item[0] === 'warn' ? item[1] : item.message))).map(view);
     }
     if (!v || typeof v !== 'object') return v;
     // Only a result row has n_points beside its reading times.
@@ -78,6 +79,13 @@ function dependencies(c, profile) {
     if (name === 'daily-scheduler' && ['daily-load', 'daily-quarantined'].includes(c.failure)) return { ok: false, error: 'synthetic ' + c.failure, quarantined: c.failure === 'daily-quarantined' };
     if (name === 'daily-scheduler') return { ok: true, value: require(path.join(ROOT, 'conf', profile, 'files/usr/share/node-red/osi-daily-scheduler')) };
     if (name === 'scope') return (c.failure === 'scope-load' || (c.failure === 'scope-load-second' && ++scopeLoads === 2)) ? { ok: false, error: 'synthetic scope-load' } : { ok: true, value: scope };
+    // The watering is saved before the command leaves; legacyOutputs() shows it
+    // as the third output again.
+    if (name === 'osi-db-helper') return { ok: true, value: { isolatedFarmingTransaction: executor => executor({
+      get: async () => ({ last_triggered_at: c.msg.zone.last_triggered_at }), run: async sql => {
+        if (c.boundaryFault && c.boundaryFault.label === 'last-trigger-update') throw new Error('synthetic SQL last-trigger-update');
+        trace.push(['claim', sql]);
+      } }) } };
     if (name === 'osi-irrigation-policy') return { ok: true, value: { readRuntimeClock: () => ({}), clockStatus: () => ({ trusted: TRUSTED_CLOCK_CASES.includes(c.name), reason: 'synthetic' }) } };
     if (name !== 'scheduler-mean-query') throw new Error('unexpected module ' + name);
     if (c.failure === 'mean-load') return { ok: false, error: 'synthetic mean-load' };
@@ -93,6 +101,10 @@ function dependencies(c, profile) {
   const fakeCrypto = { ...crypto, randomBytes(n) { trace.push(['random-bytes', n]); return Buffer.alloc(n, 3); } };
   return { env, node, osiLib, osiDb: { Database }, crypto: fakeCrypto, global: globals, Date: Clock, Buffer, trace };
 }
+function legacyOutputs(result, trace) {
+  const claim = trace.find(t => t[0] === 'claim');
+  return claim && result ? [result[0], result[1], { topic: claim[1] }] : result;
+}
 async function execute(source, c, profile, invoke, overrides = {}) {
   const msg = structuredClone(c.msg);
   const deps = Object.assign(dependencies(c, profile), overrides);
@@ -102,8 +114,9 @@ async function execute(source, c, profile, invoke, overrides = {}) {
     if (invoke) result = await invoke(msg, deps);
     else result = await new vm.Script('(async function(msg) {\n' + source + '\n})(msg)').runInNewContext({ ...deps, msg });
   } catch (e) { error = { name: e.name, message: e.message, ...e }; }
+  result = legacyOutputs(result, deps.trace);
   // The extra daily-scheduler load belongs to the adapter, rather than to legacy logic.
-  const trace = deps.trace.filter(t => !(t[0] === 'require' && t[1] === 'daily-scheduler'));
+  const trace = deps.trace.filter(t => t[0] !== 'claim' && !(t[0] === 'require' && ['daily-scheduler', 'osi-db-helper'].includes(t[1])));
   const downstream = [];
   if (c.dispatchRefused && Array.isArray(result)) {
     // Independent output wires: refusal on port 0 cannot retract SQL already

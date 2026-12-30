@@ -10,7 +10,7 @@ const { zone } = require('./lib/daily-scheduler-cases');
 const WINDOW = Date.parse('2026-05-10T06:05:00Z');
 const DAY = 24 * 3600 * 1000;
 
-test('UTC-day window suppresses same-day backward jumps and preserves prior-day firing', () => {
+test('the date in the zone of the check suppresses same-day backward jumps and preserves prior-day firing', () => {
   const same = scheduler.sameLogicalWindow;
   assert.equal(same(WINDOW, '2026-05-10T06:00:30Z'), true);
   assert.equal(same(WINDOW, '2026-05-10T06:10:00Z'), true);

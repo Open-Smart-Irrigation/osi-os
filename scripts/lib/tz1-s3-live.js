@@ -85,7 +85,9 @@ async function boot({ now, zones = [1], row, zone, flow: change = (f) => f, hold
   fs.writeFileSync(path.join(base, 'osi-db-helper/index.js'), `'use strict';
 const real = require(${JSON.stringify(path.join(modules, 'osi-db-helper'))});
 const io = global.__tz1live;
-module.exports = { ...real, Database: class {
+module.exports = { ...real,
+isolatedFarmingTransaction: (executor) => io.track(new real.Database(io.dbFile).transaction(executor)), // else on the real farm database
+Database: class {
   constructor() { this.db = new real.Database(io.dbFile); }
   async get(...args) { if (io.gate) await io.gate; return io.track(this.db.get(...args)); }
   async run(...args) { return io.track(this.db.run(...args)); }

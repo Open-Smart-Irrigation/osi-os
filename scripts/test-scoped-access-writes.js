@@ -799,6 +799,7 @@ test('R2: a genuine scheduler dispatch (real message-level marker) actuates unde
   const db = seedScopedDb(VALVE_EUI);
   try {
     const readAt = new Date().toISOString();
+    db.exec("INSERT INTO irrigation_schedules(irrigation_zone_id, trigger_metric, threshold_kpa) VALUES (1, 'SWT_1', 20)");
     const decision = await executeFunction(loadNode('5f0d2b7e9b9b1b3a'), {
       msg: {
         _soilClock: { wallMs: Date.now(), uptimeMs: performance.now() },
@@ -811,6 +812,7 @@ test('R2: a genuine scheduler dispatch (real message-level marker) actuates unde
           valve_deveui: VALVE_EUI,
           scheduling_mode: 'local',
           enabled_scope_holders: 1,
+          last_triggered_at: null,
         },
         payload: [{ mean_kpa: 25, n_points: 5, min_recorded_at: readAt, max_recorded_at: readAt }],
       },

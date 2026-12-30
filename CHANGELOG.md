@@ -14,10 +14,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   the last minute before it, can miss that day's watering. Soil checks no
   longer count readings from the gateway's future. If the clock is not
   confirmed for this boot and a reading or the last watering lies in the
-  future, the zone is skipped with a reason in irrigation history. A zone
-  already watered on the same UTC day is never watered again by an ordinary
-  check. Dendrometer schedules get the timer correction only. Details:
+  future, the zone is skipped with a reason in irrigation history.
+  Dendrometer schedules follow the same rule with the time of their
+  recommendation. Details:
   [clock corrections](docs/operations/daily-check-zone.md#clock-corrections).
+- The daily check saves a watering on the disk before it opens the valve. A
+  power cut in that moment can no longer lead to a second watering after the
+  restart. If the watering cannot be saved, the zone is not watered and the
+  log says why. "Already watered today" now means the date in the time zone of
+  the check, not the UTC date. A watering by the saved time, without internet
+  time since the start, leaves one line in the log.
 
 ---
 

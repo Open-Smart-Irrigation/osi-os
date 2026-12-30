@@ -1,0 +1,171 @@
+#!/usr/bin/env node
+'use strict';
+// The daily check writes the watering to the schedule before the command
+// leaves, at most once per zone and local date, and a dendrometer schedule
+// follows the same clock rule as a soil schedule. Both profiles: the shipped
+// decide() of osi-daily-scheduler on SQLite (seed-blank.sql). Commands are
+// only collected.
+//
+//   node --test scripts/test-daily-check-claim.js
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
+const { ROOT, PROFILES } = require('./lib/daily-scheduler-harness');
+
+const SEED = fs.readFileSync(path.join(ROOT, 'database/seed-blank.sql'), 'utf8');
+const NOW = Date.parse('2026-07-01T06:00:00.000Z');
+const HOUR = 3600000;
+const iso = (ms) => new Date(ms).toISOString();
+
+function farm(metric, last) {
+  const db = new DatabaseSync(':memory:');
+  db.exec(SEED);
+  db.exec(`INSERT INTO users(id,username,password_hash,user_uuid,created_at,role) VALUES(1,'u','h','synthetic-actor','2026-01-01','researcher');
+    INSERT INTO irrigation_zones(id,name,user_id,zone_uuid,gateway_device_eui) VALUES(2,'Zone',1,'synthetic-zone','0016C001F1000001');
+    INSERT INTO irrigation_schedules(irrigation_zone_id,trigger_metric,threshold_kpa,duration_minutes,enabled,response_mode,sync_version,updated_at)
+      VALUES(2,'${metric}',30,20,1,'fixed',1,'2026-01-01T00:00:00.000Z');
+    INSERT INTO devices(deveui,name,type_id,user_id,irrigation_zone_id,created_at,updated_at) VALUES
+      ('A840410000000001','Valve','STREGA_VALVE',1,2,'2026-01-01','2026-01-01'),
+      ('A840410000000002','Probe','KIWI_SENSOR',1,2,'2026-01-01','2026-01-01');`);
+  db.prepare('UPDATE irrigation_schedules SET last_triggered_at=? WHERE irrigation_zone_id=2').run(last);
+  return db;
+}
+
+// One check of a dry zone. `during` runs between the read of the schedule and
+// the decision; `claim` replaces the transaction of osi-db-helper.
+async function check(profile, { metric = 'SWT_1', now = NOW, last = null, trusted = true, computed = now - HOUR, during = () => {}, claim, db = farm(metric, last) } = {}) {
+  db.prepare('INSERT INTO device_data(deveui,recorded_at,swt_1) VALUES(?,?,?)').run('A840410000000002', iso(now - 600000), 50);
+  db.prepare('INSERT OR REPLACE INTO zone_daily_recommendations(zone_id,date,irrigation_action,computed_at) VALUES(2,?,?,?)')
+    .run(iso(now).slice(0, 10), 'maintain', iso(computed));
+  class Clock extends Date {
+    constructor(...args) { super(...(args.length ? args : [now])); }
+    static now() { return now; }
+  }
+  const order = [];
+  const log = { warn: [], error: [] };
+  const helper = { isolatedFarmingTransaction: claim || (async (executor) => {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const out = await executor({
+        get: async (sql, params = []) => db.prepare(sql).get(...params),
+        run: async (sql, params = []) => { db.prepare(sql).run(...params); },
+      });
+      db.exec('COMMIT');
+      order.push('saved');
+      return out;
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+  }) };
+  const modules = path.join(ROOT, 'conf', profile, 'files/usr/share/node-red');
+  const mod = require(path.join(modules, 'osi-daily-scheduler'));
+  const deps = {
+    env: { get: () => '0' },
+    node: { warn: (m) => log.warn.push(String(m)), error: (m) => log.error.push(String(m)) },
+    osiLib: { require: (name) => ({ ok: true, value: {
+      'scheduler-mean-query': require(path.join(modules, 'osi-scheduler-mean-query')),
+      'osi-irrigation-policy': { readRuntimeClock: () => ({}), clockStatus: () => ({ trusted, reason: 'synthetic' }) },
+      'osi-db-helper': helper,
+    }[name] }) },
+    Date: Clock,
+  };
+  const start = { payload: null };
+  const [zone] = db.prepare(mod.buildZonesQuery(start, deps).topic).all();
+  const msg = mod.buildMeanQuery({ ...start, payload: { ...zone } }, deps);
+  msg.payload = db.prepare(msg.topic).all().map((r) => ({ ...r }));
+  during(db);
+  const out = await mod.decide(msg, deps);
+  const [command, event, update] = out || [];
+  if (command) order.push('command');
+  // As the flow does with the second and third output, after the command left.
+  for (const sql of [event, update]) if (sql) db.exec(sql.topic);
+  const stored = db.prepare('SELECT action, reason FROM irrigation_events ORDER BY id DESC LIMIT 1').get();
+  return { db, order, log, watered: Boolean(command), update, reason: stored && stored.reason,
+    last: db.prepare('SELECT last_triggered_at FROM irrigation_schedules WHERE irrigation_zone_id=2').get()?.last_triggered_at };
+}
+
+for (const profile of PROFILES) for (const metric of ['SWT_1', 'DENDRO']) {
+  const name = (text) => `${profile} ${metric}: ${text}`;
+
+  test(name('the watering is saved before the command leaves'), async () => {
+    const out = await check(profile, { metric });
+    assert.deepEqual(out.order, ['saved', 'command']);
+    assert.equal(out.last, iso(NOW));
+    assert.equal(out.update, null, 'nothing is left for the third output');
+    assert.deepEqual(out.log, { warn: [], error: [] });
+  });
+
+  test(name('no command when the watering cannot be saved'), async () => {
+    const out = await check(profile, { metric, claim: async () => { throw new Error('database is locked'); } });
+    assert.deepEqual([out.watered, out.last, out.reason], [false, null, undefined]);
+    assert.equal(out.log.error.length, 1);
+    assert.match(out.log.error[0], /zone 2 not watered.*could not be saved: database is locked/);
+  });
+
+  test(name('a second check of the same morning does not water'), async () => {
+    const other = iso(NOW - 1000);
+    const out = await check(profile, { metric, during: (db) => db.prepare('UPDATE irrigation_schedules SET last_triggered_at=?').run(other) });
+    assert.deepEqual([out.watered, out.last, out.reason], [false, other, undefined]);
+    assert.match(out.log.warn[0], /zone 2 not watered, another check/);
+  });
+
+  test(name('a schedule deleted during the check does not water'), async () => {
+    const out = await check(profile, { metric, during: (db) => db.exec('DELETE FROM irrigation_schedules') });
+    assert.deepEqual([out.watered, out.reason], [false, undefined]);
+  });
+
+  // [zone of the check, last watering, this check, waters]
+  for (const [zone, last, now, waters] of [
+    ['Europe/Zurich', '2026-01-10T05:00:00Z', '2026-01-10T23:36:00Z', true], // 06:00, then 00:36 the next day
+    ['Europe/Zurich', '2026-01-10T23:36:00Z', '2026-01-11T05:00:00Z', false], // 00:36, then 06:00 the same day
+    ['Asia/Tokyo', '2026-01-09T21:00:00Z', '2026-01-10T00:35:00Z', false], // 06:00, then 09:35 the same day
+    ['Asia/Tokyo', '2026-01-10T00:35:00Z', '2026-01-10T21:00:00Z', true], // 09:35, then 06:00 the next day
+    ['Africa/Kampala', '2026-01-10T03:00:00Z', '2026-01-11T03:00:00Z', true],
+  ]) test(name(`${zone}: last watering ${last}, check ${now}: ${waters ? 'waters' : 'skips'}`), async () => {
+    const tz = process.env.TZ;
+    process.env.TZ = zone; // the zone of the check when none is stored
+    try {
+      const out = await check(profile, { metric, last, now: Date.parse(now) });
+      assert.equal(out.watered, waters, out.reason);
+      if (!waters) assert.equal(out.reason, 'clock_jump_backward_suppressed');
+    } finally { process.env.TZ = tz; }
+  });
+
+  test(name('watering by the saved time leaves one log line'), async () => {
+    const out = await check(profile, { metric, trusted: false });
+    assert.equal(out.watered, true, 'no internet does not stop the watering');
+    assert.equal(out.log.warn.length, 1);
+    assert.match(out.log.warn[0], /zone 2 .*time not confirmed/);
+  });
+}
+
+for (const profile of PROFILES) {
+  // Waiting transactions hold the four worker threads of the sqlite3 driver.
+  test(`${profile}: the zones of one check are saved one after the other, a failure stops only its own zone`, async () => {
+    let open = 0, most = 0;
+    const claim = (fails) => async (executor) => {
+      most = Math.max(most, ++open);
+      try {
+        await new Promise((resolve) => setImmediate(resolve));
+        if (fails) throw new Error('database is locked');
+        return await executor({ get: async () => ({ last_triggered_at: null }), run: async () => {} });
+      } finally { open--; }
+    };
+    const outs = await Promise.all([0, 1, 2, 3, 4, 5].map((i) => check(profile, { claim: claim(i === 1) })));
+    assert.deepEqual(outs.map((o) => o.watered), [true, false, true, true, true, true]);
+    assert.equal(most, 1);
+  });
+
+  test(`${profile} DENDRO: a clock behind the recommendation or the last watering`, async () => {
+    for (const late of [{ computed: NOW + 6000 }, { last: iso(NOW + 48 * HOUR) }]) {
+      const reason = late.last ? 'clock_behind_last_watering' : 'clock_behind_dendro_data';
+      const refused = await check(profile, { metric: 'DENDRO', trusted: false, ...late });
+      assert.deepEqual([refused.watered, refused.reason, refused.last], [false, reason, late.last || null]);
+      assert.ok(refused.log.warn[0].startsWith(reason + ':'), refused.log.warn[0]);
+      // With internet time the later date is wrong, not the clock.
+      assert.equal((await check(profile, { metric: 'DENDRO', ...late })).watered, true);
+    }
+    assert.equal((await check(profile, { metric: 'DENDRO', trusted: false, computed: NOW + 5000 })).watered, true, 'within the tolerance');
+  });
+}

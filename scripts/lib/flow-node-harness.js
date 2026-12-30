@@ -182,7 +182,7 @@ async function executeFunction(node, options) {
       require(name) {
         const value = osiLibModules[name]
           || (name === 'osi-db-helper'
-            ? { Database: function Database() { return databaseFacade; } }
+            ? { Database: function Database() { return databaseFacade; }, isolatedFarmingTransaction: databaseFacade.transaction }
             : moduleByName(name));
         return value ? { ok: true, value } : { ok: false, error: `unregistered in harness: ${name}` };
       },

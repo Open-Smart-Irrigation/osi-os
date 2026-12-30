@@ -8,7 +8,7 @@ This page is written from the code, its automated tests and calendar arithmetic.
 
 - The zone is the **Gateway time zone** saved in the gateway settings (`app_settings.gateway_timezone`). The per-zone time zone of an irrigation zone never moves the check. With nothing saved, the check stays at 06:00 in the Node-RED process time zone.
 - A zone edit changes nothing until the next check has run at the old time. The check after that is the first 06:00 in the new zone. An edit saved within a minute before a check may take effect one check later. If startup reads run past 06:00, the scheduler makes up the missed check once. That late check leaves a pending edit in place until the next scheduled check at the old time.
-- At that first new-zone check only, a zone watered less than 12 hours earlier is skipped, with reason `zone_change_recent_watering`. A missing, unreadable or future `last_triggered_at` does not trigger this rule. For soil checks, a future one is handled as described in [clock corrections](#clock-corrections).
+- At that first new-zone check only, a zone watered less than 12 hours earlier is skipped, with reason `zone_change_recent_watering`. A missing, unreadable or future `last_triggered_at` does not trigger this rule. A future one is handled as described in [clock corrections](#clock-corrections).
 - On restart the gateway tries to read the last zone it stored in `app_settings.daily_irrigation_tick`. If the read still fails after 60 seconds, it starts in the process zone.
 - The other scheduled jobs keep their process-time schedules.
 
@@ -33,11 +33,21 @@ A soil check uses readings from the 60 minutes before its query up to 5 seconds 
 | `clock_behind_last_watering` | The last watering is more than 5 seconds in the future and the clock is not confirmed for this boot. |
 | `soil_data_time_invalid` | The query time or the reading times are missing, malformed or outside the window. |
 
-If none of these reasons stops the check first, a dry zone already watered on the same UTC day is skipped with `clock_jump_backward_suppressed`, even if a corrected clock now puts that watering in the future. The first check after a zone change uses its 12-hour rule instead, and a last watering up to 5 seconds in the future does not hold it.
+A dendrometer check compares the time of its recommendation and of the last watering with the clock in the same way. The reasons there are `clock_behind_dendro_data` and `clock_behind_last_watering`.
 
-With a confirmed clock, future readings and a last watering on a later UTC date are ignored with a warning, and the check goes on with the remaining readings. Internet time is not required: without it, a check whose times are plausible runs as before.
+If none of these reasons stops the check first, a zone already watered on the same date is skipped with `clock_jump_backward_suppressed`, even if a corrected clock now puts that watering in the future. The date is the one in the time zone of the check. The first check after a zone change uses its 12-hour rule instead, and a last watering up to 5 seconds in the future does not hold it.
 
-Some limits remain. A clock that is wrong but steady looks correct to the scheduler if no reading or watering lies in its future. Without a confirmed clock, a sensor that stores future times stops soil watering in its zone until those times have passed. One stored reading far in the future is enough; internet time ends it, and so does taking the sensor out of the zone. After a power cut the clock goes on from the last saved time, so without internet time the readings from before the cut count as newer than they are. After a check on a wrong clock, the corrected 06:00 can be only a few hours away, and a dry zone can then be watered twice within 12 hours. Dendrometer schedules get the timer correction only, not the checks on reading times.
+With a confirmed clock, future readings and a last watering on a later date are ignored with a warning, and the check goes on with the remaining readings. Internet time is not required: without it, a check whose times are plausible runs as before. If it waters, the log shows `daily check: zone <id> waters by the saved time, time not confirmed by the internet`.
+
+Some limits remain. A clock that is wrong but steady looks correct to the scheduler if no reading or watering lies in its future. Without a confirmed clock, a sensor that stores future times stops soil watering in its zone until those times have passed. One stored reading far in the future is enough; internet time ends it, and so does taking the sensor out of the zone. After a power cut the clock goes on from the last saved time, so without internet time the readings from before the cut count as newer than they are.
+
+## The watering is saved before the command
+
+When a check decides to water, the gateway first writes the time to `irrigation_schedules.last_triggered_at` and waits until it is on the disk. Only then does the open command leave. The zones of one check are saved one after the other.
+
+- If the time cannot be saved, the zone is not watered. The log shows `daily check: zone <id> not watered, the watering could not be saved: <error>`.
+- If the stored time has changed since the check read it, or the schedule was deleted, the zone is not watered. The log shows `daily check: zone <id> not watered, another check has watered or the schedule was deleted`.
+- If the power fails after the save and before the valve opens, that day's watering is lost. Without the save first, a restart could water twice.
 
 ## Step 1 (blocking): read both zones
 

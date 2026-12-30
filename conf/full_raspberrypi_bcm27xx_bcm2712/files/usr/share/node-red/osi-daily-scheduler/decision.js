@@ -1,16 +1,14 @@
 'use strict';
-// X1 preserves UTC-day suppression and event emission before dispatch acceptance.
+// X1 preserves event emission before dispatch acceptance.
 const { clockCorrected, CLOCK_TOLERANCE_MS, SOIL_WINDOW_MS } = require('./queries');
 
-function sameLogicalWindow(nowMs, lastTriggeredIso) {
+// Same local date in the zone of the check (null: the process zone)?
+function sameLogicalWindow(nowMs, lastTriggeredIso, zone = null) {
   if (!lastTriggeredIso) return false;
   const t = Date.parse(String(lastTriggeredIso));
   if (!Number.isFinite(t)) return false;
-  const a = new Date(nowMs);
-  const b = new Date(t);
-  return a.getUTCFullYear() === b.getUTCFullYear()
-    && a.getUTCMonth() === b.getUTCMonth()
-    && a.getUTCDate() === b.getUTCDate();
+  const day = new Intl.DateTimeFormat('en', zone ? { timeZone: zone } : {});
+  return day.format(nowMs) === day.format(t);
 }
 
 // #890: is the gateway clock confirmed by this boot's time marker? clockStatus
@@ -69,7 +67,7 @@ function checkSoilClock({ pair, row, counted, lastTriggeredAt, held, osiLib, Dat
   return { notes };
 }
 
-function decide(msg, { env, node, osiLib, crypto, osiDb, global, Date = globalThis.Date } = {}) {
+function decide(msg, { env, node, osiLib, crypto, osiDb, global, Date = globalThis.Date, checkZone = null } = {}) {
 // Use first valve deveui from zone query.
 // Log every decision into irrigation_events.
 // Update irrigation_schedules.last_triggered_at only when irrigating.
@@ -93,13 +91,13 @@ const sharedEnvironmentReceivedAt = zone.shared_environment_received_at || null;
 
 const nowIso = new Date().toISOString();
 // F-TZ-1: on the first check after a gateway time zone change (flag set by
-// index.js) a 12-hour rule replaces the UTC-date test. A missing, unreadable or
+// index.js) a 12-hour rule replaces the date test. A missing, unreadable or
 // future last_triggered_at gives NaN or a negative age, so it does not skip.
 const __zoneChange = msg._zoneChangeCheck === true;
 const __sinceMs = __zoneChange ? Date.now() - Date.parse(String(zone.last_triggered_at || '')) : NaN;
 const __scheduleDebounce = __zoneChange
   ? __sinceMs >= 0 && __sinceMs < 12 * 3600000
-  : sameLogicalWindow(Date.now(), zone.last_triggered_at);
+  : sameLogicalWindow(Date.now(), zone.last_triggered_at, checkZone);
 const __skipReason = __zoneChange ? 'zone_change_recent_watering' : 'clock_jump_backward_suppressed';
 const __skipWhy = __zoneChange ? 'was watered under 12 h before the first check in a new time zone' : "already fired for today's window";
 const __skipDetail = __zoneChange
@@ -309,6 +307,25 @@ if (triggerMetric === "DENDRO") {
         (${userId}, ${zoneId}, 'SKIP', '${__skipReason}', NULL, ${threshold}, ${durationMinutes}, ${valveOk ? `'${escapeSqlString(valveDevEui)}'` : 'NULL'}, '${escapeSqlString(JSON.stringify(__suppressPayloadJson))}');
     `.trim();
     return [null, { topic: __suppressSql }, null];
+  }
+  // As for soil readings (#890): a clock that is not confirmed and lies behind
+  // its own evidence decides nothing.
+  const isAhead = (time) => Date.parse(String(time || '')) - Date.now() > CLOCK_TOLERANCE_MS;
+  const behind = isAhead(analyticsComputedAt) ? 'clock_behind_dendro_data'
+    : isAhead(zone.last_triggered_at) ? 'clock_behind_last_watering' : null;
+  if (behind && bootClockStatus(osiLib, Date).trusted !== true) {
+    node.warn(`${behind}: dendro zone ${zoneId} not watered (computed_at=${analyticsComputedAt}, last_triggered_at=${zone.last_triggered_at})`);
+    const payloadJson = {
+      zone_id: zoneId, action: "SKIP", reason: behind,
+      trigger_metric: triggerMetric, threshold_kpa: threshold, valve_deveui: valveDevEui, timestamp: nowIso
+    };
+    const insertSql = `
+      INSERT INTO irrigation_events
+        (user_id, irrigation_zone_id, action, reason, aggregate_kpa, threshold_kpa, duration_minutes, valve_deveui, payload_json)
+      VALUES
+        (${userId}, ${zoneId}, 'SKIP', '${behind}', NULL, ${threshold}, ${durationMinutes}, '${escapeSqlString(valveDevEui)}', '${escapeSqlString(JSON.stringify(payloadJson))}');
+    `.trim();
+    return [null, { topic: insertSql }, null];
   }
   const effectiveReason = recommendationReason || "Dendrometer recommendation";
 
@@ -543,4 +560,4 @@ return [ { payload: cmd, _systemActuation: true, _stregaInternalSource: "schedul
 
 }
 
-module.exports = { decide, sameLogicalWindow };
+module.exports = { decide, sameLogicalWindow, bootClockStatus };

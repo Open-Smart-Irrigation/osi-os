@@ -505,9 +505,53 @@ function buildZonesQuery(msg, ctx = {}) {
   return null;
 }
 
+// ── Wrapped decide (the claim) ───────────────────────────────────────────────
+
+const { decide: _origDecide, bootClockStatus } = require('./decision');
+let _claims = Promise.resolve(); // the zones of one check claim one after the other
+
+function decide(msg, ctx = {}) {
+  const out = _origDecide(msg, { ...ctx, checkZone: _zone });
+  if (!out || !out[0]) return out;
+  // Each claim opens its own connection. Four that wait for the write lock hold
+  // all worker threads of the driver, and the one that has the lock stands still.
+  const claim = () => claimWatering(out, msg, ctx);
+  return (_claims = _claims.then(claim, claim));
+}
+
+// last_triggered_at is written, flushed to the disk, before the command leaves.
+// No command if it cannot be written, or if it is no longer the value this
+// decision was made on: then another check has watered, or the schedule is gone.
+async function claimWatering([command, event, update], msg, { node, osiLib, Date = globalThis.Date }) {
+  const zone = msg.zone;
+  const label = 'daily check: zone ' + zone.zone_id;
+  try {
+    const helper = osiLib.require('osi-db-helper');
+    if (!helper.ok) throw new Error(helper.error);
+    const claimed = await helper.value.isolatedFarmingTransaction(async tx => {
+      const row = await tx.get('SELECT last_triggered_at FROM irrigation_schedules WHERE irrigation_zone_id = ?', [zone.zone_id]);
+      if (!row || row.last_triggered_at !== zone.last_triggered_at) return false;
+      await tx.run(update.topic);
+      return true;
+    });
+    if (!claimed) {
+      node.warn(label + ' not watered, another check has watered or the schedule was deleted');
+      return null;
+    }
+  } catch (e) {
+    node.error(label + ' not watered, the watering could not be saved: ' + (e && e.message || e), msg);
+    return null;
+  }
+  if (bootClockStatus(osiLib, Date).trusted !== true) {
+    node.warn(label + ' waters by the saved time, time not confirmed by the internet');
+  }
+  return [command, event, null];
+}
+
 module.exports = {
   ...require('./queries'),
   ...require('./decision'),
   ...require('./schedule-save'),
   buildZonesQuery,
+  decide,
 };

@@ -99,6 +99,7 @@ function seedFile({ syncLinked = false, sql = '' } = {}) {
   native.exec(`
     INSERT INTO users (username, password_hash, created_at, user_uuid) VALUES ('owner', 'h', '2026-01-01', 'u-owner');
     INSERT INTO irrigation_zones (name, user_id, zone_uuid, timezone, scheduling_mode) VALUES ('Z One', 1, 'z-1', 'UTC', 'local');
+    INSERT INTO irrigation_schedules (irrigation_zone_id, trigger_metric, threshold_kpa) VALUES (1, 'SWT_1', 50);
     INSERT INTO devices (deveui, name, type_id, user_id, irrigation_zone_id, chameleon_enabled, created_at, updated_at) VALUES
       ('${EUI_A}', 'Chameleon A', 'DRAGINO_LSN50', 1, 1, 1, '2026-01-01', '2026-01-01'),
       ('${EUI_B}', 'Chameleon B', 'DRAGINO_LSN50', 1, 1, 1, '2026-01-01', '2026-01-01'),
