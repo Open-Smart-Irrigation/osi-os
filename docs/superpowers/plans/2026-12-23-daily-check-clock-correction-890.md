@@ -97,4 +97,4 @@ suites, parity and sync verification, then independent review.
 - A steady but wrong clock with only plausible times cannot be detected.
 - Without a trusted clock, a sensor that writes future times stops soil watering
   in its zone until those times have passed.
-- DENDRO schedules get the timer correction only.
+- DENDRO schedules get the timer correction only. The [claim before the water command](2026-12-30-daily-check-claim.md) adds the clock check for them.

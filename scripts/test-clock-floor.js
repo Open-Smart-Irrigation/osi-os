@@ -367,8 +367,10 @@ test('every profile ships the same files, executable, and none ships the time fi
     /^\tprocd_set_param command \/usr\/libexec\/osi-clock-floor loop 60 600$/m);
 });
 
-test('DENDRO replay after a cut uses the date at the next check, including Kolkata', t => {
+test('DENDRO does not water again after a cut, with or without a saved clock, including Kolkata', t => {
   const { decide } = require(path.join(PROFILES[0], 'usr/share/node-red/osi-daily-scheduler/decision'));
+  // No network after the cut, so nothing has confirmed the clock.
+  const noMarker = { require: () => ({ ok: false, error: 'no time marker' }) };
   for (const [check, floor] of [['06:00', '2026-12-26T05:20'], ['00:30', '2026-12-25T23:40']]) {
     const trigger = at('2026-12-26T' + check);
     function decision(time, last) {
@@ -380,7 +382,7 @@ test('DENDRO replay after a cut uses the date at the next check, including Kolka
       return decide({
         zone: { user_id: 1, zone_id: 1, trigger_metric: 'DENDRO', valve_deveui: 'test', last_triggered_at: last },
         payload: [{ irrigation_action: 'maintain', analytics_computed_at: new Date((trigger - 60) * 1000).toISOString() }]
-      }, { Date: Clock, node: { warn() {} }, env: { get() {} } });
+      }, { Date: Clock, node: { warn() {} }, env: { get() {} }, osiLib: noMarker });
     }
     const last = new Date(trigger * 1000).toISOString();
     assert.equal(decision(trigger, null)[0].payload.data.action, 'OPEN_FOR_DURATION');
@@ -393,10 +395,9 @@ test('DENDRO replay after a cut uses the date at the next check, including Kolka
       const next = boot <= trigger - 86400 ? trigger - 86400 : trigger;
       assert.ok(boot <= next);
       const [cmd, event] = decision(next, last);
-      if (saved) {
-        assert.equal(cmd, null);
-        assert.match(event.topic, /clock_jump_backward_suppressed/);
-      } else assert.equal(cmd.payload.data.action, 'OPEN_FOR_DURATION');
+      assert.equal(cmd, null);
+      // Without a saved clock the next check is a day behind the recommendation.
+      assert.match(event.topic, saved ? /clock_jump_backward_suppressed/ : /clock_behind_dendro_data/);
     }
   }
 });

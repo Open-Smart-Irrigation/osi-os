@@ -210,6 +210,31 @@ const cases = {
     assert.deepEqual(events(live), outcome([1, 2], 'IRRIGATE'));
   }],
 
+  // The last check in the old zone compares dates in the old zone, although the
+  // new one is adopted before its queries are back. Watered at 02:00 in Honolulu,
+  // checked at 06:00 there; in Tokyo that is already the next date.
+  CHANGE_DAY_SAME_DATE_IN_THE_OLD_ZONE_IS_SKIPPED: [{
+    now: '2026-07-01T15:00:00Z', row: 'Pacific/Honolulu', zone: 'Asia/Tokyo',
+  }, async (live) => {
+    live.lastTriggered(1, '2026-07-01T12:00:00.000Z');
+    await live.check(at('07-01T16:00'));
+    assert.deepEqual(events(live), outcome([1], 'SKIP', 'clock_jump_backward_suppressed'));
+    assert.equal(live.state.commands.length, 0);
+    assert.deepEqual(live.state.errors, []);
+  }],
+
+  // Watered at 16:00 in Tokyo, checked at 06:00 the next day there; in New York
+  // both are the same date.
+  CHANGE_DAY_NEXT_DATE_IN_THE_OLD_ZONE_WATERS: [{
+    now: '2026-07-01T20:00:00Z', row: 'Asia/Tokyo', zone: 'America/New_York',
+  }, async (live) => {
+    live.lastTriggered(1, '2026-07-01T07:00:00.000Z');
+    await live.check(at('07-01T21:00'));
+    assert.deepEqual(events(live), outcome([1], 'IRRIGATE'));
+    assert.equal(live.state.commands.length, 1);
+    assert.deepEqual(live.state.errors, []);
+  }],
+
   // #890: a check that ran late at 06:00:15 waters. The clock is then set back to
   // 05:50 and confirmed, so 06:00 comes again with that watering in its future.
   CLOCK_SET_BACK_AFTER_WATERING_WATERS_ONCE: [MORNING, async (live) => {

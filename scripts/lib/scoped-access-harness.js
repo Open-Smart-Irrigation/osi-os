@@ -242,7 +242,7 @@ async function executeFunction(node, options) {
       require(name) {
         const value = osiLibModules[name] ||
           (name === 'osi-db-helper'
-            ? { Database: function Database() { return databaseFacade; } }
+            ? { Database: function Database() { return databaseFacade; }, isolatedFarmingTransaction: (fn) => databaseFacade.transaction(fn) }
             : moduleByName(name, nodeRedModules));
         return value
           ? { ok: true, value }

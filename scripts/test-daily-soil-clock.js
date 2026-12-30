@@ -25,6 +25,8 @@ const KIWI = 'A840410000000002';
 const CHAMELEON = 'A840410000000003';
 const iso = (ms) => new Date(ms).toISOString();
 const moduleRoot = (profile) => path.join(ROOT, 'conf', profile, 'files/usr/share/node-red');
+// The decision itself; test-daily-check-claim.js covers how index.js saves it.
+const decision = (profile) => require(path.join(moduleRoot(profile), 'osi-daily-scheduler/decision')).decide;
 
 // ── Synthetic boot evidence ──────────────────────────────────────────────────
 const BOOT = '/proc/sys/kernel/random/boot_id';
@@ -118,7 +120,7 @@ function decide(profile, options = {}) {
     msg.payload = db.prepare(msg.topic).all().map((r) => ({ ...r }));
     duringSql(clock);
     msg = change(msg);
-    const { result, calls } = withFiles(TRUST[trust](now), clock, () => mod.decide(msg, deps));
+    const { result, calls } = withFiles(TRUST[trust](now), clock, () => decision(profile)(msg, deps));
     const [command, event, update] = result;
     db.exec(event.topic);
     if (update) db.exec(update.topic);
@@ -345,19 +347,21 @@ for (const profile of PROFILES) {
     assertRefused(decide(profile, { metric: 'SWT_AVG', arrange }), 'clock_behind_soil_data');
   });
 
-  // ── DENDRO gets the timer correction only ──────────────────────────────────
-  check('DENDRO decisions are unchanged', () => {
+  // ── DENDRO: only a last watering in the future matters here ────────────────
+  // test-daily-check-claim.js covers a recommendation from the future.
+  check('DENDRO decisions do not look at soil readings or a clock correction', () => {
     const recommend = (db, now) => {
       db.prepare('INSERT INTO zone_daily_recommendations(zone_id,date,irrigation_action,computed_at) VALUES(2,?,?,?)').run('2026-07-01', 'maintain', iso(now));
       reading(db, iso(now + DAY), 50);
     };
-    for (const options of [{}, { trigger: 30 * DAY }, { duringSql: (c) => { c.wall += MINUTE; } }]) {
+    for (const options of [{}, { duringSql: (c) => { c.wall += MINUTE; } }]) {
       const out = decide(profile, { metric: 'DENDRO', arrange: recommend, ...options });
       assert.deepEqual([out.event.action, out.event.reason], ['IRRIGATE', 'scheduler_dendro']);
       assert.equal(out.command.payload.data.duration_minutes, 17);
       assert.equal(out.soilClock, undefined);
       assert.equal(out.loadedPolicy, false);
     }
+    assertSkips(decide(profile, { metric: 'DENDRO', arrange: recommend, trigger: 30 * DAY }), 'clock_behind_last_watering');
     assertSkips(decide(profile, { metric: 'DENDRO', arrange: recommend, trigger: 5001 }), 'clock_jump_backward_suppressed');
   });
 }

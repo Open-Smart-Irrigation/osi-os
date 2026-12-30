@@ -24,7 +24,9 @@ const controls = [
     { module: ['if (prop && prop.v === msg.dailyTick)', 'if (prop)'] }],
   ['T7 strip the flag on one split branch', 'T7_FLAG_REACHES_DECIDE_ON_EVERY_SPLIT_ZONE', { flow: 'strip-flag-zone-2' }],
   ['T7 flag every fire', 'T7_ORDINARY_DAY_IS_UNFLAGGED',
-    { module: [': { payload: null };\n}', ': { payload: null, _zoneChangeCheck: true };\n}'] }],
+    { module: [': { payload: null, _checkZone: _zone };\n}', ': { payload: null, _checkZone: _zone, _zoneChangeCheck: true };\n}'] }],
+  ['the check takes the zone in use when it decides', 'CHANGE_DAY_SAME_DATE_IN_THE_OLD_ZONE_IS_SKIPPED',
+    { module: ['msg._checkZone === undefined ? _zone : msg._checkZone', '_zone'] }],
 ];
 
 const scratch = process.env.OSI_X1_SCRATCH || os.tmpdir();

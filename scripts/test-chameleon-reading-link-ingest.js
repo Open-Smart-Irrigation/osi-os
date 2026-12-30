@@ -21,6 +21,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { DatabaseSync } = require('node:sqlite');
 const { executeFunction, loadNode } = require('./lib/flow-node-harness');
+const { passDay } = require('./lib/daily-scheduler-harness');
 
 const root = path.resolve(__dirname, '..');
 const PROFILES = ['bcm2712', 'bcm2709'];
@@ -99,6 +100,7 @@ function seedFile({ syncLinked = false, sql = '' } = {}) {
   native.exec(`
     INSERT INTO users (username, password_hash, created_at, user_uuid) VALUES ('owner', 'h', '2026-01-01', 'u-owner');
     INSERT INTO irrigation_zones (name, user_id, zone_uuid, timezone, scheduling_mode) VALUES ('Z One', 1, 'z-1', 'UTC', 'local');
+    INSERT INTO irrigation_schedules (irrigation_zone_id, trigger_metric, threshold_kpa) VALUES (1, 'SWT_1', 50);
     INSERT INTO devices (deveui, name, type_id, user_id, irrigation_zone_id, chameleon_enabled, created_at, updated_at) VALUES
       ('${EUI_A}', 'Chameleon A', 'DRAGINO_LSN50', 1, 1, 1, '2026-01-01', '2026-01-01'),
       ('${EUI_B}', 'Chameleon B', 'DRAGINO_LSN50', 1, 1, 1, '2026-01-01', '2026-01-01'),
@@ -202,6 +204,7 @@ const LINKED_SQL = `SELECT dd.id AS device_data_id, dd.deveui AS data_eui, dd.re
 const APPEND_EVENTS_SQL = "SELECT COUNT(*) AS n FROM sync_outbox WHERE upper(op) = 'DEVICE_DATA_APPENDED'";
 
 async function schedule(profile, dbPath, metric = 'SWT_1') {
+  passDay();
   const flowsPath = profilePaths(profile).flows;
   const meanQuery = require(path.join(profilePaths(profile).nodeRed, 'osi-scheduler-mean-query'));
   const scheduler = require(path.join(profilePaths(profile).nodeRed, 'osi-daily-scheduler'));

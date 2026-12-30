@@ -22,6 +22,10 @@ function functionSource(node, nodeRedRoot) {
     const queries = require(path.join(nodeRedRoot, 'osi-daily-scheduler/queries'));
     return entry.source + '\n' + queries.buildZonesQuery.toString();
   }
+  // The claim wraps the decision; the checks look for the decision itself.
+  if (entry.fn.name === 'decide') {
+    return entry.source + '\n' + require(path.join(nodeRedRoot, 'osi-daily-scheduler/decision')).decide.toString();
+  }
   return entry.source;
 }
 function inlineForMutation(node, nodeRedRoot) {

@@ -334,14 +334,14 @@ db.exec('BEGIN IMMEDIATE',e=>{if(e){console.error(e.message);process.exit(3);}pr
     check('stored',all.every(r=>r.records===1),all.map(r=>r.records));
   });
   await test('scheduler-beside-operator-open',async(check,e)=>{
-    const now=new Date().toISOString();
-    (await h.sql('INSERT INTO irrigation_zones(name,user_id,timezone,zone_uuid,created_at,updated_at) VALUES (?,?,?,?,?,?)','Scheduler beside operator',user.id,'UTC',randomUUID(),now,now));
-    const schedZone=(await h.sql('SELECT * FROM irrigation_zones WHERE name=?','Scheduler beside operator'))[0];
-    const valve=(await device('STREGA_VALVE',schedZone.id)),sensor=(await device('KIWI_SENSOR',schedZone.id));
-    (await h.sql('INSERT INTO irrigation_schedules(irrigation_zone_id,trigger_metric,threshold_kpa,duration_minutes,enabled) VALUES (?,?,?,?,?)',schedZone.id,'SWT_WM1',30,15,1));
     e.rounds=[];
     for(let round=0;round<5;round++) {
-      (await h.sql('UPDATE irrigation_schedules SET last_triggered_at=NULL WHERE irrigation_zone_id=?',schedZone.id));
+      // A zone of its own each round: a watered zone waits 12 hours.
+      const now=new Date().toISOString(),name=`Scheduler beside operator ${round}`;
+      (await h.sql('INSERT INTO irrigation_zones(name,user_id,timezone,zone_uuid,created_at,updated_at) VALUES (?,?,?,?,?,?)',name,user.id,'UTC',randomUUID(),now,now));
+      const schedZone=(await h.sql('SELECT * FROM irrigation_zones WHERE name=?',name))[0];
+      const valve=(await device('STREGA_VALVE',schedZone.id)),sensor=(await device('KIWI_SENSOR',schedZone.id));
+      (await h.sql('INSERT INTO irrigation_schedules(irrigation_zone_id,trigger_metric,threshold_kpa,duration_minutes,enabled) VALUES (?,?,?,?,?)',schedZone.id,'SWT_WM1',30,15,1));
       (await h.sql('INSERT INTO device_data(deveui,recorded_at,swt_wm1) VALUES (?,?,?)',sensor,new Date().toISOString(),60));
       const operatorValve=(await device());
       const eventsBefore=(await h.sql("SELECT COUNT(*) AS n FROM irrigation_events WHERE irrigation_zone_id=? AND action='IRRIGATE'",schedZone.id))[0].n;

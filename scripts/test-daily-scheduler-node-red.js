@@ -12,7 +12,7 @@ const { spawnSync, execFileSync } = require('node:child_process');
 const { cases: baseCases } = require('./lib/daily-scheduler-cases');
 const { additionalCases, nativeBoundaryCases } = require('./lib/daily-scheduler-additional-cases');
 const cases = () => [...baseCases(), ...additionalCases(), ...nativeBoundaryCases()];
-const { PROFILES, ROOT, dependencies, normalize, completeSoil, legacyView } = require('./lib/daily-scheduler-harness');
+const { PROFILES, ROOT, dependencies, normalize, completeSoil, legacyView, passDay } = require('./lib/daily-scheduler-harness');
 const { runtimeConfig } = require('./lib/release-smoke-runtimes');
 const legacy = require('./fixtures/daily-scheduler/legacy-nodes.json');
 const adapters = require('./fixtures/daily-scheduler/adapters.json');
@@ -138,6 +138,7 @@ async function child(profile, variant, output, negative) {
     for (const c of cases()) {
       for (const list of Object.values(state)) list.length = 0;
       active = { c, deps: dependencies(c, profile) };
+      passDay();
       if(c.scopeReadFailure) {
         const dbfile=path.join(dir,'scope.db');if(fs.existsSync(dbfile))fs.unlinkSync(dbfile);
         execFileSync('sqlite3',[dbfile],{input:fs.readFileSync(path.join(ROOT,'database/seed-blank.sql'),'utf8')+"\nINSERT INTO users(id,username,password_hash,user_uuid,created_at,role) VALUES(1,'actor''s name','h','synthetic-actor','2026-01-01','researcher'); INSERT INTO irrigation_zones(id,name,user_id,zone_uuid) VALUES(2,'Synthetic',1,'synthetic-zone');"});
@@ -163,7 +164,10 @@ async function child(profile, variant, output, negative) {
       // Native send dispatch, Catch, formatter and collector completion drain
       // through the event loop before any observations are compared.
       for(let drain=0;drain<8;drain++)await immediate();
-      const trace = active.deps.trace.filter(t => !(t[0] === 'require' && t[1] === 'daily-scheduler'));
+      // The scheduler module saves the watering itself. Compare it as the legacy third output.
+      const claim = active.deps.trace.find(t => t[0] === 'claim');
+      if (claim) state.ports.push({ port: 2, message: { _msgid: input._msgid, topic: claim[1] } });
+      const trace = active.deps.trace.filter(t => t[0] !== 'claim' && !(t[0] === 'require' && ['daily-scheduler', 'osi-db-helper'].includes(t[1])));
       results[c.name] = legacyView(normalize(clean({ ...state, trace })), c, profile, trace);
     }
     createExclusive(output, results);
@@ -208,6 +212,7 @@ async function main() {
           assert.deepStrictEqual(observations.legacy[c.name].trace,priorPorts[profile][c.name].trace,c.name+' original native IO oracle retained');
         }
         const missing = c.loaderOutage && ['auth-valid','validate-save','upsert-version-4-enabled-1'].some(seed=>c.name.endsWith('-'+seed));
+        const claimFault = c.boundaryFault && c.boundaryFault.label==='last-trigger-update';
         for(const variant of ['adapter','shipped']) {
         const extracted=variant==='adapter'||profileStates[0]==='integrated';
         if(missing && extracted) {
@@ -215,6 +220,12 @@ async function main() {
           assert.equal(after.ports.length,1,c.name+' one response');assert.equal(after.ports[0].port,1);assert.equal(after.ports[0].message.statusCode,503);
           assert.equal(after.caught.length,0,'503 is a reply, not a duplicate Catch response');
           assert.ok(after.diagnostics.some(d=>d.message.includes('daily-scheduler unavailable')));
+        } else if(claimFault && extracted) {
+          // No command, no event row and one recorded error, where legacy watered.
+          const after=observations[variant][c.name];
+          assert.deepStrictEqual(after.ports,[],c.name+' sends nothing');
+          assert.deepStrictEqual(after.recorded.map(m=>m.error.source.id),['5f0d2b7e9b9b1b3a'],c.name+' error recorder delivery');
+          assert.match(after.recorded[0].error.message,/not watered, the watering could not be saved: synthetic SQL last-trigger-update/);
         } else {
           try { assert.deepStrictEqual(observations[variant][c.name], observations.legacy[c.name], profile + '/'+variant+'/' + c.name); }
           catch(error) { throw new Error('NATIVE_PORT_PARITY_MISMATCH '+profile+'/'+variant+'/'+c.name+' ports '+observations[variant][c.name].ports.length+' vs '+observations.legacy[c.name].ports.length, { cause: error }); }
@@ -222,9 +233,9 @@ async function main() {
         }
         if(c.scopeReadFailure) {const out=observations.adapter[c.name];assert.equal(out.ports[0].message.statusCode,500);assert.equal(out.trace.filter(t=>t[0]==='real-scope-sql').length,c.scopeReadFailure,'real scope failure boundary reached');}
         if(c.name==='native-spring-jump') assert.ok(observations.legacy[c.name].ports.find(p=>p.port===1).message.topic.includes('clock_jump_backward_suppressed'),'spring jump keeps UTC window');
-        if(c.boundaryFault) {
+        if(c.boundaryFault&&!claimFault) {
           const out=observations.adapter[c.name], scheduler=['zones','mean','decide'].includes(c.entry);
-          const expected={zones:'d7ad7b3d0c9e0b8a',mean:'f4f8af0d3a4f3e5c',decode:'697f8cfd92ccf539',validate:'bda5f35469bb5fc6',upsert:'899ec5378779ad86',decide:c.boundaryFault.port===1?'2cb3b5c1a3d0e5f7':'3a0d9d0f1a1b2c3d'}[c.entry];
+          const expected={zones:'d7ad7b3d0c9e0b8a',mean:'f4f8af0d3a4f3e5c',decode:'697f8cfd92ccf539',validate:'bda5f35469bb5fc6',upsert:'899ec5378779ad86',decide:'2cb3b5c1a3d0e5f7'}[c.entry];
           assert.ok(out.caught.some(m=>m.message.error.source.id===expected),c.name+' correct SQLite source');
           assert.equal(out.recorded.length,1,c.name+' error recorder delivery');
           assert.equal(out.schedulerLogs.length,c.entry==='decide'?1:0,c.name+' scheduler write logger delivery');

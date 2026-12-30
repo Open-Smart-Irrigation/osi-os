@@ -23,6 +23,8 @@ const METRICS = ['SWT', 'DENDRO'];
 const moduleRoot = (profile) => path.join(ROOT, 'conf', profile, 'files/usr/share/node-red');
 const shipped = (profile) => require(path.join(moduleRoot(profile), 'osi-daily-scheduler'));
 const iso = (ms) => new Date(ms).toISOString();
+// The decision itself; test-daily-check-claim.js covers how index.js saves it.
+const decision = (profile) => ({ ...shipped(profile), ...require(path.join(moduleRoot(profile), 'osi-daily-scheduler/decision')) });
 
 // One zone, one valve. SWT: one KIWI channel against 30 kPa. DENDRO: one recommendation.
 function farm(metric, lastTriggeredAt = null) {
@@ -51,7 +53,7 @@ const schedule = (db) => ({ ...db.prepare('SELECT last_triggered_at, updated_at 
 // One scheduler tick at nowMs: the zones query, the mean query per zone, the
 // decision, and its event and schedule SQL. `flag` is msg._zoneChangeCheck; the
 // split node copies it to each zone's message.
-function tick(profile, db, metric, nowMs, flag, { kpa = 50, mod = shipped(profile) } = {}) {
+function tick(profile, db, metric, nowMs, flag, { kpa = 50, mod = decision(profile) } = {}) {
   observe(db, metric, nowMs, kpa);
   class Clock extends Date {
     constructor(...args) { super(...(args.length ? args : [nowMs])); }
@@ -106,9 +108,9 @@ for (const profile of PROFILES) {
     });
 
     test(`T6 ${profile} ${metric}: 12 h, future, malformed and absent water`, () => {
-      // A far-future time stops a soil decision while the clock is unconfirmed (#890).
+      // A far-future time stops the decision while the clock is unconfirmed (#890).
       const future = afterWatering(profile, metric, iso(NOW + 48 * HOUR));
-      assert.equal(future.reason, metric === 'SWT' ? 'clock_behind_last_watering' : 'scheduler_dendro');
+      assert.equal(future.reason, 'clock_behind_last_watering');
       const values = [iso(NOW - 12 * HOUR), iso(NOW - 48 * HOUR), iso(NOW + 1), 'not-a-date', '', null];
       for (const last of values) {
         const out = afterWatering(profile, metric, last);
@@ -241,7 +243,7 @@ test('controls: each mutation changes the outcome its T6 case asserts', () => {
   const inclusive = mutant('__sinceMs < 12 * 3600000', '__sinceMs <= 12 * 3600000');
   const futureSkips = mutant('__sinceMs >= 0 && ', '');
   for (const metric of METRICS) {
-    const real = shipped(PROFILES[0]);
+    const real = decision(PROFILES[0]);
     // Remove the rule: Bangkok -> Kolkata waters twice.
     assert.equal(wateredAt(real, metric, ...bangkokKolkata), false);
     assert.equal(wateredAt(noRule, metric, ...bangkokKolkata), true);

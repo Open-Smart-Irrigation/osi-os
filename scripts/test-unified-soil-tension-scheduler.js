@@ -13,6 +13,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { executeFunction, loadNode } = require('./lib/flow-node-harness');
+const { passDay } = require('./lib/daily-scheduler-harness');
 
 const root = path.resolve(__dirname, '..');
 const PROFILES = {
@@ -40,7 +41,8 @@ function database() {
   db.exec(`
     INSERT INTO users (username, password_hash, created_at, user_uuid) VALUES ('owner', 'h', '2026-01-01', 'u-owner');
     INSERT INTO irrigation_zones (name, user_id, zone_uuid, timezone, scheduling_mode) VALUES
-      ('Z One', 1, 'z-1', 'UTC', 'local'), ('Z Two', 1, 'z-2', 'UTC', 'local');`);
+      ('Z One', 1, 'z-1', 'UTC', 'local'), ('Z Two', 1, 'z-2', 'UTC', 'local');
+    INSERT INTO irrigation_schedules (irrigation_zone_id, trigger_metric, threshold_kpa) VALUES (1, 'SWT_1', 50);`);
   const device = db.prepare(`INSERT INTO devices (deveui, name, type_id, user_id, irrigation_zone_id, chameleon_enabled, created_at, updated_at)
     VALUES (?, ?, ?, 1, ?, ?, '2026-01-01', '2026-01-01')`);
   for (const [eui, type, zone, chameleon] of [
@@ -100,6 +102,7 @@ function zoneRow(metric) {
 async function schedule(profile, db, metric) {
   const flowsPath = PROFILES[profile];
   const zone = zoneRow(metric);
+  passDay();
   const { build, errors } = queryNode(profile);
   const query = build({ payload: zone });
   assert.deepEqual(errors, []);

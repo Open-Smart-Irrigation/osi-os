@@ -289,7 +289,7 @@ test('DENDRO follows fresh recommendation actions and main duration multipliers'
   assert.equal(dendroRuleDecision(schedule(1), recommendation('moderate', '')).reason, 'no_dendro_recommendation');
 });
 
-test('DENDRO model dispatch matches the current flow decision node for action boundaries', () => {
+test('DENDRO model dispatch matches the current flow decision node for action boundaries', async () => {
   const flowPath = resolve(process.cwd(), '../../conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/flows.json');
   const flowNodes = JSON.parse(readFileSync(flowPath, 'utf8')) as Array<{name: string; func?: string}>;
   const flowFunction = flowNodes.find(node => node.name === 'Decide + build actuator cmd + build DB logs')?.func;
@@ -299,13 +299,19 @@ test('DENDRO model dispatch matches the current flow decision node for action bo
   const nodeRedDir = resolve(process.cwd(), '../../conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red');
   const requireFromNodeRed = createRequire(resolve(nodeRedDir, 'package.json'));
   const {NAME_TO_PATH} = requireFromNodeRed('./osi-lib') as {NAME_TO_PATH: Record<string, string>};
+  // The node saves a watering before it answers. Nothing is saved here.
+  const saved = {isolatedFarmingTransaction: async (save: (tx: unknown) => Promise<unknown>) =>
+    save({get: async () => ({last_triggered_at: null}), run: async () => undefined})};
+  // It also holds a zone for 12 hours after a watering, so each case has its own zone.
+  let zoneId = 0;
   const osiLib = {require: (name: string) => {
+    if (name === 'osi-db-helper') return {ok: true, value: saved};
     const rel = NAME_TO_PATH[name];
     if (!rel) return {ok: false, error: `unknown osi-lib module: ${name}`};
     return {ok: true, value: requireFromNodeRed(`./${rel}`)};
   }};
   const now = Date.parse('2026-10-10T03:00:00.000Z');
-  const runMainDecision = (action: string, sharedAgeMs: number | null = null, localAgeMs = 1000) => {
+  const runMainDecision = async (action: string, sharedAgeMs: number | null = null, localAgeMs = 1000) => {
     const sharedReceivedAt = sharedAgeMs === null ? null : new Date(now - sharedAgeMs).toISOString();
     const sharedBundle = sharedAgeMs === null ? null : JSON.stringify({
       display: {sharedGeneratedAt: sharedReceivedAt},
@@ -315,19 +321,19 @@ test('DENDRO model dispatch matches the current flow decision node for action bo
       constructor(...args: ConstructorParameters<typeof Date>) {super(...(args.length ? args : [now]));}
       static now() {return now;}
     };
-    const context = {msg: {zone: {user_id: 1, zone_id: 1, trigger_metric: 'DENDRO', threshold_kpa: 3,
+    const context = {msg: {zone: {user_id: 1, zone_id: ++zoneId, trigger_metric: 'DENDRO', threshold_kpa: 3,
       duration_minutes: 20, enabled: 1, scheduling_mode: sharedAgeMs === null ? 'local' : 'server_preferred', valve_deveui: '0000000000000001',
       shared_environment_json: sharedBundle, shared_environment_received_at: sharedReceivedAt, last_triggered_at: null},
       payload: [{irrigation_action: action, zone_stress_summary: 'moderate', action_reasoning: 'synthetic',
         analytics_date: '2026-10-10', analytics_computed_at: new Date(now - localAgeMs).toISOString()}]},
       Date: FakeDate, env: {get: () => ''}, node: {warn: () => {}, error: (message: unknown) => {throw new Error(String(message));}}, osiLib, isFinite, Number, String, JSON, Math};
-    const result = runInNewContext(`(function(){${flowFunction}\n})()`, context) as Array<{payload: {data: {duration_minutes: number; recommendation_action: string; recommendation_source: string}}} | null>;
+    const result = await (runInNewContext(`(function(){${flowFunction}\n})()`, context) as Promise<Array<{payload: {data: {duration_minutes: number; recommendation_action: string; recommendation_source: string}}} | null>>);
     return result?.[0]?.payload?.data ?? null;
   };
   const cases = [['decrease_20', 16], ['decrease_10', 18], ['maintain', 20], ['maintain_rain_suppression', 20],
     ['maintain_recovery_hold', 20], ['increase_10', 22], ['increase_20', 24], ['emergency_irrigate', 30]] as const;
   for (const [action, duration] of cases) {
-    const source = runMainDecision(action);
+    const source = await runMainDecision(action);
     const simulated = dendroRuleDecision({irrigation_zone_id: 1, trigger_metric: 'DENDRO', threshold_kpa: 3,
       enabled: true, duration_minutes: 20, response_mode: 'fixed'}, {
       source: 'local', irrigation_action: action, zone_stress_summary: 'moderate',
@@ -338,18 +344,18 @@ test('DENDRO model dispatch matches the current flow decision node for action bo
     assert.equal(simulated.reason, 'threshold_met');
     assert.equal(simulated.durationMinutes, source?.duration_minutes);
   }
-  const sharedAtBoundary = runMainDecision('maintain', 6 * 60 * 60 * 1000);
+  const sharedAtBoundary = await runMainDecision('maintain', 6 * 60 * 60 * 1000);
   assert.equal(sharedAtBoundary?.recommendation_source, 'server_shared_bundle');
   assert.equal(sharedAtBoundary?.recommendation_action, 'increase_10');
   assert.equal(sharedAtBoundary?.duration_minutes, 22);
-  const sharedExpired = runMainDecision('maintain', 6 * 60 * 60 * 1000 + 1);
+  const sharedExpired = await runMainDecision('maintain', 6 * 60 * 60 * 1000 + 1);
   assert.equal(sharedExpired?.recommendation_source, 'local_dendro');
   assert.equal(sharedExpired?.recommendation_action, 'maintain');
-  const localAtBoundary = runMainDecision('maintain', null, 36 * 60 * 60 * 1000);
+  const localAtBoundary = await runMainDecision('maintain', null, 36 * 60 * 60 * 1000);
   assert.equal(localAtBoundary?.recommendation_source, 'local_dendro');
   assert.equal(localAtBoundary?.duration_minutes, 20);
-  assert.equal(runMainDecision('maintain', null, -1)?.duration_minutes, 20);
-  assert.equal(runMainDecision('maintain', null, 36 * 60 * 60 * 1000 + 1), null);
+  assert.equal((await runMainDecision('maintain', null, -1))?.duration_minutes, 20);
+  assert.equal(await runMainDecision('maintain', null, 36 * 60 * 60 * 1000 + 1), null);
 });
 
 test('DENDRO selection accepts the shared six-hour boundary and falls back to fresh local data', () => {
