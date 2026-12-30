@@ -128,7 +128,7 @@ project — see the ADR trigger conditions.
 The boot node remains frozen for *schema* changes; the guarded + fail-closed `devices`
 rebuild (2026-07, both profiles) is the sanctioned exception, because it is a safety
 fix rather than new schema behavior: the rebuild only runs when the live `devices`
-CHECK is missing a required `type_id`, copies rows with a plain `INSERT` inside
+CHECK differs from the required `type_id` list (one missing or one too many), copies rows with a plain `INSERT` inside
 `_db.transaction()` (a CHECK violation throws → ROLLBACK, `devices` left intact —
 no more silent `INSERT OR IGNORE` drops), and restores `PRAGMA foreign_keys=ON` in a
 `finally` on every exit path; errors are surfaced via `node.error`, never swallowed.

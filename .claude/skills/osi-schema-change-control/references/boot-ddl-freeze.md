@@ -39,7 +39,8 @@ identical). The rebuild:
    `type_id` set with a regex.
 2. Compares it by **set equality** against the canonical types —
    `KIWI_SENSOR`, `STREGA_VALVE`, `DRAGINO_LSN50`, `TEKTELIC_CLOVER`,
-   `SENSECAP_S2120`, `AQUASCOPE_LORAIN`, `MILESIGHT_UC512` (named `REQUIRED_TYPES` in the code). If
+   `SENSECAP_S2120`, `AQUASCOPE_LORAIN`, `MILESIGHT_UC512`, `DRAGINO_SDI12`,
+   `RAK10701_FIELD_TESTER` (named `REQUIRED_TYPES` in the code). If
    the live set is missing a type *or* has an extra/drifted type, `needsRebuild`
    is true — this is stricter than "missing-only," which was a P2 review finding
    fixed before merge (an extra drifted type must also trigger convergence, not

@@ -278,13 +278,15 @@ and a non-empty `--work` it did not create, and writes
 
 ## Live-repair recipes
 
-### Stale `.chirpstack.env` overriding runtime identity
+### Stale `DEVICE_EUI*` lines in `.chirpstack.env`
 
-`/srv/node-red/.chirpstack.env` can carry a stale `DEVICE_EUI*` value that overrides
-the runtime identity even after UCI has been corrected. During an identity repair,
-remove or regenerate this file so the helper/UCI path (canonical, uppercase EUI)
-is what actually takes effect. **Save a copy first**: the same file carries the
-`CHIRPSTACK_APP_*`/`CHIRPSTACK_PROFILE_*` values, and `CHIRPSTACK_PROFILE_LORAIN`
+`/srv/node-red/.chirpstack.env` can still carry `DEVICE_EUI*` lines of an older
+release. They do not change the runtime identity: `node-red.init` takes it from
+UCI and the helper, and `settings.js` ignores identity keys in this file. Remove
+these lines during an identity repair all the same, so that no script and no
+person who loads the file gets the old value. **Save a copy first**: the same
+file carries the `CHIRPSTACK_APP_*`/`CHIRPSTACK_PROFILE_*` values, and
+`CHIRPSTACK_PROFILE_LORAIN`
 reaches the Node-RED runtime ONLY through this file (`node-red.init` does not
 export it from UCI) — a regenerated env missing it silently breaks LoRain ingest
 until the ChirpStack bootstrap rewrites the file. Full flag semantics and where
