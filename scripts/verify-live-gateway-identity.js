@@ -267,8 +267,17 @@ expectCondition(countMatches(deploySource, /^run_schema_migration \|\| exit 1$/g
   'deploy.sh: has one lifecycle-fenced migration call',
   'deploy.sh: expected exactly one lifecycle-fenced migration call');
 expectIncludes('deploy.sh', deploySource,
-  'identityd_deploy_state="fatal_hold"\n        echo "ERROR: migration failed and backup restore integrity check failed; leaving Node-RED and identityd stopped"',
-  'catastrophic migration failure explicitly holds both services stopped');
+  'hold_failed_restore() {\n    node_red_restart_needed=0 identityd_deploy_state="fatal_hold" RECONCILE_PLANNED_SCHEMA=""',
+  'failed restore disarms both restarts before any hold I/O');
+expectIncludes('deploy.sh', deploySource,
+  '    echo "ERROR: ${hfr_op} failed and backup restore was refused or failed its integrity check or publication; leaving Node-RED and identityd stopped"',
+  'catastrophic restore failure explicitly holds both services stopped');
+expectIncludes('deploy.sh', deploySource,
+  'if [ "$reconcile_rc" = "3" ]; then\n                    hold_failed_restore "ledger numbering reconciliation"\n                    return 1\n                fi',
+  'reconcile exit 3 uses the shared failed-restore hold');
+expectIncludes('deploy.sh', deploySource,
+  'if [ "$migration_rc" = "3" ]; then\n        hold_failed_restore "migration"\n        cat "$migration_output"\n        return 1\n    fi',
+  'migration exit 3 uses the shared failed-restore hold');
 expectIncludes('deploy.sh', deploySource,
   'if ! restart_node_red; then\n            [ "$exit_status" -ne 0 ] || exit_status=1\n        fi',
   'EXIT restoration handles Node-RED before identityd and preserves failure status');
