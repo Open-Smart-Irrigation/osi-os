@@ -461,7 +461,7 @@ try {
 NODE
 ```
 
-A repaired file under the old two-copy code can be damaged again, so the release goes on now. Run the deploy the way this gateway gets it (tunnel or bundle). On a sound file the output passes the point where it stopped before:
+A repaired file under the old two-copy code can be damaged again, so the release goes on now. Run the deploy the way this gateway gets it (tunnel or bundle). A deploy that ends without a failure also ends a hold left by an earlier deploy: it removes `/srv/node-red/DEPLOY-HELD` and starts Node-RED. On a sound file the output passes the point where it stopped before:
 
 ```
 --- Stop Node-RED for schema migration ---

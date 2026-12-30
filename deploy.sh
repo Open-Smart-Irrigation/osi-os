@@ -2764,8 +2764,8 @@ hold_failed_restore() {
     node_red_restart_needed=0 identityd_deploy_state="fatal_hold" RECONCILE_PLANNED_SCHEMA=""
     hfr_op="${1:-migration}"
     hfr_backup_dir="${backup_dir:-/data/backups/migrate}"
-    swap_call writePayloadState "${PRE_STOP_ACTIVE:-}" held "the ${hfr_op} failed and the restore of its pre-migration copy was refused or failed its integrity check or publication; the database needs an operator before anything starts: check it, and restore the pre-migration copy kept in ${hfr_backup_dir} (see the deploy log)" deploy.sh >/dev/null 2>&1 || true
-    printf '%s\n' "HELD: Node-RED stopped. The ${hfr_op} failed and the restore of its pre-migration copy was refused or failed its integrity check or publication. Check the database, and restore the pre-migration copy kept in ${hfr_backup_dir} (see the deploy log)." > "${DEPLOY_HELD_FILE:-${SWAP_ROOT:-/srv/node-red}/DEPLOY-HELD}" 2>/dev/null || true
+    swap_call writePayloadState "${PRE_STOP_ACTIVE:-}" held "the ${hfr_op} failed and the restore of its pre-migration copy was refused or failed its integrity check or publication; the database needs an operator before anything starts: check it, and restore the pre-migration copy kept in ${hfr_backup_dir} (see the deploy log). Steps: docs/operations/damaged-farm-database.md, sections 2, 3, 5 and 6" deploy.sh >/dev/null 2>&1 || true
+    printf '%s\n' "HELD: Node-RED stopped. The ${hfr_op} failed and the restore of its pre-migration copy was refused or failed its integrity check or publication. Check the database, and restore the pre-migration copy kept in ${hfr_backup_dir} (see the deploy log). Steps: docs/operations/damaged-farm-database.md, sections 2, 3, 5 and 6." > "${DEPLOY_HELD_FILE:-${SWAP_ROOT:-/srv/node-red}/DEPLOY-HELD}" 2>/dev/null || true
     prove_hold_stops || echo "ERROR: a stop this hold relies on could not be proven again; inspect Node-RED and identityd before anything else" >&2
     echo "ERROR: ${hfr_op} failed and backup restore was refused or failed its integrity check or publication; leaving Node-RED and identityd stopped" >&2
 }
