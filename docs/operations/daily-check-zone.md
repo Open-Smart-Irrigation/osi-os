@@ -22,7 +22,7 @@ A gateway without a battery-backed clock can start with an old time and correct 
 - A correction that passes 06:00 skips the check at 06:00. So does one after the last of these comparisons before 06:00, forward or back. It can be [made up](#the-check-is-made-up-until-0800) before 08:00.
 - Small corrections in the same direction add up until their sum passes 5 seconds.
 - A process that was held up over 06:00 while the clock stayed right still makes up the check once.
-- If the dropped check was the first in a new zone, the next check takes its place and the 12-hour rule applies there.
+- If the dropped check was the first in a new zone, the next check at 06:00 takes its place and the 12-hour rule applies there.
 
 A soil check uses readings from the 60 minutes before its query up to 5 seconds after it. It writes a `SKIP` row in irrigation history and sends no command in these cases. The times behind the decision are in the local Node-RED log only.
 
@@ -45,11 +45,11 @@ Some limits remain. A clock that is wrong but steady looks correct to the schedu
 
 ## The check is made up until 08:00
 
-The check of 06:00 runs once more if it did not run since Node-RED started, or if a watering of that check could not be saved. It runs once, at least 30 minutes after the start, the last clock correction or the failed save, and before 08:00 local time. So a gateway that starts or corrects its clock after 07:30 waits until the next morning. The 30 minutes are for soil checks: they use the mean of the last hour, and older readings may still carry the time from before the correction. The log shows `F-TZ-1: the check of <UTC time> is made up now`.
+The check of 06:00 runs once more if it did not run since Node-RED started (loading the flows again counts as a start), or if a watering of that check could not be saved. It runs once, at least 30 minutes after the start, the last clock correction or the failed save, and before 08:00 local time. So a gateway that starts or corrects its clock at 07:30 or later waits until the next morning. The 30 minutes are for soil checks: they use the mean of the last hour, and older readings may still carry the time from before the correction. The log shows `F-TZ-1: the check of <UTC time> is made up now`.
 
-All rules of the ordinary check apply, so a zone that was watered today is skipped. A zone whose valve was opened since 09:00 the day before is left out too, by an order or at the valve itself; the log then says `or the valve was opened after <UTC time>`. The limit is that early because an opening can be stored with the time of a clock that was behind. If the clock was more than 21 hours behind, the limit moves back by the same time, until Node-RED restarts.
+All rules of the ordinary check apply, so a zone that was watered today is skipped. A zone whose valve was opened in the 21 hours before 06:00 is left out too, by an order or at the valve itself. That is since 09:00 the day before, or 08:00 or 10:00 when the clocks have changed in between. The log then says `or the valve was opened after <UTC time>`. The limit is that early because an opening can be stored with the time of a clock that was behind. If corrections moved the clock forward by more than 21 hours since the last check, the limit moves back by the same time; the next check or a restart of Node-RED ends that. So after a long power cut a zone that was watered shortly before the cut waits for the next 06:00.
 
-Node-RED does not remember over a restart that the check ran. After a restart between 06:00 and 07:30, for example by an update, the check is made up although it ran before. A zone that has become dry since then can be watered.
+Node-RED does not remember over a restart that the check ran. If Node-RED restarts after 06:00 and before 07:30, for example by an update, the check is made up although it ran before. A zone that has become dry since then can be watered.
 
 ## The watering is saved before the command
 
