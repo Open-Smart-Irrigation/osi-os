@@ -167,6 +167,7 @@ jobs:
       - run: node scripts/test-daily-scheduler-handoff.js
       - run: node --test scripts/test-daily-scheduler-boundaries.js
       - run: node --test scripts/test-scheduler-clock-jump.js
+      - run: node --test scripts/test-daily-soil-clock.js
       - run: node --test scripts/test-tz1-s2-twelve-hour.js
       - run: node --test scripts/test-crash-loop-escalation.js
       - run: node scripts/verify-sync-flow.js

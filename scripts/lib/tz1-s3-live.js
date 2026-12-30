@@ -79,7 +79,7 @@ async function boot({ now, zones = [1], row, zone, flow: change = (f) => f, hold
   const base = path.join(userDir, 'lib-base');
   fs.mkdirSync(path.join(base, 'osi-db-helper'), { recursive: true });
   fs.symlinkSync(process.env.OSI_TZ1_SCHEDULER_DIR || path.join(modules, 'osi-daily-scheduler'), path.join(base, 'osi-daily-scheduler'));
-  fs.symlinkSync(path.join(modules, 'osi-scheduler-mean-query'), path.join(base, 'osi-scheduler-mean-query'));
+  for (const name of ['osi-scheduler-mean-query', 'osi-irrigation-policy']) fs.symlinkSync(path.join(modules, name), path.join(base, name));
   // The shipped helper, bound to the scratch database. Reads can be held, and
   // pending operations are counted so the fake clock can wait for them.
   fs.writeFileSync(path.join(base, 'osi-db-helper/index.js'), `'use strict';
@@ -227,12 +227,23 @@ module.exports = { ...real, Database: class {
     running: () => tasks.filter((t) => t.isRunning),
     armedLines: () => state.logs.filter((l) => l.startsWith('F-TZ-1: armed, next check ')),
     async settle() { await clock.drain(); await settle(); },
+    // Give this boot a valid time marker, written now. The real clock check
+    // reads it, so a later correction makes it invalid again.
+    confirmClock() {
+      const files = {
+        '/proc/sys/kernel/random/boot_id': () => 'synthetic-boot\n',
+        '/proc/uptime': () => (performance.now() / 1000).toFixed(3) + ' 0.00\n',
+        '/var/run/osi-irrigation-clock.json': ((marker) => () => marker)(JSON.stringify({
+          boot_id: 'synthetic-boot', epoch_ms: clock.now(), uptime_ms: Math.floor(performance.now()), stratum: 3,
+        })),
+      };
+      const read = live.realRead || (live.realRead = fs.readFileSync);
+      fs.readFileSync = (file, ...args) => (files[file] ? files[file]() : read(file, ...args));
+    },
     // A sensor reading ten minutes old at `at`, for every zone, then run past it.
     async check(at, kpa = 50) {
       await clock.advanceTo(RealDate.parse(at) - 60000);
-      for (const id of zones) {
-        sql(`INSERT INTO device_data(deveui,recorded_at,swt_1) VALUES('A8404100000000${id}2','${new RealDate(RealDate.parse(at) - 600000).toISOString()}',${kpa});`);
-      }
+      live.reading(new RealDate(RealDate.parse(at) - 600000).toISOString(), kpa);
       await clock.advanceTo(RealDate.parse(at) + 5000);
     },
     // One check writes one row per zone, in whatever order the split messages
@@ -244,6 +255,10 @@ module.exports = { ...real, Database: class {
       for (let i = 0; i < all.length; i += zones.length) out.push(...all.slice(i, i + zones.length).sort((a, b) => a.zone - b.zone));
       return out;
     },
+    reading(at, kpa = 50) {
+      for (const id of zones) sql(`INSERT INTO device_data(deveui,recorded_at,swt_1) VALUES('A8404100000000${id}2','${at}',${kpa});`);
+    },
+    triggered: (id) => rows(`SELECT last_triggered_at AS at FROM irrigation_schedules WHERE irrigation_zone_id=${id}`)[0].at,
     lastTriggered: (id, value) => sql(`UPDATE irrigation_schedules SET last_triggered_at=${literal(value)} WHERE irrigation_zone_id=${id};`),
     async redeploy(type, change2 = (f) => f) {
       const next = change2(structuredClone(flow));

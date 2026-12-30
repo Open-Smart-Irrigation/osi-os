@@ -218,7 +218,7 @@ async function schedule(profile, dbPath, metric = 'SWT_1') {
   const db = new DatabaseSync(dbPath);
   try {
     const row = { ...db.prepare(query.topic).get() };
-    const { result } = await executeFunction(loadNode(DECISION_ID, flowsPath), { msg: { payload: [row], zone: query.zone }, db });
+    const { result } = await executeFunction(loadNode(DECISION_ID, flowsPath), { msg: { ...query, payload: [row] }, db });
     return { row, result };
   } finally { db.close(); }
 }

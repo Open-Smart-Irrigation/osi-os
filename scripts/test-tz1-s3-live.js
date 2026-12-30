@@ -209,6 +209,61 @@ const cases = {
     assert.deepEqual(decisions(live), each(at('07-01T04:00'), false, [1, 2]));
     assert.deepEqual(events(live), outcome([1, 2], 'IRRIGATE'));
   }],
+
+  // #890: a check that ran late at 06:00:15 waters. The clock is then set back to
+  // 05:50 and confirmed, so 06:00 comes again with that watering in its future.
+  CLOCK_SET_BACK_AFTER_WATERING_WATERS_ONCE: [MORNING, async (live) => {
+    await live.clock.advanceTo(at('07-01T05:59'));
+    live.reading(at('07-01T05:50'));
+    live.clock.stall(75000);
+    await live.clock.advance(1000);
+    assert.equal(live.state.commands.length, 1);
+    assert.equal(live.state.commands[0].msg.payload.data.action, 'OPEN_FOR_DURATION');
+    const watered = live.triggered(1);
+    assert.equal(watered, '2026-07-01T06:00:15.000Z');
+
+    live.clock.set(at('07-01T05:50'));
+    live.confirmClock();
+    await live.clock.advance(60000);
+    assert.deepEqual(live.armedLines(), [ARMED + at('07-01T06:00'), ARMED + at('07-01T06:00')], 'armed again for today');
+    assert.equal(live.running().length, 1);
+    await live.check(at('07-01T06:00'));
+    assert.deepEqual(live.state.evaluations, ['2026-07-01T06:00:15.000Z', at('07-01T06:00')]);
+    assert.deepEqual(events(live), [...outcome([1], 'IRRIGATE'), ...outcome([1], 'SKIP', 'clock_jump_backward_suppressed')]);
+    assert.equal(live.state.commands.length, 1, 'one command in total');
+    assert.equal(live.triggered(1), watered);
+    assert.ok(!live.state.warnings.some((w) => /ignored a future/.test(w)));
+    await live.check(at('07-02T06:00'));
+    assert.equal(live.state.commands.length, 2, 'the next day is an ordinary check');
+    assert.deepEqual(live.state.errors, []);
+  }],
+
+  // #890: a last watering on a later UTC date is ignored once the clock is confirmed.
+  CLOCK_CONFIRMED_IGNORES_A_WATERING_ON_A_LATER_DATE: [MORNING, async (live) => {
+    live.confirmClock();
+    live.lastTriggered(1, '2026-07-02T03:00:00.000Z');
+    await live.check(at('07-01T06:00'));
+    assert.equal(live.state.commands.length, 1);
+    assert.equal(live.triggered(1), at('07-01T06:00'));
+    assert.equal(live.state.warnings.filter((w) => /ignored a future last watering/.test(w)).length, 1);
+    await live.check(at('07-02T06:00'));
+    assert.equal(live.triggered(1), at('07-02T06:00'));
+    live.manual().receive();
+    await live.settle();
+    assert.deepEqual(events(live), [
+      ...outcome([1], 'IRRIGATE'), ...outcome([1], 'IRRIGATE'), ...outcome([1], 'SKIP', 'clock_jump_backward_suppressed'),
+    ]);
+    assert.equal(live.state.commands.length, 2);
+    assert.deepEqual(live.state.errors, []);
+  }],
+
+  CLOCK_UNCONFIRMED_STOPS_ON_A_WATERING_ON_A_LATER_DATE: [MORNING, async (live) => {
+    live.lastTriggered(1, '2026-07-02T03:00:00.000Z');
+    await live.check(at('07-01T06:00'));
+    assert.deepEqual(events(live), outcome([1], 'SKIP', 'clock_behind_last_watering'));
+    assert.equal(live.state.commands.length, 0);
+    assert.equal(live.triggered(1), '2026-07-02T03:00:00.000Z');
+  }],
 };
 
 // The shipped flows themselves: one inject changed, identically in both profiles.

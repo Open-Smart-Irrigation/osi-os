@@ -7,6 +7,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+- The 06:00 irrigation check after a clock correction (#890). If the gateway
+  clock jumps by more than 5 seconds, the check moves to the next 06:00
+  after the corrected time, with no catch-up. A correction past 06:00, or in
+  the last minute before it, can miss that day's watering. Soil checks no
+  longer count readings from the gateway's future. If the clock is not
+  confirmed for this boot and a reading or the last watering lies in the
+  future, the zone is skipped with a reason in irrigation history. A zone
+  already watered on the same UTC day is never watered again by an ordinary
+  check. Dendrometer schedules get the timer correction only. Details:
+  [clock corrections](docs/operations/daily-check-zone.md#clock-corrections).
+
+---
+
+## [0.9.0] — 2026-12-30
+
 ### Changed
 - Quick timed action now only opens the valve for a set time. We removed
   timed close because the valve could reopen when the timer ended. Use
