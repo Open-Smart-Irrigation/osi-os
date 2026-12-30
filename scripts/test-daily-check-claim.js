@@ -110,9 +110,14 @@ for (const profile of PROFILES) for (const metric of ['SWT_1', 'DENDRO']) {
     assert.match(out.log.warn[0], /zone 2 not watered, another check/);
   });
 
-  test(name('a schedule deleted during the check does not water'), async () => {
-    const out = await check(profile, { metric, during: (db) => db.exec('DELETE FROM irrigation_schedules') });
-    assert.deepEqual([out.watered, out.reason], [false, undefined]);
+  for (const [what, sql] of [
+    ['a schedule deleted', 'DELETE FROM irrigation_schedules'],
+    ['a schedule switched off', 'UPDATE irrigation_schedules SET enabled=0'],
+    ['a zone deleted', "UPDATE irrigation_zones SET deleted_at='2026-07-01T06:00:00.000Z'"],
+  ]) test(name(what + ' during the check does not water'), async () => {
+    const out = await check(profile, { metric, during: (db) => db.exec(sql) });
+    assert.deepEqual([out.watered, out.reason, out.last ?? null], [false, undefined, null]);
+    assert.match(out.log.warn[0], /zone 2 not watered.*switched off/);
   });
 
   // [zone of the check, last watering, this check, waters]
@@ -167,5 +172,16 @@ for (const profile of PROFILES) {
       assert.equal((await check(profile, { metric: 'DENDRO', ...late })).watered, true);
     }
     assert.equal((await check(profile, { metric: 'DENDRO', trusted: false, computed: NOW + 5000 })).watered, true, 'within the tolerance');
+  });
+
+  // The server's clock is a minute ahead of a gateway without internet time.
+  test(`${profile} DENDRO: a recommendation of the server is not compared with the server's clock`, async () => {
+    const db = farm('DENDRO', null);
+    db.exec("UPDATE irrigation_zones SET scheduling_mode='server_preferred'");
+    db.prepare('INSERT INTO zone_shared_environment(zone_uuid,zone_id,summary_json,last_received_at) VALUES(?,2,?,?)').run('synthetic-zone',
+      JSON.stringify({ display: { sharedGeneratedAt: iso(NOW + 60000) }, water: { action: { code: 'maintain', source: 'dendro' } } }), iso(NOW - 5000));
+    const out = await check(profile, { metric: 'DENDRO', trusted: false, db });
+    assert.equal(out.watered, true, out.reason);
+    assert.equal(JSON.parse(db.prepare('SELECT payload_json FROM irrigation_events').get().payload_json).recommendation_source, 'server_shared_bundle');
   });
 }

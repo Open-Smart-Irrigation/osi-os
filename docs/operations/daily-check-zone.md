@@ -33,7 +33,7 @@ A soil check uses readings from the 60 minutes before its query up to 5 seconds 
 | `clock_behind_last_watering` | The last watering is more than 5 seconds in the future and the clock is not confirmed for this boot. |
 | `soil_data_time_invalid` | The query time or the reading times are missing, malformed or outside the window. |
 
-A dendrometer check compares the time of its recommendation and of the last watering with the clock in the same way. The reasons there are `clock_behind_dendro_data` and `clock_behind_last_watering`.
+A dendrometer check compares the time of its recommendation and of the last watering with the clock in the same way. The reasons there are `clock_behind_dendro_data` and `clock_behind_last_watering`. A recommendation that came from OSI Server carries the server's time and is not compared.
 
 If none of these reasons stops the check first, a zone already watered on the same date is skipped with `clock_jump_backward_suppressed`, even if a corrected clock now puts that watering in the future. The date is the one in the time zone of the check. The first check after a zone change uses its 12-hour rule instead, and a last watering up to 5 seconds in the future does not hold it.
 
@@ -46,7 +46,7 @@ Some limits remain. A clock that is wrong but steady looks correct to the schedu
 When a check decides to water, the gateway first writes the time to `irrigation_schedules.last_triggered_at` and waits until it is on the disk. Only then does the open command leave. The zones of one check are saved one after the other.
 
 - If the time cannot be saved, the zone is not watered. The log shows `daily check: zone <id> not watered, the watering could not be saved: <error>`.
-- If the stored time has changed since the check read it, or the schedule was deleted, the zone is not watered. The log shows `daily check: zone <id> not watered, another check has watered or the schedule was deleted`.
+- If the stored time has changed since the check read it, or the schedule or its zone was switched off or deleted, the zone is not watered. The log shows `daily check: zone <id> not watered, another check has watered or the schedule was switched off`.
 - If the power fails after the save and before the valve opens, that day's watering is lost. Without the save first, a restart could water twice.
 
 ## Step 1 (blocking): read both zones

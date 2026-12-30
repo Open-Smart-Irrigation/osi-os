@@ -309,9 +309,10 @@ if (triggerMetric === "DENDRO") {
     return [null, { topic: __suppressSql }, null];
   }
   // As for soil readings (#890): a clock that is not confirmed and lies behind
-  // its own evidence decides nothing.
+  // its own evidence decides nothing. A recommendation of the server carries the
+  // server's clock; isFreshServerBundle has compared its time of receipt.
   const isAhead = (time) => Date.parse(String(time || '')) - Date.now() > CLOCK_TOLERANCE_MS;
-  const behind = isAhead(analyticsComputedAt) ? 'clock_behind_dendro_data'
+  const behind = !useServerRecommendation && isAhead(analyticsComputedAt) ? 'clock_behind_dendro_data'
     : isAhead(zone.last_triggered_at) ? 'clock_behind_last_watering' : null;
   if (behind && bootClockStatus(osiLib, Date).trusted !== true) {
     node.warn(`${behind}: dendro zone ${zoneId} not watered (computed_at=${analyticsComputedAt}, last_triggered_at=${zone.last_triggered_at})`);

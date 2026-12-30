@@ -188,12 +188,13 @@ async function readSavedZone(db, inUse) {
 }
 
 // What the inject emits; B, the first new-zone check, carries the flag, once.
+// The zone goes along: a changed one is adopted before the queries are back.
 function runMessage(tsMs) {
   const first = _firstAt instanceof Date && tsMs === _firstAt.getTime();
   if (first) _firstAt = null;
   return first
-    ? { payload: null, _zoneChangeCheck: true }
-    : { payload: null };
+    ? { payload: null, _checkZone: _zone, _zoneChangeCheck: true }
+    : { payload: null, _checkZone: _zone };
 }
 
 // One error per failed arm, not one per retry.
@@ -511,7 +512,8 @@ const { decide: _origDecide, bootClockStatus } = require('./decision');
 let _claims = Promise.resolve(); // the zones of one check claim one after the other
 
 function decide(msg, ctx = {}) {
-  const out = _origDecide(msg, { ...ctx, checkZone: _zone });
+  const checkZone = msg._checkZone === undefined ? _zone : msg._checkZone;
+  const out = _origDecide(msg, { ...ctx, checkZone });
   if (!out || !out[0]) return out;
   // Each claim opens its own connection. Four that wait for the write lock hold
   // all worker threads of the driver, and the one that has the lock stands still.
@@ -521,7 +523,8 @@ function decide(msg, ctx = {}) {
 
 // last_triggered_at is written, flushed to the disk, before the command leaves.
 // No command if it cannot be written, or if it is no longer the value this
-// decision was made on: then another check has watered, or the schedule is gone.
+// decision was made on: then another check has watered. The schedule must still
+// meet the conditions of the zones query.
 async function claimWatering([command, event, update], msg, { node, osiLib, Date = globalThis.Date }) {
   const zone = msg.zone;
   const label = 'daily check: zone ' + zone.zone_id;
@@ -529,13 +532,14 @@ async function claimWatering([command, event, update], msg, { node, osiLib, Date
     const helper = osiLib.require('osi-db-helper');
     if (!helper.ok) throw new Error(helper.error);
     const claimed = await helper.value.isolatedFarmingTransaction(async tx => {
-      const row = await tx.get('SELECT last_triggered_at FROM irrigation_schedules WHERE irrigation_zone_id = ?', [zone.zone_id]);
+      const row = await tx.get('SELECT s.last_triggered_at FROM irrigation_schedules s JOIN irrigation_zones iz ON iz.id = s.irrigation_zone_id' +
+        ' WHERE iz.id = ? AND s.enabled = 1 AND iz.deleted_at IS NULL', [zone.zone_id]);
       if (!row || row.last_triggered_at !== zone.last_triggered_at) return false;
       await tx.run(update.topic);
       return true;
     });
     if (!claimed) {
-      node.warn(label + ' not watered, another check has watered or the schedule was deleted');
+      node.warn(label + ' not watered, another check has watered or the schedule was switched off');
       return null;
     }
   } catch (e) {
