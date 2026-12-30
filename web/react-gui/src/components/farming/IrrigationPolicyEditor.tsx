@@ -101,6 +101,11 @@ function conditionKind(condition: IrrigationPolicyCondition | null | undefined):
   return condition?.kind === 'VWC' || condition?.kind === 'DENDRO' ? condition.kind : 'SWT';
 }
 
+/** False for NaN, which is what a blank number field holds. */
+function isWholeNumberIn(value: number, min: number, max: number): boolean {
+  return Number.isInteger(value) && value >= min && value <= max;
+}
+
 function daysFromMask(mask: number | null | undefined): number[] {
   const value = Number(mask ?? 0);
   return DAY_LABELS.map((_, day) => day).filter(day => (value & (1 << day)) !== 0);
@@ -288,17 +293,27 @@ export const IrrigationPolicyEditor: React.FC<IrrigationPolicyEditorProps> = ({
   const rowsForValve = (eui: string) => scheduleRows.filter(row => row.deviceEui === canonicalEui(eui));
   const validTiming = selectedValveEuis.every(eui => {
     const rows = rowsForValve(eui);
-    return rows.length > 0 && rows.every(row => row.days.length > 0 && /^\d{2}:\d{2}$/.test(row.startTime)
-      && Number.isInteger(row.durationMinutes) && row.durationMinutes >= 1 && row.durationMinutes <= 240);
+    return rows.length > 0 && rows.every(row => row.days.length > 0 && /^\d{2}:\d{2}$/.test(row.startTime));
   });
+  const durationsValid = scheduleRows.every(row => !selectedValveEuis.includes(row.deviceEui) || isWholeNumberIn(row.durationMinutes, 1, 240));
+  // The gateway's own limits: osi-irrigation-policy answers 422 outside them.
+  const thresholdValid = currentCondition.kind === 'DENDRO'
+    || (typeof currentCondition.threshold === 'number'
+      && Number.isFinite(currentCondition.threshold)
+      && (currentCondition.kind === 'SWT'
+        ? currentCondition.threshold > 0 && currentCondition.threshold <= 300
+        : currentCondition.threshold >= 0 && currentCondition.threshold <= 100));
   const conditionValid = currentCondition.kind === 'DENDRO'
     ? Boolean(currentCondition.minimumStress && currentCondition.responseMode)
-    : typeof currentCondition.threshold === 'number'
-      && Number.isFinite(currentCondition.threshold)
-      && currentCondition.threshold >= 0
-      && currentSources.length > 0;
+    : thresholdValid && currentSources.length > 0;
+  const invalidSettings = [
+    !isWholeNumberIn(observationWindow, 1, 1440) && `${tr('irrigationPolicy.observationWindow', { defaultValue: 'Observation window (min)' })}: 1–1440`,
+    !isWholeNumberIn(minInterval, 0, 1440) && `${tr('irrigationPolicy.minimumGap', { defaultValue: 'Minimum gap (min)' })}: 0–1440`,
+    !isWholeNumberIn(maxDaily, 1, 1440) && `${tr('irrigationPolicy.dailyBudget', { defaultValue: 'Daily budget (min)' })}: 1–1440`,
+    !selectedValveEuis.every(eui => isWholeNumberIn(deliveryIntervals[eui] ?? 10, 1, 60)) && `${tr('irrigationPolicy.deliveryInterval', { defaultValue: 'Delivery interval (min)' })}: 1–60`,
+  ].filter((text): text is string => Boolean(text));
   const policyTimezoneValid = isValidIanaTimezone(policyTimezone);
-  const canSave = !loading && !saving && policyTimezoneValid && conditionValid && selectedValveEuis.length > 0 && validTiming;
+  const canSave = !loading && !saving && policyTimezoneValid && conditionValid && selectedValveEuis.length > 0 && validTiming && durationsValid && invalidSettings.length === 0;
 
   const setCondition = (next: PolicyConditionDraft) => setConditions(previous => ({ ...previous, [activeKind]: next }));
   const setSource = (value: string) => {
@@ -642,7 +657,7 @@ export const IrrigationPolicyEditor: React.FC<IrrigationPolicyEditorProps> = ({
                         {timingMode === 'selected-days' && <label className="inline-flex min-h-11 items-center gap-2 font-normal">{tr('irrigationPolicy.startTime', { defaultValue: 'Start time' })}<input aria-label={`${rowLabel} ${tr('irrigationPolicy.startTime', { defaultValue: 'Start time' })}`} type="time" value={row.startTime} onChange={event => setScheduleRows(previous => previous.map(candidate => candidate.key === row.key ? { ...candidate, startTime: event.target.value } : candidate))} className="min-h-11 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2 text-sm text-[var(--text)]" /></label>}
                       </div>
                       {timingMode === 'selected-days' && <div className="flex flex-wrap gap-2">{DAY_LABELS.map((label, day) => <label key={label} className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-[var(--border)] px-2 text-xs text-[var(--text-secondary)]"><input type="checkbox" aria-label={`${rowLabel} ${tr(`weekdays.${day}`, { defaultValue: label })}`} checked={row.days.includes(day)} onChange={() => setScheduleRows(previous => previous.map(candidate => candidate.key === row.key ? { ...candidate, days: row.days.includes(day) ? row.days.filter(item => item !== day) : [...row.days, day].sort() } : candidate))} />{tr(`weekdays.${day}`, { defaultValue: label })}</label>)}</div>}
-                      <label className="mt-2 flex max-w-xs items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">{tr('irrigationPolicy.duration', { defaultValue: 'Duration (min)' })}<input aria-label={`${rowLabel} ${tr('irrigationPolicy.duration', { defaultValue: 'Duration (min)' })}`} type="number" min="1" max="240" value={row.durationMinutes} onChange={event => setScheduleRows(previous => previous.map(candidate => candidate.key === row.key ? { ...candidate, durationMinutes: Number(event.target.value) } : candidate))} className="min-h-11 w-20 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 text-right text-sm text-[var(--text)]" /></label>
+                      <label className="mt-2 flex max-w-xs items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">{tr('irrigationPolicy.duration', { defaultValue: 'Duration (min)' })}<input aria-label={`${rowLabel} ${tr('irrigationPolicy.duration', { defaultValue: 'Duration (min)' })}`} type="number" min="1" max="240" value={Number.isNaN(row.durationMinutes) ? '' : row.durationMinutes} onChange={event => { const durationMinutes = event.target.valueAsNumber; setScheduleRows(previous => previous.map(candidate => candidate.key === row.key ? { ...candidate, durationMinutes } : candidate)); }} className="min-h-11 w-20 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 text-right text-sm text-[var(--text)]" /></label>
                     </div>;
                   })}
                 </div>
@@ -666,6 +681,10 @@ export const IrrigationPolicyEditor: React.FC<IrrigationPolicyEditorProps> = ({
                       <label className="flex min-h-11 items-center gap-2 text-sm font-semibold text-[var(--text)]"><input type="checkbox" aria-label={valve.name || valve.deviceEui} checked={selected} onChange={() => {
                         if (selected) {
                           setSelectedValveEuis(previous => previous.filter(item => item !== valve.deviceEui));
+                          // Unselecting hides the valve's interval field, so an unusable entry must not stay behind.
+                          if (!isWholeNumberIn(deliveryIntervals[valve.deviceEui] ?? 10, 1, 60)) {
+                            setDeliveryIntervals(previous => ({ ...previous, [valve.deviceEui]: view.policy?.deliverySettings[valve.deviceEui]?.deliveryIntervalMinutes ?? 10 }));
+                          }
                         } else {
                           setSelectedValveEuis(previous => [...previous, valve.deviceEui]);
                           if (rowsForValve(valve.deviceEui).length === 0) setScheduleRows(previous => [...previous, newScheduleRow(valve.deviceEui, `new:${valve.deviceEui}:${previous.length}`)]);
@@ -685,11 +704,11 @@ export const IrrigationPolicyEditor: React.FC<IrrigationPolicyEditorProps> = ({
               <details className="mt-6 border-t border-[var(--border)] pt-5">
                 <summary className="cursor-pointer text-sm font-semibold text-[var(--text)]">{tr('irrigationPolicy.advanced', { defaultValue: 'Advanced settings' })}</summary>
                 <div className="mt-3 grid gap-3 sm:grid-cols-3">
-                  <label className="text-xs text-[var(--text-secondary)]">{tr('irrigationPolicy.observationWindow', { defaultValue: 'Observation window (min)' })}<input type="number" min="1" max="1440" value={observationWindow} onChange={event => setObservationWindow(Number(event.target.value))} className="mt-1 min-h-11 w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-2 text-sm text-[var(--text)]" /></label>
-                  <label className="text-xs text-[var(--text-secondary)]">{tr('irrigationPolicy.minimumGap', { defaultValue: 'Minimum gap (min)' })}<input type="number" min="0" max="1440" value={minInterval} onChange={event => setMinInterval(Number(event.target.value))} className="mt-1 min-h-11 w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-2 text-sm text-[var(--text)]" /></label>
-                  <label className="text-xs text-[var(--text-secondary)]">{tr('irrigationPolicy.dailyBudget', { defaultValue: 'Daily budget (min)' })}<input type="number" min="1" max="1440" value={maxDaily} onChange={event => setMaxDaily(Number(event.target.value))} className="mt-1 min-h-11 w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-2 text-sm text-[var(--text)]" /></label>
+                  <label className="text-xs text-[var(--text-secondary)]">{tr('irrigationPolicy.observationWindow', { defaultValue: 'Observation window (min)' })}<input type="number" min="1" max="1440" value={Number.isNaN(observationWindow) ? '' : observationWindow} onChange={event => setObservationWindow(event.target.valueAsNumber)} className="mt-1 min-h-11 w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-2 text-sm text-[var(--text)]" /></label>
+                  <label className="text-xs text-[var(--text-secondary)]">{tr('irrigationPolicy.minimumGap', { defaultValue: 'Minimum gap (min)' })}<input type="number" min="0" max="1440" value={Number.isNaN(minInterval) ? '' : minInterval} onChange={event => setMinInterval(event.target.valueAsNumber)} className="mt-1 min-h-11 w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-2 text-sm text-[var(--text)]" /></label>
+                  <label className="text-xs text-[var(--text-secondary)]">{tr('irrigationPolicy.dailyBudget', { defaultValue: 'Daily budget (min)' })}<input type="number" min="1" max="1440" value={Number.isNaN(maxDaily) ? '' : maxDaily} onChange={event => setMaxDaily(event.target.valueAsNumber)} className="mt-1 min-h-11 w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-2 text-sm text-[var(--text)]" /></label>
                 </div>
-                {selectedValveEuis.map(eui => <label key={eui} className="mt-3 flex max-w-sm items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">{eui} {tr('irrigationPolicy.deliveryInterval', { defaultValue: 'Delivery interval (min)' })}<input type="number" min="1" max="60" value={deliveryIntervals[eui] ?? 10} onChange={event => setDeliveryIntervals(previous => ({ ...previous, [eui]: Number(event.target.value) }))} className="min-h-11 w-20 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2 text-right text-sm text-[var(--text)]" /></label>)}
+                {selectedValveEuis.map(eui => <label key={eui} className="mt-3 flex max-w-sm items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">{eui} {tr('irrigationPolicy.deliveryInterval', { defaultValue: 'Delivery interval (min)' })}<input type="number" min="1" max="60" value={Number.isNaN(deliveryIntervals[eui]) ? '' : deliveryIntervals[eui] ?? 10} onChange={event => { const interval = event.target.valueAsNumber; setDeliveryIntervals(previous => ({ ...previous, [eui]: interval })); }} className="min-h-11 w-20 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2 text-right text-sm text-[var(--text)]" /></label>)}
               </details>
 
               <section className="mt-6 border-t border-[var(--border)] pt-5">
@@ -726,6 +745,8 @@ export const IrrigationPolicyEditor: React.FC<IrrigationPolicyEditorProps> = ({
                 <p className="text-xs text-[var(--text-secondary)]">{tr('irrigationPolicy.newPolicyTimes', { defaultValue: 'New policy checks' })}: {newPolicyTimes || tr('irrigationPolicy.noNextCheck', { defaultValue: 'No next check is scheduled.' })}{policyTimezone ? ` · ${policyTimezone}` : ''}</p>
               </section>
 
+              {((currentCondition.kind === 'SWT' && !thresholdValid) || !durationsValid) && <p role="alert" className="mt-5 text-sm text-[var(--error-text)]">{tr('irrigationPreference.invalidSchedule')}</p>}
+              {invalidSettings.length > 0 && <p role="alert" className="mt-5 text-sm text-[var(--error-text)]">{invalidSettings.join(' · ')}</p>}
               <div className="mt-5 flex flex-wrap items-center gap-3">
                 <label className="inline-flex min-h-11 items-center gap-2 text-sm text-[var(--text-secondary)]"><input type="checkbox" checked={enabled} onChange={event => setEnabled(event.target.checked)} />{tr('irrigationPolicy.enabled', { defaultValue: 'Enabled' })}</label>
                 <button type="button" disabled={!canSave} onClick={() => save()} className="min-h-11 rounded-lg bg-[var(--primary)] px-4 py-2 text-sm font-semibold text-[var(--on-primary)] disabled:cursor-not-allowed disabled:opacity-50">{saving ? tr('irrigationPolicy.saving', { defaultValue: 'Saving…' }) : tr('irrigationPolicy.save', { defaultValue: 'Save policy' })}</button>

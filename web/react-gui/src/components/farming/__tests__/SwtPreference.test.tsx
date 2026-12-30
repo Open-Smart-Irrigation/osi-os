@@ -76,6 +76,30 @@ describe('SwtPreference', () => {
     expect(input).toHaveValue(candidate);
   });
 
+  it('stays empty after clearing, shows exactly what is typed next, and never emits 0', async () => {
+    const onChange = vi.fn();
+    function Harness({ stored }: { stored: number }) {
+      const [value, setValue] = React.useState(stored);
+      React.useEffect(() => setValue(stored), [stored]);
+      return <SwtPreference value={value} onChange={next => { onChange(next); setValue(next); }} />;
+    }
+    const instance = i18next.createInstance();
+    await instance.init({ lng: 'en', resources: { en: { valves: enValves } } });
+    const view = render(<I18nextProvider i18n={instance}><Harness stored={29.9} /></I18nextProvider>);
+    const input = screen.getByLabelText(/custom threshold in kpa/i) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: '' } });
+    // A browser appends to what the field shows.
+    for (const digit of '40') fireEvent.change(input, { target: { value: input.value + digit } });
+    expect(input.value).toBe('40');
+    expect(onChange).toHaveBeenLastCalledWith(40);
+    fireEvent.change(input, { target: { value: '' } });
+    expect(input.value).toBe('');
+    expect(onChange).toHaveBeenLastCalledWith(NaN);
+    expect(onChange).not.toHaveBeenCalledWith(0);
+    view.rerender(<I18nextProvider i18n={instance}><Harness stored={25} /></I18nextProvider>);
+    expect(input.value).toBe('25');
+  });
+
   it('reconciles a new external value after a same-value preset selection', async () => {
     const instance = i18next.createInstance();
     await instance.init({ lng: 'en', resources: { en: { valves: enValves } } });
