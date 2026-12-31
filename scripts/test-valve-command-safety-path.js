@@ -661,51 +661,80 @@ test('a cloud flushing naming fPort 2 still goes out on fPort 28', async () => {
 });
 
 const H = require('./lib/valve-equivalence-harness');
+// Saves a plan as the page does, waits until it is sent and returns the queue and the plan's frames.
+async function changePlan(g, change) {
+  const { db, valveControl: { push } } = g.gateway();
+  const options = { db, deviceEui: H.EUI, transport: g.gateway().client(), now: new Date() };
+  const plan = change === 'resend' ? await push.compileAndQueue({ ...options, force: true })
+    : await push.setSchedulerStatus({ ...options, status: 'DEACTIVATED' });
+  g.wait(push.SNAPSHOT_MAX_DELAY_MS); // a pending Close holds the plan back this long
+  await push.emitPendingSnapshots({ ...options, now: new Date() });
+  assert.ok(plan.rows.length > 1);
+  assert.equal(push.transportFailure(plan), null);
+  return { queue: g.world.orderedQueue().map(H.frameText), frames: plan.rows.map((r) => r.fport + ':' + r.payload_hex) };
+}
+const weekly = (g) => g.gateway().valveControl.store.insertSchedule(g.gateway().db, { schedule_uuid: 'weekly', device_eui: H.EUI, kind: 'WEEKLY',
+  weekdays_mask: 2, start_time: '06:00', duration_minutes: 10, timezone: 'UTC', enabled: 1 });
+
 for (const change of ['resend', 'pause']) {
-  test(change + ' keeps an unfetched Close after 70 silent minutes', async (t) => {
+  test(change + ' keeps an unfetched Close after 70 silent minutes, ahead of the plan and only once', async (t) => {
     await H.runSequence(t, { start: H.candidate() }, {}, async (g) => {
       await g.open(240);
       await g.uplink();
       g.wait(H.MINUTE);
       await g.uplink();
       await g.close();
-      g.wait(70 * H.MINUTE);
-      await g.ticks();
-      const { db, valveControl } = g.gateway();
-      assert.equal(await valveControl.hasBlockingObservation(db, H.EUI), false);
-      const push = valveControl.push;
-      await valveControl.store.insertSchedule(db, { schedule_uuid: 'weekly', device_eui: H.EUI, kind: 'WEEKLY',
-        weekdays_mask: 2, start_time: '06:00', duration_minutes: 10, timezone: 'UTC', enabled: 1 });
-      const options = { db, deviceEui: H.EUI, transport: g.gateway().client(), now: new Date() };
-      const plan = change === 'resend' ? await push.compileAndQueue({ ...options, force: true })
-        : await push.setSchedulerStatus({ ...options, status: 'DEACTIVATED' });
-      g.wait(push.SNAPSHOT_DEBOUNCE_MS);
-      await push.emitPendingSnapshots({ ...options, now: new Date() });
-      assert.ok(plan.rows.length > 1);
-      assert.deepEqual(g.world.orderedQueue().map(H.frameText), ['1:30', ...plan.rows.map(r => r.fport + ':' + r.payload_hex)]);
+      await weekly(g);
+      for (let round = 0; round < 2; round++) {
+        g.wait(70 * H.MINUTE);
+        await g.ticks();
+        assert.equal(await g.gateway().valveControl.hasBlockingObservation(g.gateway().db, H.EUI), false);
+        const { queue, frames } = await changePlan(g, change);
+        assert.deepEqual(queue, ['1:30', ...frames]);
+      }
+      const report = await g.uplink();
+      assert.equal(report.delivered, '1:30');
+      assert.equal(report.valve, 'CLOSED');
     });
   });
 }
 
-test('a new plan empties only a readable queue without a plain Close', async (t) => {
+test('an old Open in front of the waiting Close does not survive a pause', async (t) => {
   await H.runSequence(t, { start: H.candidate() }, {}, async (g) => {
-    const { db, valveControl } = g.gateway();
-    const close = { fPort: 1, bytes_hex: '30' };
-    const other = [{ fPort: 2, bytes_hex: '30' }, { fPort: 1, bytes_hex: '3000' }];
-    let flushes = 0;
-    const compile = (getDeviceQueue, extra) => valveControl.push.compileAndQueue({ db, deviceEui: H.EUI,
-      transport: { getDeviceQueue, flushDeviceQueue: async () => { flushes++; } }, ...extra });
-    const kept = await compile(async () => [...other, close]);
-    assert.equal(valveControl.push.transportFailure(kept), null, 'a waiting Close is no transport failure');
-    for (const unreadable of [async () => [{}], async () => undefined, async () => { throw new Error('unavailable'); }]) {
-      assert.equal(valveControl.push.transportFailure(await compile(unreadable)).error, 'transport_uncertain');
-    }
-    await compile(async () => [], { flushQueue: null });
-    assert.equal(flushes, 0);
-    await compile(async () => other);
-    assert.equal(flushes, 1);
+    await g.open(240);
+    await g.close();
+    await weekly(g);
+    g.wait(320 * H.MINUTE);
+    await g.ticks();
+    assert.deepEqual(g.world.orderedQueue().map(H.frameText), ['2:41F0', '1:30']);
+    const { queue, frames } = await changePlan(g, 'pause');
+    assert.deepEqual(queue, ['1:30', ...frames]);
+    assert.equal((await g.uplink()).valve, 'CLOSED');
   });
 });
+
+for (const failure of ['refused by ChirpStack', 'local fault']) {
+  test('a new plan orders only a plain Close again and says when that fails: ' + failure, async (t) => {
+    await H.runSequence(t, { start: H.candidate() }, {}, async (g) => {
+      const { db, valveControl: { push }, definition } = g.gateway();
+      const close = { fPort: 1, bytes_hex: '30' };
+      const other = [{ fPort: 2, bytes_hex: '30' }, { fPort: 1, bytes_hex: '3000' }];
+      let flushes = 0, sent = 0;
+      const compile = (getDeviceQueue) => push.compileAndQueue({ db, deviceEui: H.EUI,
+        transport: { getDeviceQueue, flushDeviceQueue: async () => { flushes++; }, enqueueDownlink: async () => { sent++; throw new Error('refused'); } } });
+      assert.equal((await compile(async () => { throw new Error('unavailable'); })).flushResult.ok, false);
+      assert.equal(flushes, 0, 'an unreadable queue is not emptied');
+      assert.equal(push.transportFailure(await compile(async () => other)), null);
+      assert.deepEqual([flushes, sent], [1, 0]);
+      if (failure === 'local fault') {
+        t.mock.method(require(definition.moduleDir + '/osi-valve-control/dispatch'), 'executeValveAttempt', async () => { throw new Error('database is locked'); });
+      }
+      const failed = await compile(async () => [...other, close]);
+      assert.equal(push.transportFailure(failed).error, 'transport_uncertain');
+      assert.ok(failed.rows.length > 0, 'the plan is stored all the same');
+    });
+  });
+}
 
 for (const type of ['OPEN_FOR_DURATION', 'SET_STREGA_TIMED_ACTION', 'VALVE_COMMAND']) {
   test(type + ' gets a queue deadline only when the server supplied an expiry', async (t) => {

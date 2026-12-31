@@ -1048,16 +1048,7 @@ async function queueSnapshot({ db, deviceEui, appId, pushes, build, flushQueue, 
   let flushed = false;
   let flushResult = null;
   const pending = await dispatch.hasBlockingObservation(db, eui);
-  // A Close can outlive its observation row. Append behind it, and behind a queue nobody can read.
-  let keepQueue = pending;
-  if (!pending && transport && flushQueue !== null) {
-    let items;
-    try { items = await (transport.getDeviceQueue || transport.getQueue).call(transport, eui); }
-    catch (e) { warn && warn('[valve-control] queue read failed before plan push for ' + eui + ': ' + (e && e.message ? e.message : e)); }
-    if (!dispatch.readableQueue(items)) flushResult = { ok: false, phase: 'UNKNOWN' };
-    keepQueue = Boolean(flushResult) || items.map(dispatch.queueFrame).some((f) => f.port === 1 && f.hex === '30');
-  }
-  if (!keepQueue) {
+  if (!pending) {
     if (transport && flushQueue !== null) {
       flushResult = await dispatch.flushValveQueue({ db, deviceEui: eui, reason: 'plan_push', transport, now });
       flushed = Boolean(flushResult && flushResult.ok);
@@ -1068,6 +1059,17 @@ async function queueSnapshot({ db, deviceEui, appId, pushes, build, flushQueue, 
       // still written and will be appended behind it: FIFO then ends on the newest plan, so the
       // valve converges on the DB state. The caller surfaces the flush failure.
       if (!flushed) warn && warn('[valve-control] queue flush uncertain for ' + eui + '; the snapshot will be appended');
+      // The flush also took a Close the valve had not fetched. Order it again, ahead of the plan.
+      if (flushed && (flushResult.snapshot || []).map(dispatch.queueFrame).some((f) => f && f.port === 1 && f.hex === '30')) {
+        const close = await dispatch.executeValveAttempt({ db, deviceEui: eui, transport, now,
+          command: { action: 'CLOSE', command_id: 'close:' + crypto.randomUUID() },
+          frame: { fPort: 1, data: 'MA==', confirmed: false, encrypted: false, provenance: { source: 'local_encoder' } },
+        }).catch((error) => ({ accepted: false, phase: 'UNKNOWN', error }));
+        if (!close.accepted) {
+          flushResult = { ...close, ok: false };
+          warn && warn('[valve-control] ' + eui + ': the waiting Close was taken out of the queue and could not be ordered again');
+        }
+      }
     } else if (typeof flushQueue === 'function') {
       try { await flushQueue(eui); flushed = true; } catch (e) { warn && warn('[valve-control] queue flush failed ' + eui + ': ' + (e && e.message ? e.message : e)); }
     }
