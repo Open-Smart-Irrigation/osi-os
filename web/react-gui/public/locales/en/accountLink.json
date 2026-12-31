@@ -46,6 +46,8 @@
     "forceSyncFailed": "Manual sync failed. Please try again."
   },
   "sync": {
+    "pendingSince_one": "{{count}} update has been waiting since {{date}}",
+    "pendingSince_other": "{{count}} updates have been waiting since {{date}}",
     "title": "Manual sync",
     "description": "Run an immediate recovery sync with OSI Server.",
     "button": "Force sync now",

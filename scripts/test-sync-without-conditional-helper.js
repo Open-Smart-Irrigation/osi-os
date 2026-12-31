@@ -88,6 +88,13 @@ for (const name of ['bcm2712', 'bcm2709']) {
     const p = profile(name);
     const db = fixture();
     const rt = runtime(p);
+    db.raw.exec(`
+      UPDATE sync_link_state SET linked=0;
+      INSERT INTO irrigation_events(user_id, irrigation_zone_id, action, created_at)
+      VALUES(1, 1, 'OPEN', '2026-10-19 23:59:59.125');
+      UPDATE sync_link_state SET linked=1;
+    `);
+    assert.equal(db.raw.prepare("SELECT COUNT(*) AS n FROM sync_outbox WHERE op='IRRIGATION_EVENT_APPENDED'").get().n, 0);
     const calls = [];
     const cloud = { requestJsonIpv4: async (request) => {
       calls.push(request);
@@ -134,6 +141,97 @@ for (const name of ['bcm2712', 'bcm2709']) {
     const urls = calls.map((request) => request.url);
     assert.ok(urls.some((url) => /\/api\/v1\/sync\/edge\/bootstrap$/.test(url)), 'force sync bootstraps on the legacy route');
     assert.equal(urls.some((url) => /conditional-irrigation-v1/.test(url)), false, 'no guarded conditional endpoint');
+    const forcedPayload = calls.find(request => request.url.endsWith('/bootstrap')).payload;
+    assert.deepEqual([built.payload, forcedPayload].map(payload => payload.irrigationEvents[0].occurred_at),
+      ['2026-10-19T23:59:59.125Z', '2026-10-19T23:59:59.125Z'], 'both paths preserve pre-link watering time');
     assert.equal(rt.errors.length, 0, rt.errors.join('\n'));
+  });
+}
+
+// Exercise the same builders with peer capture enabled and a shared flow context.
+for (const scenario of ['no flush', 'empty flush', 'one row', 'HTTP failure', 'build failure', 'no target', 'expired lease', 'prior flush', 'reply during a flush']) {
+  test('bootstrap lease: ' + scenario, async t => {
+    const p = profile('bcm2712');
+    p.helpers['osi-irrigation-policy'] = require('../conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy');
+    const db = fixture();
+    t.after(() => db.raw.close());
+    const rt = runtime(p);
+    const libs = { crypto, osiDb: db, osiLib: rt.osiLib };
+    const execute = (id, msg = {}) => run(p, id, rt, msg, libs);
+    const flush = () => execute('sync-outbox-build');
+    const sent = [];
+    rt.node.send = msg => sent.push(msg);
+    db.raw.exec('DELETE FROM sync_outbox');
+    const queue = () => db.raw.exec("UPDATE irrigation_zones SET name='South', sync_version=sync_version+1");
+    if (scenario !== 'empty flush') queue();
+    const server = 'https://cloud.test.invalid';
+    if (scenario === 'no target') db.raw.exec('UPDATE users SET server_url=NULL');
+    if (scenario === 'build failure') {
+      const policy = p.helpers['osi-irrigation-policy'];
+      p.helpers['osi-irrigation-policy'] = { ...policy, async beginPeerRequest(...args) {
+        p.helpers['osi-irrigation-policy'] = policy;
+        await policy.beginPeerRequest(...args);
+        assert.equal(await flush(), null);
+        throw new Error('failed after capture');
+      } };
+    }
+    if (scenario === 'prior flush') {
+      const start = Date.now();
+      const clock = t.mock.method(Date, 'now', () => start);
+      assert.ok(await flush());
+      clock.mock.mockImplementation(() => start + 119000);
+      assert.ok(await execute('sync-bootstrap-build'));
+      assert.equal(await flush(), null);
+      clock.mock.mockImplementation(() => start + 120000);
+      assert.ok(await flush(), 'bootstrap cannot renew an existing lease');
+      return;
+    }
+    if (scenario === 'reply during a flush') {
+      const running = await flush();
+      assert.ok(running?._syncEventIds.length);
+      const full = await execute('sync-bootstrap-build');
+      assert.equal(await flush(), null);
+      await execute('sync-bootstrap-mark', { ...full, statusCode: 503, payload: { success: false } });
+      assert.equal(await flush(), null, 'the running flush still holds the lease');
+      await execute('sync-outbox-mark', { ...running, statusCode: 503, payload: {} });
+      assert.ok(await flush(), 'its own reply frees the lease');
+      return;
+    }
+    const built = await execute('sync-bootstrap-build');
+    if (scenario === 'no target' || scenario === 'build failure') {
+      assert.equal(built, null);
+      if (scenario === 'build failure') {
+        assert.match(rt.warnings.join(), /failed after capture/);
+        assert.equal(rt.flow.get('outboxFlushFollowUp'), false);
+        assert.deepEqual(p.node('sync-bootstrap-build').wires[1], ['sync-outbox-flush-coalesce']);
+        assert.ok(sent[0][1] && !sent[0][0]);
+      }
+      db.raw.prepare('UPDATE users SET server_url=?').run(server);
+    } else {
+      assert.ok(built?._syncConditionalRequestId, rt.warnings.join());
+      const failed = scenario === 'HTTP failure';
+      const reply = { ...built, statusCode: failed ? 503 : 200, payload: { success: !failed, token: 'renewed' } };
+      if (scenario === 'expired lease') {
+        const start = rt.flow.get('outboxFlushInFlightAt');
+        t.mock.method(Date, 'now', () => start + 120000);
+        assert.ok(await flush());
+        await execute('sync-bootstrap-mark', reply);
+        assert.equal(rt.flow.get('outboxFlushInFlightAt'), start + 120000, 'late reply leaves newer lease alone');
+        return;
+      }
+      const deferred = scenario !== 'no flush';
+      if (deferred) assert.equal(await flush(), null);
+      await execute('sync-bootstrap-mark', reply);
+      assert.equal(db.raw.prepare('SELECT server_sync_token FROM users').get().server_sync_token, failed ? 'sync-token' : 'renewed');
+      assert.equal(!!db.raw.prepare('SELECT last_full_backfill_at FROM sync_cursor').get()?.last_full_backfill_at, !failed);
+      assert.equal(sent.length, Number(deferred));
+      if (deferred) {
+        assert.deepEqual(p.node('sync-bootstrap-mark').wires, [['sync-outbox-flush-coalesce']]);
+        assert.equal(rt.flow.get('outboxFlushFollowUp'), false);
+      }
+      if (scenario === 'empty flush') queue();
+    }
+    assert.ok(!rt.flow.get('outboxFlushInFlightAt'));
+    assert.equal((await flush())?._syncEventIds.length, 1, rt.warnings.join());
   });
 }

@@ -1811,6 +1811,7 @@ export interface SyncLastError {
 
 export interface SyncStateSummary {
   pendingOutboxCount: number;
+  pendingOutboxOldestAt: string | null;
   rejectedOutboxCount: number;
   rejectedLast24h: number;
   lastRejection: { at: string; op: string | null; reason: string | null } | null;
