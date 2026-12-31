@@ -202,6 +202,10 @@ Module._load = function(request,parent,isMain) {
   // Observe and relocate each actual driver independently. Never replace one
   // physical addon with another: the overlap regression must expose that layout.
   if(request==='sqlite3'&&typeof value?.Database?.prototype?.all==='function')return relocateDriver(value);
+  // aedes speaks MQTT 3.1.1 only. The local broker node asks for MQTT 5, so its connection
+  // alone is made with 3.1.1 here; the flow file stays exactly as shipped.
+  if(request==='mqtt'&&path.basename(parent?.filename||'')==='10-mqtt.js')return {...value,connect:(url,options)=>
+    value.connect(url,options.clientId==='nodered'?{...options,protocolVersion:4,properties:undefined}:options)};
   return value;
 };
 
