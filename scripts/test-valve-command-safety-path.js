@@ -687,28 +687,25 @@ for (const change of ['resend', 'pause']) {
   });
 }
 
-for (const mode of ['transport', 'callback']) {
-  test(mode + ' flushes only a readable queue without a plain Close', async (t) => {
-    await H.runSequence(t, { start: H.candidate() }, {}, async (g) => {
-      const { db, valveControl } = g.gateway();
-      const close = { fPort: 1, bytes_hex: '30' };
-      const other = [{ fPort: 2, bytes_hex: '30' }, { fPort: 1, bytes_hex: '3000' }];
-      let flushes = 0;
-      const flush = async () => { flushes++; };
-      const compile = (getQueue) => valveControl.push.compileAndQueue({ db, deviceEui: H.EUI,
-        ...(mode === 'transport' ? { transport: { getQueue, flushDeviceQueue: flush } } : { flushQueue: Object.assign(flush, { getQueue }) }) });
-      await compile(async () => [...other, close]);
-      await compile(async () => [{}]);
-      if (mode === 'callback') await compile(undefined);
-      else await valveControl.push.compileAndQueue({ db, deviceEui: H.EUI, flushQueue: null,
-        transport: { getDeviceQueue: async () => [], flushDeviceQueue: flush } });
-      await compile(async () => { throw new Error('unavailable'); });
-      assert.equal(flushes, 0);
-      await compile(async () => other);
-      assert.equal(flushes, 1);
-    });
+test('a new plan empties only a readable queue without a plain Close', async (t) => {
+  await H.runSequence(t, { start: H.candidate() }, {}, async (g) => {
+    const { db, valveControl } = g.gateway();
+    const close = { fPort: 1, bytes_hex: '30' };
+    const other = [{ fPort: 2, bytes_hex: '30' }, { fPort: 1, bytes_hex: '3000' }];
+    let flushes = 0;
+    const compile = (getDeviceQueue, extra) => valveControl.push.compileAndQueue({ db, deviceEui: H.EUI,
+      transport: { getDeviceQueue, flushDeviceQueue: async () => { flushes++; } }, ...extra });
+    const kept = await compile(async () => [...other, close]);
+    assert.equal(valveControl.push.transportFailure(kept), null, 'a waiting Close is no transport failure');
+    for (const unreadable of [async () => [{}], async () => undefined, async () => { throw new Error('unavailable'); }]) {
+      assert.equal(valveControl.push.transportFailure(await compile(unreadable)).error, 'transport_uncertain');
+    }
+    await compile(async () => [], { flushQueue: null });
+    assert.equal(flushes, 0);
+    await compile(async () => other);
+    assert.equal(flushes, 1);
   });
-}
+});
 
 for (const type of ['OPEN_FOR_DURATION', 'SET_STREGA_TIMED_ACTION', 'VALVE_COMMAND']) {
   test(type + ' gets a queue deadline only when the server supplied an expiry', async (t) => {
