@@ -149,7 +149,7 @@ for (const name of ['bcm2712', 'bcm2709']) {
 }
 
 // Exercise the same builders with peer capture enabled and a shared flow context.
-for (const scenario of ['no flush', 'empty flush', 'one row', 'HTTP failure', 'build failure', 'no target', 'expired lease', 'prior flush']) {
+for (const scenario of ['no flush', 'empty flush', 'one row', 'HTTP failure', 'build failure', 'no target', 'expired lease', 'prior flush', 'reply during a flush']) {
   test('bootstrap lease: ' + scenario, async t => {
     const p = profile('bcm2712');
     p.helpers['osi-irrigation-policy'] = require('../conf/full_raspberrypi_bcm27xx_bcm2712/files/usr/share/node-red/osi-irrigation-policy');
@@ -184,6 +184,17 @@ for (const scenario of ['no flush', 'empty flush', 'one row', 'HTTP failure', 'b
       assert.equal(await flush(), null);
       clock.mock.mockImplementation(() => start + 120000);
       assert.ok(await flush(), 'bootstrap cannot renew an existing lease');
+      return;
+    }
+    if (scenario === 'reply during a flush') {
+      const running = await flush();
+      assert.ok(running?._syncEventIds.length);
+      const full = await execute('sync-bootstrap-build');
+      assert.equal(await flush(), null);
+      await execute('sync-bootstrap-mark', { ...full, statusCode: 503, payload: { success: false } });
+      assert.equal(await flush(), null, 'the running flush still holds the lease');
+      await execute('sync-outbox-mark', { ...running, statusCode: 503, payload: {} });
+      assert.ok(await flush(), 'its own reply frees the lease');
       return;
     }
     const built = await execute('sync-bootstrap-build');
