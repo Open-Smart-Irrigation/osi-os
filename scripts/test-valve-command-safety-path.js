@@ -381,6 +381,7 @@ test('stop commands execute with the gateway clock ten minutes ahead of their ex
       effect_key: `irrigation:manual:${VALVE}:cloud:1b4e28ba-2fa1-41d2-883f-0016c0000571`,
     })]);
     assert.deepEqual(stregaDownlinks(close.outputs), [{ fPort: 1, bytes: [0x30] }], 'the sanctioned stop still closes');
+    assert.equal(close.outputs.find(o => o.nodeId === TRANSPORT).msg.payload.expiresAt, undefined);
 
     db.prepare(
       "INSERT INTO valve_actuation_expectations (expectation_id, device_eui, command_id, commanded_at, commanded_duration_seconds, expected_close_at, volume_source, reconciliation_state, created_at) " +
@@ -658,3 +659,139 @@ test('a cloud partial opening naming fPort 2 still goes out on fPort 27', async 
 test('a cloud flushing naming fPort 2 still goes out on fPort 28', async () => {
   await assertPortPinned(742, 'SET_STREGA_FLUSHING', { returnPosition: 'OPEN', percentage: 40, fPort: 2 }, { fPort: 28, bytes: [0x31, 40] });
 });
+
+const H = require('./lib/valve-equivalence-harness');
+// Saves a plan as the page does, waits until it is sent and returns the queue and the plan's frames.
+async function changePlan(g, change) {
+  const { db, valveControl: { push } } = g.gateway();
+  const options = { db, deviceEui: H.EUI, transport: g.gateway().client(), now: new Date() };
+  const plan = change === 'resend' ? await push.compileAndQueue({ ...options, force: true })
+    : await push.setSchedulerStatus({ ...options, status: 'DEACTIVATED' });
+  g.wait(push.SNAPSHOT_DEBOUNCE_MS);
+  await push.emitPendingSnapshots({ ...options, now: new Date() });
+  assert.ok(plan.rows.length > 1);
+  assert.equal(push.transportFailure(plan), null);
+  return { queue: g.world.orderedQueue().map(H.frameText), frames: plan.rows.map((r) => r.fport + ':' + r.payload_hex) };
+}
+const weekly = (g) => g.gateway().valveControl.store.insertSchedule(g.gateway().db, { schedule_uuid: 'weekly', device_eui: H.EUI, kind: 'WEEKLY',
+  weekdays_mask: 2, start_time: '06:00', duration_minutes: 10, timezone: 'UTC', enabled: 1 });
+
+for (const change of ['resend', 'pause']) {
+  test(change + ' keeps an unfetched Close after 70 silent minutes, ahead of the newest plan only', async (t) => {
+    await H.runSequence(t, { start: H.candidate() }, {}, async (g) => {
+      await g.open(240);
+      await g.uplink();
+      g.wait(H.MINUTE);
+      await g.uplink();
+      await g.close();
+      await weekly(g);
+      for (const minutes of [70, 10, 70]) {
+        g.wait(minutes * H.MINUTE);
+        await g.ticks();
+        assert.equal(await g.gateway().valveControl.hasBlockingObservation(g.gateway().db, H.EUI), false);
+        const { queue, frames } = await changePlan(g, change);
+        assert.deepEqual(queue, ['1:30', ...frames]);
+      }
+      const report = await g.uplink();
+      assert.equal(report.delivered, '1:30');
+      assert.equal(report.valve, 'CLOSED');
+    });
+  });
+}
+
+test('an old Open in front of the waiting Close does not survive a pause', async (t) => {
+  await H.runSequence(t, { start: H.candidate() }, {}, async (g) => {
+    await g.open(240);
+    await g.close();
+    await weekly(g);
+    g.wait(320 * H.MINUTE);
+    await g.ticks();
+    assert.deepEqual(g.world.orderedQueue().map(H.frameText), ['2:41F0', '1:30']);
+    const { queue, frames } = await changePlan(g, 'pause');
+    assert.deepEqual(queue, ['1:30', ...frames]);
+    assert.equal((await g.uplink()).valve, 'CLOSED');
+  });
+});
+
+for (const failure of ['refused by ChirpStack', 'local fault']) {
+  test('a new plan puts only a plain Close back and says when that fails: ' + failure, async (t) => {
+    await H.runSequence(t, { start: H.candidate() }, {}, async (g) => {
+      const { db, valveControl: { push }, definition } = g.gateway();
+      const close = { fPort: 1, bytes_hex: '30' };
+      const other = [{ fPort: 2, bytes_hex: '30' }, { fPort: 1, bytes_hex: '3000' }];
+      let flushes = 0, sent = 0;
+      const compile = (getDeviceQueue) => push.compileAndQueue({ db, deviceEui: H.EUI,
+        transport: { getDeviceQueue, flushDeviceQueue: async () => { flushes++; }, enqueueDownlink: async () => { sent++; throw new Error('refused'); } } });
+      assert.equal((await compile(async () => { throw new Error('unavailable'); })).flushResult.ok, false);
+      assert.equal(flushes, 0, 'an unreadable queue is not emptied');
+      assert.equal(push.transportFailure(await compile(async () => other)), null);
+      assert.deepEqual([flushes, sent], [1, 0]);
+      if (failure === 'local fault') {
+        t.mock.method(require(definition.moduleDir + '/osi-valve-control/dispatch'), 'enqueueValveCommand', async () => { throw new Error('database is locked'); });
+      }
+      const failed = await compile(async () => [...other, close]);
+      assert.equal(push.transportFailure(failed).error, 'transport_uncertain');
+      assert.ok(failed.rows.length > 0, 'the plan is stored all the same');
+    });
+  });
+}
+
+for (const type of ['OPEN_FOR_DURATION', 'SET_STREGA_TIMED_ACTION', 'VALVE_COMMAND']) {
+  test(type + ' gets a queue deadline only when the server supplied an expiry', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const expiry = soon(5 * H.MINUTE);
+    t.mock.timers.setTime(Date.now() + 4 * H.MINUTE);
+    for (const fields of [{ expires_at: expiry }, { expiresAt: expiry }, {}]) {
+      const db = seedDb();
+      try {
+        const command = pendingCommand(731, type, {
+          deviceEui: VALVE, action: type === 'SET_STREGA_TIMED_ACTION' ? 'OPEN' : 'OPEN_FOR_DURATION',
+          duration_seconds: 600, ...fields,
+        });
+        const expected = Object.keys(fields).length ? soon(H.HOUR) : undefined;
+        const { outputs } = await deliver(db, [command]);
+        assert.deepEqual(stregaDownlinks(outputs), [{ fPort: 2, bytes: [0x41, 10] }]);
+        assert.equal(outputs.find(o => o.nodeId === TRANSPORT).msg.payload.expiresAt, expected);
+        const row = db.prepare('SELECT transport_json FROM valve_actuation_expectations').get();
+        const stored = JSON.parse(row.transport_json);
+        assert.equal(stored.explicit_expiry_at ?? undefined, expected);
+        assert.equal(stored.effect_snapshot.explicit_expiry_at ?? undefined, expected);
+        assert.equal(row.transport_json.includes(expiry), false);
+        assert.equal(ackRows(db, 731)[0].result, 'APPLIED');
+        assert.deepEqual(stregaDownlinks((await deliver(db, [command])).outputs), []);
+      } finally { db.close(); }
+    }
+  });
+}
+
+test('an open arriving after six minutes retains the server expiry and EXPIRED reply', async () => {
+  const db = seedDb();
+  try {
+    const expires_at = soon(-H.MINUTE);
+    const late = pendingCommand(732, 'OPEN_FOR_DURATION', { deviceEui: VALVE, duration_seconds: 600, expires_at });
+    const { outputs } = await deliver(db, [late]);
+    assert.deepEqual(stregaDownlinks(outputs), []);
+    assert.equal(ackRows(db, 732)[0].result, 'EXPIRED');
+    assert.equal(db.prepare('SELECT expires_at FROM applied_commands').get().expires_at, expires_at);
+  } finally { db.close(); }
+});
+
+for (const minutes of [30, 255]) {
+  test('a ' + minutes + '-minute open fetched at minute 59 belongs to its command', async (t) => {
+    const run = await H.runSequence(t, { start: H.candidate() }, {}, async (g) => {
+      const payload = { duration_minutes: minutes, expires_at: soon(5 * H.MINUTE) };
+      await g.cloud('open', { commandType: 'OPEN_FOR_DURATION', ...payload,
+        _pendingCommandEnvelope: { commandId: 'delayed', payload } });
+      g.wait(59 * H.MINUTE);
+      await g.ticks();
+      assert.ok((await g.uplink()).delivered);
+      g.wait(10 * H.SECOND);
+      await g.uplink();
+      g.wait(minutes * H.MINUTE);
+      await g.ticks();
+      await g.uplink();
+    });
+    assert.deepEqual(run.records.commanded, [{ seconds: minutes * 60, state: 'OBSERVED_COMPLETE', untrusted_report: null }]);
+    assert.deepEqual(run.records.reportOnly, []);
+  });
+}
