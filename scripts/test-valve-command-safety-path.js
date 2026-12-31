@@ -667,7 +667,7 @@ async function changePlan(g, change) {
   const options = { db, deviceEui: H.EUI, transport: g.gateway().client(), now: new Date() };
   const plan = change === 'resend' ? await push.compileAndQueue({ ...options, force: true })
     : await push.setSchedulerStatus({ ...options, status: 'DEACTIVATED' });
-  g.wait(push.SNAPSHOT_MAX_DELAY_MS); // a pending Close holds the plan back this long
+  g.wait(push.SNAPSHOT_DEBOUNCE_MS);
   await push.emitPendingSnapshots({ ...options, now: new Date() });
   assert.ok(plan.rows.length > 1);
   assert.equal(push.transportFailure(plan), null);
@@ -677,7 +677,7 @@ const weekly = (g) => g.gateway().valveControl.store.insertSchedule(g.gateway().
   weekdays_mask: 2, start_time: '06:00', duration_minutes: 10, timezone: 'UTC', enabled: 1 });
 
 for (const change of ['resend', 'pause']) {
-  test(change + ' keeps an unfetched Close after 70 silent minutes, ahead of the plan and only once', async (t) => {
+  test(change + ' keeps an unfetched Close after 70 silent minutes, ahead of the newest plan only', async (t) => {
     await H.runSequence(t, { start: H.candidate() }, {}, async (g) => {
       await g.open(240);
       await g.uplink();
@@ -685,8 +685,8 @@ for (const change of ['resend', 'pause']) {
       await g.uplink();
       await g.close();
       await weekly(g);
-      for (let round = 0; round < 2; round++) {
-        g.wait(70 * H.MINUTE);
+      for (const minutes of [70, 10, 70]) {
+        g.wait(minutes * H.MINUTE);
         await g.ticks();
         assert.equal(await g.gateway().valveControl.hasBlockingObservation(g.gateway().db, H.EUI), false);
         const { queue, frames } = await changePlan(g, change);
@@ -714,7 +714,7 @@ test('an old Open in front of the waiting Close does not survive a pause', async
 });
 
 for (const failure of ['refused by ChirpStack', 'local fault']) {
-  test('a new plan orders only a plain Close again and says when that fails: ' + failure, async (t) => {
+  test('a new plan puts only a plain Close back and says when that fails: ' + failure, async (t) => {
     await H.runSequence(t, { start: H.candidate() }, {}, async (g) => {
       const { db, valveControl: { push }, definition } = g.gateway();
       const close = { fPort: 1, bytes_hex: '30' };
@@ -727,7 +727,7 @@ for (const failure of ['refused by ChirpStack', 'local fault']) {
       assert.equal(push.transportFailure(await compile(async () => other)), null);
       assert.deepEqual([flushes, sent], [1, 0]);
       if (failure === 'local fault') {
-        t.mock.method(require(definition.moduleDir + '/osi-valve-control/dispatch'), 'executeValveAttempt', async () => { throw new Error('database is locked'); });
+        t.mock.method(require(definition.moduleDir + '/osi-valve-control/dispatch'), 'enqueueValveCommand', async () => { throw new Error('database is locked'); });
       }
       const failed = await compile(async () => [...other, close]);
       assert.equal(push.transportFailure(failed).error, 'transport_uncertain');
