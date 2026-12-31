@@ -40,8 +40,8 @@ battery footer is hidden — that was true before the voltage-fallback shipped
 
 ## Device catalog (edge reference)
 
-Moved from `AGENTS.md` on 2026-10-22 (that file keeps a one-line type list and
-the binding rule lines); this section carries the same authority as
+Moved from `AGENTS.md` on 2026-10-22 (that file keeps the
+binding water and valve rules); this section carries the same authority as
 `AGENTS.md`. It records the ChirpStack application and profile per device type
 and the device-semantics paragraphs that used to sit under the catalog there.
 

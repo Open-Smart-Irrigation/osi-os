@@ -2,8 +2,20 @@
 
 Where the main edge files live in this repository, plus three edge data
 stores that `AGENTS.md` used to describe inline. The material moved out of
-`AGENTS.md` on 2026-10-22; `AGENTS.md` keeps the on-Pi paths and the profile
-parity invariant, and this page carries the same authority.
+`AGENTS.md` on 2026-10-22 and the on-Pi paths on 2026-12-31; `AGENTS.md` keeps
+the profile parity invariant, and this page carries the same authority.
+
+## On the Pi
+
+| What | Path |
+|------|------|
+| Node-RED flows | `/srv/node-red/flows.json` (symlink through `payloads/active` into `payloads/<stamp>/`; copy with `cp -L`) |
+| SQLite database | `/data/db/farming.db` |
+| React GUI | `/usr/lib/node-red/gui/` (symlink through `payloads/active` into `payloads/<stamp>/gui`) |
+| Helper modules | `/srv/node-red/osi-*` (after the first deploy, symlinks through `payloads/active` into `payloads/<stamp>/modules/`, switched with flows by one rename of `payloads/active`; the command-ledger pair stays a real directory) |
+| Node-RED settings | `/srv/node-red/settings.js` |
+| MQTT credentials | `/srv/node-red/flows_cred.json` |
+| UCI identity | `osi-server.cloud.*` (`uci show osi-server`) |
 
 ## In the repo
 

@@ -141,5 +141,6 @@ changing and treat a RED result as a real regression until proven otherwise.
 - `references/boot-ddl-freeze.md`: Read before any touch to `sync-init-fn`; holds its merge gate. Sections: "Boot-DDL freeze (the other schema path, and why it's frozen)"; "Incident history (one line each, factual)"; "The sanctioned exception: guarded fail-closed `devices` rebuild"; "Merge gate for any further touch to this block".
 - `references/parity-and-deploy-runner.md`: Read when a parity verifier is red. Sections: "Parity surfaces"; "`deploy.sh` migration runner".
 - `references/ledger-recovery.md`: Read for fingerprint drift or a `repair_required` or foreign-numbered row. Sections: "Restamp rules"; "Ledger numbering reconciliation".
+- `references/merge-reconciliation.md`: Read before and after an integration merge: bundled DBs, ordered SQL, `CHECKSUMS.json`, seed head and merge allowances against both parents.
 - `references/walkthrough.md`: Read when adding a column, table, index, or trigger. Sections: "Walkthrough: adding a column end-to-end".
 - `references/pitfalls-and-maintenance.md`: Read when a schema change misbehaves or to re-verify this skill. Sections: "Common mistakes"; "Provenance and maintenance".

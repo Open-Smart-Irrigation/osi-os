@@ -150,7 +150,14 @@ the broker chosen at start. Account link refuses such an address in the
 cloud's reply, and one with whitespace or a control character inside it. It
 reads the address the way the MQTT client does as well, so none is stored.
 
-The topic table stays in `AGENTS.md`.
+All topics use the prefix `devices/{eui}/`:
+
+| Suffix | Payload | Cadence |
+|---|---|---|
+| `heartbeat` | CPU, memory, firmware | 60 s |
+| `telemetry` | Sensor readings | Real-time |
+| `status` | Valve state | On change |
+| `command_ack` | Command result | Per command |
 
 ## Heartbeat error counters
 

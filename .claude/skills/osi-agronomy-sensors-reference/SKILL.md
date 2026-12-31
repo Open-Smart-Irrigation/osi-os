@@ -37,8 +37,9 @@ Do NOT use this skill for (route instead):
 
 ## Authority
 
-Cross-reference AGENTS.md's "Device catalog" and "SWT history repairs"
-sections, `docs/sync/chameleon-calibration.md`, and this skill's "Device
+Cross-reference AGENTS.md's "Water and valves" section,
+`references/soil-water-tension.md` (SWT history repairs),
+`docs/sync/chameleon-calibration.md`, and this skill's "Device
 catalog (edge reference)" section, which holds the "Aqua-Scope LoRain",
 "STREGA timed irrigation" and "Valve control" paragraphs moved from AGENTS.md
 and carries its authority. The rest of this skill expands on those, it does
