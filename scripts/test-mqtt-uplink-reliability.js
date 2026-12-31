@@ -19,7 +19,10 @@ for (const profile of ['bcm2712', 'bcm2709']) {
       const broker = flows.find(n => n.id === input.broker);
       assert.equal(broker.broker, 'localhost');
       assert.equal(broker.clientid, 'nodered');
-      assert.equal(broker.protocolVersion, '4');
+      // MQTT.js 4.3.7 subscribes again after a restart of the broker only with MQTT 5. There a
+      // session ends with its connection unless an expiry is set; 4294967295 means never.
+      assert.equal(broker.protocolVersion, '5');
+      assert.equal(broker.sessionExpiry, '4294967295');
       assert.equal(broker.cleansession, false);
       assert.equal(broker.autoUnsubscribe, false, 'shutdown must retain the broker subscription');
     }
@@ -31,11 +34,7 @@ for (const profile of ['bcm2712', 'bcm2709']) {
     assert.equal(Number(options.max_queued_bytes), 16 * 1024 * 1024);
     assert.ok(Number(options.max_queued_messages) >= 60 * 6);
     assert.ok(Number(options.max_queued_bytes) >= 60 * 6 * 16 * 1024);
-  });
-  test(`${profile}: the broker keeps Node-RED's subscriptions over its own restart, without writing to the card`, () => {
-    const conf = fs.readFileSync(path.join(root, `conf/full_raspberrypi_bcm27xx_${profile}/files/etc/mosquitto/mosquitto.conf`), 'utf8');
-    const lines = conf.split('\n').filter(l => /^(persistence|autosave)/.test(l));
-    assert.deepEqual(lines, ['persistence true', 'persistence_location /tmp/', 'persistence_file osi-mosquitto.db', 'autosave_interval 60']);
+    assert.equal(options.persistence, 'false');
   });
 }
 
@@ -73,7 +72,7 @@ test('offline persistent session recovers 360 uplinks; replay inserts no second 
   const subscription = 'application/+/device/+/event/up';
   // -c retains the session when this first subscriber exits. SUBACK in its
   // debug output proves the broker registered the subscription before outage.
-  const subscribed = run(['exec',name,'mosquitto_sub','-h','localhost','-V','mqttv311','-i','nodered','-c','-q','1','-t',subscription,'-W','2','-d']);
+  const subscribed = run(['exec',name,'mosquitto_sub','-h','localhost','-V','mqttv5','-x','4294967295','-i','nodered','-c','-q','1','-t',subscription,'-W','2','-d']);
   assert.equal(subscribed.status,27,subscribed.stderr);
   assert.match(subscribed.stdout,/SUBACK/);
   const events = Array.from({length:360}, (_,fCnt) => ({
@@ -83,9 +82,9 @@ test('offline persistent session recovers 360 uplinks; replay inserts no second 
   }));
   // The first event is deliberately republished: MQTT QoS 1 is at-least-once.
   const sent = [...events,events[0]];
-  success(['exec','-i',name,'mosquitto_pub','-h','localhost','-V','mqttv311','-q','1','-t',topic,'-l'],
+  success(['exec','-i',name,'mosquitto_pub','-h','localhost','-V','mqttv5','-q','1','-t',topic,'-l'],
     {input:sent.map(event=>JSON.stringify(event)).join('\n')+'\n',maxBuffer:1024*1024});
-  const received = success(['exec',name,'mosquitto_sub','-h','localhost','-V','mqttv311','-i','nodered','-c','-q','1','-t',subscription,'-C','361','-W','10'],
+  const received = success(['exec',name,'mosquitto_sub','-h','localhost','-V','mqttv5','-x','4294967295','-i','nodered','-c','-q','1','-t',subscription,'-C','361','-W','10'],
     {maxBuffer:16*1024*1024}).trim().split('\n').map(line=>JSON.parse(line));
   assert.equal(received.length,361);
   assert.deepEqual(new Set(received.map(event=>event.deduplicationId)),new Set(events.map(event=>event.deduplicationId)));

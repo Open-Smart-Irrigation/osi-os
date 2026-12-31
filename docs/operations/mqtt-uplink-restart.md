@@ -2,7 +2,9 @@
 
 The local MQTT session queues uplinks while Node-RED is offline once both
 ChirpStack's integration publisher and the Node-RED subscriptions use QoS 1.
-The client id stays `nodered`, with MQTT 3.1.1 and `cleansession: false`.
+The client id stays `nodered`, with MQTT 5, `cleansession: false` and
+`sessionExpiry: 4294967295` (never). With an empty `sessionExpiry` an MQTT 5
+session ends with its connection, and nothing is queued.
 A QoS 2 subscription cannot upgrade a QoS 1 publication.
 
 The broker node also sets `autoUnsubscribe: false`. The image pins Node-RED
@@ -15,22 +17,17 @@ outage at six uplinks per second needs 360 slots; 360 envelopes of 16 KiB
 need less than 6 MiB. Other traffic on the same session also consumes this
 budget. Mosquitto drops subsequent messages when either queue limit is reached.
 
-The broker also saves its sessions to `/tmp/osi-mosquitto.db`, in RAM, every 60
-seconds and when it stops. Without that file a restart of the broker alone ends
-the storing of uplinks: MQTT.js 4.3.7 in Node-RED 3.1.15 connects again, but it
-does not repeat its subscriptions for a kept session over MQTT 3.1.1. It assumes
-that the broker still knows them. Orders still reach the valves, and no message
-says that data is missing. Restarting Node-RED, or a reboot, ends that state.
+`persistence false` retains the session and queue in memory while the broker
+runs. This covers a Node-RED-only restart. After a restart of the broker alone,
+Node-RED connects within about five seconds and subscribes again. That needs
+MQTT 5: over MQTT 3.1.1, MQTT.js 4.3.7 in Node-RED 3.1.15 does not repeat its
+subscriptions for a kept session, so no uplink was stored until Node-RED
+restarted, while orders still reached the valves.
 
-After a crash the broker returns to its last save. Reports that were queued at
-that moment can be delivered a second time; the keys below keep them from being
-stored twice. A crash within the first minute after the broker's start, before
-the first save, is not covered, and neither is power loss or a message
-acknowledged by the MQTT client immediately before Node-RED crashes before its
-database write commits. A durable application inbox would be a separate change.
-
-Routine `deploy.sh` updates do not replace the broker's file, so a gateway set
-up before 0.9.1 keeps the old behaviour.
+Not covered are uplinks that wait in the broker when it ends or arrive before
+Node-RED has subscribed again, power loss, and a message acknowledged by the
+MQTT client immediately before Node-RED crashes before its database write
+commits. A durable application inbox would be a separate change.
 
 ## Duplicate identity
 
