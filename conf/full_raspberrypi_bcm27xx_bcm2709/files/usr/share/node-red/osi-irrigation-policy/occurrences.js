@@ -123,4 +123,12 @@ function missedAuditBounds(lastTrustedTick, now) {
   return { from: effectiveFrom.toISOString(), to: to.toISOString() };
 }
 
-module.exports = { occurrencesBetween, resolveLocalDateTime, localParts, offsetMinutes, decisionWindow, missedAuditBounds };
+// Why nothing opens by itself on a valve on this local date: "Pause all
+// schedules" counts until Resume, "Skip today" on the date stored with it.
+function pauseReason(settings, localDate) {
+  const status = String(settings.scheduler_status || '').toUpperCase();
+  if (status === 'DEACTIVATED') return 'scheduler_paused';
+  return status === 'SKIP_TODAY' && String(settings.skip_today_date || '') === String(localDate) ? 'skip_today' : null;
+}
+
+module.exports = { pauseReason, occurrencesBetween, resolveLocalDateTime, localParts, offsetMinutes, decisionWindow, missedAuditBounds };

@@ -214,6 +214,83 @@ for (const profile of PROFILES) for (const metric of ['SWT_1', 'DENDRO']) {
     }
   });
 
+  // "Pause all schedules" and "Skip today" are pressed on a valve. The page says
+  // so at once, the check at 06:00 and the one made up until 08:00 follow it.
+  const press = (status, day = null, valve = 'A840410000000001') => (db) => db.prepare(`INSERT INTO valve_settings(device_eui,scheduler_status,skip_today_date)
+    VALUES(?,?,?) ON CONFLICT(device_eui) DO UPDATE SET scheduler_status=excluded.scheduler_status, skip_today_date=excluded.skip_today_date`).run(valve, status, day);
+  const pressed = (...args) => { const db = farm(metric, null); press(...args)(db); return db; };
+  const makeUp = { now: NOW + 40 * 60000, makeUpSince: iso(NOW - 21 * HOUR) };
+
+  for (const [what, when] of [['the check at 06:00', {}], ['a make-up check', makeUp]]) {
+    for (const [status, day, reason] of [['DEACTIVATED', null, 'scheduler_paused'], ['SKIP_TODAY', '2026-07-01', 'skip_today']]) {
+      test(name(`${what} does not water after ${status}, the record says why`), async () => {
+        const out = await check(profile, { metric, db: pressed(status, day), ...when });
+        assert.deepEqual([out.watered, out.last, out.reason, out.log.error], [false, null, reason, []]);
+        const [event, ...more] = out.db.prepare('SELECT * FROM irrigation_events').all();
+        assert.equal(more.length, 0);
+        assert.deepEqual([event.user_id, event.irrigation_zone_id, event.action, event.threshold_kpa, event.valve_deveui], [1, 2, 'SKIP', 30, 'A840410000000001']);
+        assert.deepEqual([JSON.parse(event.payload_json).action, JSON.parse(event.payload_json).reason], ['SKIP', reason]);
+        assert.match(out.log.warn.join(), new RegExp('zone 2 not watered.*A840410000000001.*' + reason));
+      });
+    }
+
+    test(name(`${what} waters with an active valve, or after the day of "Skip today"`), async () => {
+      for (const db of [pressed('ACTIVE'), pressed('SKIP_TODAY', '2026-06-30')]) {
+        const out = await check(profile, { metric, db, ...when });
+        assert.deepEqual([out.watered, out.log], [true, { warn: [], error: [] }]);
+      }
+    });
+  }
+
+  test(name('"Skip today" is a day in the time zone of the valve'), async () => {
+    for (const [day, waters] of [['2026-07-01', true], ['2026-07-02', false]]) { // 06:00 on 2 July in Tokyo
+      for (const [zone, gateway] of [['Asia/Tokyo', 'UTC'], ['', 'Asia/Tokyo']]) {
+        const db = pressed('SKIP_TODAY', day);
+        db.prepare('UPDATE irrigation_zones SET timezone=?').run(zone);
+        db.prepare("INSERT OR REPLACE INTO app_settings(key,value) VALUES('gateway_timezone',?)").run(gateway);
+        assert.equal((await check(profile, { metric, db, now: Date.parse('2026-07-01T21:00:00Z') })).watered, waters, day + zone);
+      }
+    }
+    const db = pressed('SKIP_TODAY', '2026-06-30');
+    db.exec("UPDATE irrigation_zones SET timezone='Europe/Zurich '"); // unreadable, counts as UTC on the page as well
+    assert.equal((await check(profile, { metric, db })).watered, true);
+  });
+
+  test(name('a pause or a resume during the check still counts'), async () => {
+    assert.equal((await check(profile, { metric, during: press('DEACTIVATED') })).reason, 'scheduler_paused');
+    assert.equal((await check(profile, { metric, db: pressed('DEACTIVATED'), during: press('ACTIVE') })).watered, true);
+  });
+
+  test(name('of two valves in a zone only the first one counts, and the second never takes its place'), async () => {
+    for (const [valve, waters] of [['A840410000000003', true], ['A840410000000001', false]]) {
+      const db = farm(metric, null);
+      db.exec(`INSERT INTO devices(deveui,name,type_id,user_id,irrigation_zone_id,created_at,updated_at)
+        VALUES('A840410000000003','Second','STREGA_VALVE',1,2,'2026-02-01','2026-02-01')`);
+      press('DEACTIVATED', null, valve)(db);
+      const out = await check(profile, { metric, db });
+      assert.deepEqual([out.watered, out.reason === 'scheduler_paused'], [waters, !waters], valve);
+    }
+  });
+
+  test(name('a watering that fell into a pause is not made up after "Resume", the next morning waters'), async () => {
+    const mod = started(profile), db = pressed('DEACTIVATED');
+    assert.equal((await check(profile, { metric, db, mod })).reason, 'scheduler_paused');
+    db.prepare('UPDATE irrigation_events SET created_at=?').run('2026-07-01 06:00:00');
+    press('ACTIVE')(db);
+    const late = await check(profile, { metric, db, mod, ...makeUp });
+    assert.deepEqual([late.watered, late.last], [false, null]);
+    assert.match(late.log.warn[0], /zone 2 not watered.*paused/);
+    for (const other of ['2026-06-30 09:00:00', '2026-07-03 06:00:00']) { // another time zone the day before, a clock that was ahead
+      const db2 = pressed('DEACTIVATED');
+      await check(profile, { metric, db: db2 });
+      db2.prepare('UPDATE irrigation_events SET created_at=?').run(other);
+      press('ACTIVE')(db2);
+      assert.equal((await check(profile, { metric, db: db2, ...makeUp })).watered, true, other);
+    }
+    const morning = NOW + 24 * HOUR;
+    assert.equal((await check(profile, { metric, db, mod, now: morning + 40 * 60000, makeUpSince: iso(morning - 21 * HOUR) })).watered, true);
+  });
+
   test(name('watering by the saved time leaves one log line'), async () => {
     const out = await check(profile, { metric, trusted: false });
     assert.equal(out.watered, true, 'no internet does not stop the watering');
