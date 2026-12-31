@@ -1048,8 +1048,16 @@ async function queueSnapshot({ db, deviceEui, appId, pushes, build, flushQueue, 
   let flushed = false;
   let flushResult = null;
   const pending = await dispatch.hasBlockingObservation(db, eui);
-  if (!pending) {
-    if (transport && flushQueue !== null) {
+  // A Close can outlive its observation row. Append behind it or an unreadable queue.
+  const reader = transport || flushQueue;
+  let items;
+  if (!pending && reader && flushQueue !== null) {
+    try { items = await (reader.getDeviceQueue || reader.getQueue)?.call(reader, eui); }
+    catch (e) { warn && warn('[valve-control] queue read failed before plan push: ' + (e && e.message || e)); }
+    if (transport && !dispatch.readableQueue(items)) flushResult = { ok: false, phase: 'UNKNOWN' };
+  }
+  if (dispatch.readableQueue(items) && !items.map(dispatch.queueFrame).some(f => f.port === 1 && f.hex === '30')) {
+    if (transport) {
       flushResult = await dispatch.flushValveQueue({ db, deviceEui: eui, reason: 'plan_push', transport, now });
       flushed = Boolean(flushResult && flushResult.ok);
       // R3-M2: an uncertain flush may still have removed a queued clock sync: re-arm it too (the

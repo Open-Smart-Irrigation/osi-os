@@ -658,3 +658,53 @@ test('a cloud partial opening naming fPort 2 still goes out on fPort 27', async 
 test('a cloud flushing naming fPort 2 still goes out on fPort 28', async () => {
   await assertPortPinned(742, 'SET_STREGA_FLUSHING', { returnPosition: 'OPEN', percentage: 40, fPort: 2 }, { fPort: 28, bytes: [0x31, 40] });
 });
+
+const H = require('./lib/valve-equivalence-harness');
+for (const change of ['resend', 'pause']) {
+  test(change + ' keeps an unfetched Close after 70 silent minutes', async (t) => {
+    await H.runSequence(t, { start: H.candidate() }, {}, async (g) => {
+      await g.open(240);
+      await g.uplink();
+      g.wait(H.MINUTE);
+      await g.uplink();
+      await g.close();
+      g.wait(70 * H.MINUTE);
+      await g.ticks();
+      const { db, valveControl } = g.gateway();
+      assert.equal(await valveControl.hasBlockingObservation(db, H.EUI), false);
+      const push = valveControl.push;
+      await valveControl.store.insertSchedule(db, { schedule_uuid: 'weekly', device_eui: H.EUI, kind: 'WEEKLY',
+        weekdays_mask: 2, start_time: '06:00', duration_minutes: 10, timezone: 'UTC', enabled: 1 });
+      const options = { db, deviceEui: H.EUI, transport: g.gateway().client(), now: new Date() };
+      const plan = change === 'resend' ? await push.compileAndQueue({ ...options, force: true })
+        : await push.setSchedulerStatus({ ...options, status: 'DEACTIVATED' });
+      g.wait(push.SNAPSHOT_DEBOUNCE_MS);
+      await push.emitPendingSnapshots({ ...options, now: new Date() });
+      assert.ok(plan.rows.length > 1);
+      assert.deepEqual(g.world.orderedQueue().map(H.frameText), ['1:30', ...plan.rows.map(r => r.fport + ':' + r.payload_hex)]);
+    });
+  });
+}
+
+for (const mode of ['transport', 'callback']) {
+  test(mode + ' flushes only a readable queue without a plain Close', async (t) => {
+    await H.runSequence(t, { start: H.candidate() }, {}, async (g) => {
+      const { db, valveControl } = g.gateway();
+      const close = { fPort: 1, bytes_hex: '30' };
+      const other = [{ fPort: 2, bytes_hex: '30' }, { fPort: 1, bytes_hex: '3000' }];
+      let flushes = 0;
+      const flush = async () => { flushes++; };
+      const compile = (getQueue) => valveControl.push.compileAndQueue({ db, deviceEui: H.EUI,
+        ...(mode === 'transport' ? { transport: { getQueue, flushDeviceQueue: flush } } : { flushQueue: Object.assign(flush, { getQueue }) }) });
+      await compile(async () => [...other, close]);
+      await compile(async () => [{}]);
+      if (mode === 'callback') await compile(undefined);
+      else await valveControl.push.compileAndQueue({ db, deviceEui: H.EUI, flushQueue: null,
+        transport: { getDeviceQueue: async () => [], flushDeviceQueue: flush } });
+      await compile(async () => { throw new Error('unavailable'); });
+      assert.equal(flushes, 0);
+      await compile(async () => other);
+      assert.equal(flushes, 1);
+    });
+  });
+}
