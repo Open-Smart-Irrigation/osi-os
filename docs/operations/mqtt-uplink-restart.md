@@ -15,11 +15,22 @@ outage at six uplinks per second needs 360 slots; 360 envelopes of 16 KiB
 need less than 6 MiB. Other traffic on the same session also consumes this
 budget. Mosquitto drops subsequent messages when either queue limit is reached.
 
-`persistence false` retains the session and queue in memory while the broker
-runs. This covers a Node-RED-only restart. It does not cover broker restart,
-power loss, or a message acknowledged by the MQTT client immediately before
-Node-RED crashes before its database write commits. A durable application inbox
-would be a separate change.
+The broker also saves its sessions to `/tmp/osi-mosquitto.db`, in RAM, every 60
+seconds and when it stops. Without that file a restart of the broker alone ends
+the storing of uplinks: MQTT.js 4.3.7 in Node-RED 3.1.15 connects again, but it
+does not repeat its subscriptions for a kept session over MQTT 3.1.1. It assumes
+that the broker still knows them. Orders still reach the valves, and no message
+says that data is missing. Restarting Node-RED, or a reboot, ends that state.
+
+After a crash the broker returns to its last save. Reports that were queued at
+that moment can be delivered a second time; the keys below keep them from being
+stored twice. A crash within the first minute after the broker's start, before
+the first save, is not covered, and neither is power loss or a message
+acknowledged by the MQTT client immediately before Node-RED crashes before its
+database write commits. A durable application inbox would be a separate change.
+
+Routine `deploy.sh` updates do not replace the broker's file, so a gateway set
+up before 0.9.1 keeps the old behaviour.
 
 ## Duplicate identity
 

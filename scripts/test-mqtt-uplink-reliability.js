@@ -31,7 +31,11 @@ for (const profile of ['bcm2712', 'bcm2709']) {
     assert.equal(Number(options.max_queued_bytes), 16 * 1024 * 1024);
     assert.ok(Number(options.max_queued_messages) >= 60 * 6);
     assert.ok(Number(options.max_queued_bytes) >= 60 * 6 * 16 * 1024);
-    assert.equal(options.persistence, 'false');
+  });
+  test(`${profile}: the broker keeps Node-RED's subscriptions over its own restart, without writing to the card`, () => {
+    const conf = fs.readFileSync(path.join(root, `conf/full_raspberrypi_bcm27xx_${profile}/files/etc/mosquitto/mosquitto.conf`), 'utf8');
+    const lines = conf.split('\n').filter(l => /^(persistence|autosave)/.test(l));
+    assert.deepEqual(lines, ['persistence true', 'persistence_location /tmp/', 'persistence_file osi-mosquitto.db', 'autosave_interval 60']);
   });
 }
 
