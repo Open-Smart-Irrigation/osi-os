@@ -48,6 +48,7 @@ repo (`scripts/`, `.github/workflows/`) plus `AGENTS.md`.
 | Function-node parse | `node scripts/verify-flows-fn-parse.js` | Ends `verify-flows-fn-parse: OK`, exit 0. Required for any flows.json function-node edit. |
 | STREGA Gen1 decoder | `node scripts/verify-strega-gen1.js` | Exit 0. |
 | Aqua-Scope LoRain decoder | `node scripts/verify-lorain-codec.js` | Exit 0. |
+| Tektelic KIWI/CLOVER decoder | `node scripts/verify-tektelic-agriculture-codec.js` | Exit 0. |
 | SENSECAP S2120 decoder | `node scripts/verify-s2120-codec.js` | Exit 0. |
 | Codec robustness | `node scripts/verify-codec-robustness.js` | Exit 0. |
 | Communication contract | `node scripts/verify-communication-contract.js` | Exit 0. |
@@ -84,8 +85,8 @@ repo (`scripts/`, `.github/workflows/`) plus `AGENTS.md`.
 
 ## Base ref for a stacked branch
 
-`AGENTS.md` keeps the one-line rule; this section holds the long form that
-moved out of it on 2026-10-22 and carries the same authority.
+Moved out of `AGENTS.md` on 2026-10-22 (long form) and 2026-12-31 (short rule);
+it carries the same authority.
 
 `scripts/verify-flows-size-ratchet.js`, `scripts/verify-no-stray-ddl.js`, and
 `scripts/verify-migrations.js` each compare HEAD against a base ref that

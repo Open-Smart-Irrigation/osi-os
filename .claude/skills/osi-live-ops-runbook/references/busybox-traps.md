@@ -12,8 +12,7 @@ alone):
   doesn't, or bashisms in any one-liner you paste onto the Pi. Stick to POSIX `sh`/
   `ash` syntax, as `deploy.sh` itself does (`#!/bin/sh`, `set -eu`).
 - **Case conversion:** use `tr 'abcdef' 'ABCDEF'`, not `tr '[:lower:]' '[:upper:]'`
-  — the POSIX character-class form is unreliable on this image. This is also called
-  out in `AGENTS.md` under "Conventions".
+  — the POSIX character-class form is unreliable on this image.
 - **`localhost` resolves to IPv6 `::1` first** under the minimal `wget`/resolver on
   this image, which often has nothing listening on `::1` (operator report; this
   repo has not re-tested it on a current image). Always target `127.0.0.1`

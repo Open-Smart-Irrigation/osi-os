@@ -1,7 +1,7 @@
 # Cross-harness skill discovery and process parity
 
 How the project skills reach each supported agent harness. This moved out of
-`AGENTS.md` on 2026-10-22; `AGENTS.md` keeps a short summary and the rule to
+`AGENTS.md` on 2026-10-22; `AGENTS.md` keeps the rule to
 read this page before changing the skill layout. This page carries the same
 authority as `AGENTS.md`.
 
@@ -16,8 +16,8 @@ Because OpenCode scans both roots and they alias to the same files, it logs one
 `duplicate skill name` warning per skill at startup. The warning is cosmetic:
 the skill still loads, keyed by its frontmatter `name`. OpenCode exposes no
 config to disable a scan root, so deduping symlinked roots is an OpenCode-side
-fix, not ours. Keep the single symlink; a second real copy to silence the
-warning would drift from the first.
+fix, not ours. Keep the single symlink; never add a second real copy.
+It would drift from the first.
 
 Process discipline comes from `docs/engineering-playbook.md` §2 (standard and
 risk-class loops). On the maintainer workstation, user-level workflow skills

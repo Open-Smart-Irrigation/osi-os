@@ -196,6 +196,9 @@ catch (e) {
 }
 ```
 
+New function code must not swallow errors silently. That includes a `catch` that
+is not empty but reports nothing; the script below does not find those.
+
 Run `node scripts/verify-no-new-silent-catch.js` before committing. It ratchets
 maintained flow nodes, so a newly-added or worsened silent catch is a real
 failure even when the flow still imports.

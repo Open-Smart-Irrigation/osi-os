@@ -38,7 +38,8 @@ the gate reads the file from the base ref, so a PR cannot grant itself growth.
 The entry lets its listed nodes grow for 14 days; other code cannot use that
 room. From day 14 every run fails until the per-profile total is back at or
 below the entry's `payback_total`, and the entry cannot be deleted before then,
-so plan the extraction when you file the exception. Payback is measured on the
+so plan the extraction when you file the exception and finish it within the 14
+days. Payback is measured on the
 total, so a second fix filed while an earlier entry is outstanding is due by the
 earlier date, and a new entry cannot be added until expired ones are deleted.
 Size counts a node's On Start and On Stop code too.
@@ -207,5 +208,5 @@ The script is in `references/function-node-conventions.md`.
 
 - `references/edit-script.md`: Read when writing the one-shot edit script: expected roundtrip output and the complete skeleton. Sections: "Expected roundtrip-check output"; "Complete script skeleton".
 - `references/function-node-conventions.md`: Read before writing or changing a function node: `libs`, `osiLib.require`, `global.get`, DB handles, try/catch scoping, auth blocks, node ids, placement. Sections: "Function-node conventions (verified against real nodes in this repo)"; "npm modules: bind via `libs`, not `functionExternalModules` alone"; "In-repo seam modules: bind `osiLib`, load with `osiLib.require()`"; "Guarded shared-module locals: `global.get(...)`, not `libs`"; "Every opened DB handle must be closed"; "Function nodes must never crash the flow"; "Empty catches are ratcheted"; "Authenticated HTTP endpoints"; "No ad hoc DDL in flows.json"; "Placement: additive over teeing".
-- `references/guards-and-parity.md`: Read when a guard fails or to see what `test-flows-wiring.js`, profile parity and the MQTT topic check enforce. Sections: "Guard tests: `scripts/test-flows-wiring.js`"; "Profile parity"; "MQTT IN topic rule".
+- `references/guards-and-parity.md`: Read before changing an MQTT IN node or how uplinks reach a decoder, when a guard fails, or to see what `test-flows-wiring.js`, profile parity and the MQTT topic check enforce. Sections: "Guard tests: `scripts/test-flows-wiring.js`"; "Profile parity"; "MQTT IN topic rule".
 - `references/pitfalls-and-maintenance.md`: Read when a flow edit misbehaves, or to re-verify this skill against the repo. Sections: "Common mistakes"; "Provenance and maintenance".
