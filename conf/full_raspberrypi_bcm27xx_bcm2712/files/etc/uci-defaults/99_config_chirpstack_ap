@@ -69,7 +69,7 @@ osi_ap_apply dhcp \
 osi_ap_apply network \
     network.wwan=interface \
     network.wwan.proto=static \
-    network.wwan.ipaddr=192.168.0.1 \
+    network.wwan.ipaddr=192.168.73.1 \
     network.wwan.netmask=255.255.255.0
 
 # A retry after a partial run must not list wwan twice.

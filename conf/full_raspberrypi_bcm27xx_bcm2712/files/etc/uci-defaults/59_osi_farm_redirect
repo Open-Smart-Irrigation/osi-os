@@ -1,0 +1,3 @@
+# nginx-util ships /etc/config/nginx. Commit before 60_nginx-luci-support starts nginx.
+[ "$(uci -q get nginx._redirect2ssl.return)" = '302 https://$host$request_uri' ] || exit 0
+uci set 'nginx._redirect2ssl.return=302 http://$host:1880/gui/' && uci commit nginx
