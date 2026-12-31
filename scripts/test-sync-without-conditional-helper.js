@@ -88,6 +88,13 @@ for (const name of ['bcm2712', 'bcm2709']) {
     const p = profile(name);
     const db = fixture();
     const rt = runtime(p);
+    db.raw.exec(`
+      UPDATE sync_link_state SET linked=0;
+      INSERT INTO irrigation_events(user_id, irrigation_zone_id, action, created_at)
+      VALUES(1, 1, 'OPEN', '2026-10-19 23:59:59.125');
+      UPDATE sync_link_state SET linked=1;
+    `);
+    assert.equal(db.raw.prepare("SELECT COUNT(*) AS n FROM sync_outbox WHERE op='IRRIGATION_EVENT_APPENDED'").get().n, 0);
     const calls = [];
     const cloud = { requestJsonIpv4: async (request) => {
       calls.push(request);
@@ -134,6 +141,9 @@ for (const name of ['bcm2712', 'bcm2709']) {
     const urls = calls.map((request) => request.url);
     assert.ok(urls.some((url) => /\/api\/v1\/sync\/edge\/bootstrap$/.test(url)), 'force sync bootstraps on the legacy route');
     assert.equal(urls.some((url) => /conditional-irrigation-v1/.test(url)), false, 'no guarded conditional endpoint');
+    const forcedPayload = calls.find(request => request.url.endsWith('/bootstrap')).payload;
+    assert.deepEqual([built.payload, forcedPayload].map(payload => payload.irrigationEvents[0].occurred_at),
+      ['2026-10-19T23:59:59.125Z', '2026-10-19T23:59:59.125Z'], 'both paths preserve pre-link watering time');
     assert.equal(rt.errors.length, 0, rt.errors.join('\n'));
   });
 }
