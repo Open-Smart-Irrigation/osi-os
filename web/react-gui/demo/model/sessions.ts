@@ -125,6 +125,7 @@ export function unlinkLocalAccount(state: DemoSessionState): void {
 export function syncSummary(state: DemoSessionState): SyncStateSummary {
   return {
     pendingOutboxCount: state.pendingOutboxCount,
+    pendingOutboxOldestAt: null,
     rejectedOutboxCount: state.rejectedOutboxCount,
     rejectedLast24h: 0,
     lastRejection: null,
