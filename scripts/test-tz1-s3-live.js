@@ -129,7 +129,7 @@ const cases = {
     await live.redeploy('nodes');
     await live.clock.advance(200);
     await live.check(at('07-02T06:00'));
-    assert.deepEqual(live.state.evaluations, [at('07-02T06:00')]);
+    assert.deepEqual(live.state.evaluations, ['2026-07-01T06:30:05.100Z', at('07-02T06:00')], 'made up 30 minutes after the start');
   }],
 
   T3_FLOW_STOP_TEARS_DOWN_AND_START_ARMS_AGAIN: [MORNING, async (live) => {
@@ -289,7 +289,104 @@ const cases = {
     assert.equal(live.state.commands.length, 0);
     assert.equal(live.triggered(1), '2026-07-02T03:00:00.000Z');
   }],
+
+  // ── The make-up check until 08:00 ─────────────────────────────────────────
+  // The watering of one zone could not be saved at 06:00. It gets one second
+  // try, and the zone that was watered gets no second watering. The three days
+  // that the clock was corrected before do not make yesterday's watering count.
+  MAKE_UP_AFTER_A_FAILED_SAVE: [{ now: '2026-06-28T04:00:00Z', zones: [1, 2] }, async (live) => {
+    live.clock.set(at('07-01T05:00'));
+    for (const id of [1, 2]) live.opened(id, at('06-30T06:00'), 1200, at('06-30T06:20'));
+    live.io.failSaves = 1;
+    await live.check(at('07-01T06:00'));
+    assert.equal(live.state.commands.length, 1);
+    assert.equal(live.state.errors.length, 1);
+    assert.match(live.state.errors[0], /not watered, the watering could not be saved/);
+    const failed = [1, 2].filter((id) => live.triggered(id) === null);
+    assert.equal(failed.length, 1);
+    await live.clock.advanceTo(at('07-01T06:25'));
+    live.reading(at('07-01T06:24'));
+    await live.clock.advanceTo(at('07-01T12:00'));
+    const [, made, ...rest] = live.state.evaluations;
+    assert.deepEqual([made > at('07-01T06:30'), made < at('07-01T06:33'), rest], [true, true, []], made);
+    assert.equal(live.state.commands.length, 2);
+    assert.equal(live.triggered(failed[0]), made);
+    assert.equal(live.triggered(3 - failed[0]), at('07-01T06:00'));
+    assert.equal(live.state.errors.length, 1);
+  }],
+
+  MAKE_UP_AFTER_A_FAILED_SAVE_TRIES_ONCE: [MORNING, async (live) => {
+    live.io.failSaves = 2;
+    await live.check(at('07-01T06:00'));
+    live.reading(at('07-01T06:00'));
+    await live.clock.advanceTo(at('07-01T12:00'));
+    assert.deepEqual([live.state.evaluations.length, live.state.commands.length, live.state.errors.length], [2, 0, 2]);
+    await live.check(at('07-02T06:00'));
+    assert.equal(live.state.commands.length, 1, 'the next day is an ordinary check');
+  }],
+
+  // Zone 1 was watered at 06:00, zone 2 was wet and has become dry since.
+  MAKE_UP_AFTER_A_RESTART_AT_0650: [{ ...MORNING, zones: [1, 2] }, async (live) => {
+    live.reading(at('07-01T05:50'), 50, [1]);
+    live.reading(at('07-01T05:50'), 10, [2]);
+    await live.clock.advanceTo(at('07-01T06:50'));
+    assert.deepEqual([live.triggered(1), live.triggered(2)], [at('07-01T06:00'), null]);
+    await live.redeploy('full');
+    live.reading(at('07-01T07:00'));
+    await live.clock.advanceTo(at('07-01T12:00'));
+    const made = live.state.evaluations[1];
+    assert.deepEqual([live.state.evaluations.length, made.slice(11, 16)], [2, '07:20']);
+    assert.equal(live.state.commands.length, 2);
+    assert.deepEqual([live.triggered(1), live.triggered(2)], [at('07-01T06:00'), made]);
+    assert.deepEqual(live.state.errors, []);
+  }],
 };
+
+// [name, start, clock at the correction, corrected to, internet time, made up]
+for (const [name, start, wrong, right, internet, madeUp] of [
+  ['WITH_POWER_BACK_AT_0630', '06:30', null, null, true, '07:00'],
+  ['WITHOUT_INTERNET', '06:30', null, null, false, '07:00'],
+  ['NOT_AFTER_0800', '03:40', '05:40', '07:40', false, null],
+]) {
+  cases['MAKE_UP_' + name] = [{ now: `2026-07-01T${start}:00Z` }, async (live) => {
+    if (internet) live.confirmClock();
+    if (wrong) {
+      await live.clock.advanceTo(at('07-01T' + wrong));
+      live.clock.set(at('07-01T' + right));
+    }
+    live.reading(at('07-01T' + (madeUp || '07:59')));
+    await live.clock.advanceTo(at('07-01T12:00'));
+    assert.deepEqual(live.state.evaluations.map((when) => when.slice(11, 16)), madeUp ? [madeUp] : []);
+    assert.equal(live.state.commands.length, madeUp ? 1 : 0);
+    assert.equal(live.triggered(1), madeUp ? live.state.evaluations[0] : null);
+    assert.equal(live.state.warnings.filter((w) => w.includes('waters by the saved time')).length, madeUp && !internet ? 1 : 0);
+    assert.deepEqual(live.state.errors, []);
+  }];
+}
+
+// Power back at 05:40 with the clock one hour behind, corrected at 06:10.
+// Someone opened the valve of zone 1 at 06:05, stored as 05:05. Zone 2 had its
+// last opening the day before. A restart after that must not lose it.
+for (const [name, restart, madeUp] of [['', null, '06:4'], ['_BEFORE_A_RESTART', '06:15', '06:45']]) {
+  cases['MAKE_UP_LEAVES_OUT_A_VALVE_OPENED_AT_0605' + name] = [{ now: '2026-07-01T04:40:00Z', zones: [1, 2] }, async (live) => {
+    live.opened(2, at('06-30T08:00'), 1200, at('06-30T08:20'));
+    await live.clock.advanceTo(at('07-01T05:10'));
+    live.opened(1, at('07-01T05:05'));
+    live.clock.set(at('07-01T06:10'));
+    if (restart) {
+      await live.clock.advanceTo(at('07-01T' + restart));
+      await live.redeploy('full');
+    }
+    await live.clock.advanceTo(at('07-01T06:35'));
+    live.reading(at('07-01T06:34'));
+    await live.clock.advanceTo(at('07-01T12:00'));
+    assert.deepEqual(live.state.evaluations.map((when) => when.slice(11, 11 + madeUp.length)), [madeUp]);
+    assert.equal(live.state.commands.length, 1);
+    assert.deepEqual([live.triggered(1), live.triggered(2)], [null, live.state.evaluations[0]]);
+    assert.equal(live.state.warnings.filter((w) => /zone 1 not watered.*the valve was opened after 2026-06-30T09:00/.test(w)).length, 1);
+    assert.deepEqual(live.state.errors, []);
+  }];
+}
 
 // The shipped flows themselves: one inject changed, identically in both profiles.
 function shippedShape() {

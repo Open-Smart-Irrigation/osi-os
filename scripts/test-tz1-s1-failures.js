@@ -147,6 +147,7 @@ run(__filename, {}, (test) => {
     await throwingPass(rig, () => patch(rig.RED.nodes, 'getNode', () => { throw new Error('synthetic fire failure'); }));
     assert.equal(rig.state.errors.length, 1);
     assert.match(rig.state.errors[0], /synthetic fire failure/);
+    assert.deepEqual(rig.madeUp(), ['2026-07-01T06:01:30.000Z'], 'the check was not sent, so it is made up');
   });
 
   test('T10C_THROW_IN_SEND', async (rig, patch) => {

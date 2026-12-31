@@ -65,6 +65,10 @@ const controls = [
   ['#890 no retry before the overlap guard', 'clock', '^CLOCK_FAILED_REARM_RUNS_ON_TIME_WITH_A_HELD', ['(_task ? clockCorrected(_clock) : _rearm)', '(_task && clockCorrected(_clock))']],
   ['#890 two attempts in one poll', 'clock', '^CLOCK_FAILED_REARM_RUNS_ON_TIME_WITH_NO_HELD', ['    if (!_task) return;\n', '']],
   ['#890 lose the first-check flag', 'clock', '^CLOCK_SKIPPED_FIRST_CHECK', ['_firstAt    = next;\n  _writeRetry = { zone: _zone, firstAt: next };', '']],
+  ['make up without 30 steady minutes', 'clock', '^MAKE_UP_', ['MAKE_UP_STEADY_MS = 30 * 60000;', 'MAKE_UP_STEADY_MS = 0;']],
+  ['make up after 08:00', 'clock', '^MAKE_UP_', ['MAKE_UP_UNTIL_MS  = 2 * 3600000;', 'MAKE_UP_UNTIL_MS  = 3 * 3600000;']],
+  ['make up a check that ran', 'clock', '^MAKE_UP_NOT_AFTER', ['if (_ranFor >= due && _saveFailedAt === null) return;', '']],
+  ['look back 21 hours after a long power cut', 'clock', '^MAKE_UP_POWER_BACK_AFTER_THREE', ['Math.max(MAKE_UP_OPENED_MS, _clockGainMs)', 'MAKE_UP_OPENED_MS']],
   ['#890 flag a repeated first check', 'clock', '^CLOCK_BACK_OVER_A_FIRST', ['if (first) _firstAt = null;', '']],
 ];
 

@@ -51,6 +51,7 @@ run(__filename, {}, (test) => {
           await to(rig, '2026-07-03T06:00:05Z');
           const expected = [day(1), day(2), day(3)].filter((s) => s >= next);
           assert.deepEqual(rig.times().slice(before), expected);
+          assert.deepEqual(rig.madeUp(), corrected === '06:00' ? ['2026-07-01T06:30:30.000Z'] : []);
           assert.equal(corrections(rig).length, 1, 'one correction, not one per poll');
           assert.equal(rig.counts.starts, 2);
           assert.equal(rig.db.writes.length, 0);
@@ -131,6 +132,7 @@ run(__filename, {}, (test) => {
       assert.equal(rig.nextRun(), day(2));
       await to(rig, '2026-07-02T06:00:05Z');
       assert.deepEqual(rig.times(), [day(2)]);
+      assert.deepEqual(rig.madeUp(), [ms > 0 ? '2026-07-01T06:30:40.000Z' : '2026-07-01T06:30:20.000Z']);
       sibling.stop();
     });
   }
@@ -209,6 +211,7 @@ run(__filename, {}, (test) => {
     assert.equal(rig.nextRun(), day(2));
     await to(rig, '2026-07-02T06:00:05Z');
     assert.deepEqual(rig.times(), [day(2)]);
+    assert.deepEqual(rig.madeUp(), ['2026-07-01T06:30:09.999Z']);
     assert.deepEqual(rig.state.errors, []);
   });
 
@@ -290,6 +293,52 @@ run(__filename, {}, (test) => {
     assert.equal(rig.nextRun(), day(2));
   });
 
+  // ── The make-up check until 08:00 ──────────────────────────────────────────
+  // The next poll, up to a minute later, finds a correction; from there it is 30 minutes.
+  // [name, clock at the start, clock at the correction, corrected to, made up, no opening since]
+  const yesterday = '2026-06-30T09:00:00.000Z';
+  for (const [name, start, wrong, right, madeUp, since] of [
+    ['POWER_BACK_0540_ONE_HOUR_BEHIND_CORRECTED_0610', '04:40', '05:10', '06:10', '2026-07-01T06:41:00.000Z', yesterday],
+    ['POWER_BACK_AFTER_THREE_DAYS_CORRECTED_0610', '2026-06-28T04:40:00Z', '2026-06-28T05:10:00Z', '06:10', '2026-07-01T06:41:00.000Z', '2026-06-28T05:00:00.000Z'],
+    ['CORRECTED_0728', '05:40', '05:50', '07:28', '2026-07-01T07:59:00.000Z', yesterday],
+    ['CORRECTED_0729_IS_TOO_LATE', '05:40', '05:50', '07:29', null],
+    ['CORRECTED_0740_IS_TOO_LATE', '03:40', '05:40', '07:40', null],
+    ['CORRECTED_BACK_TO_0610', '08:00', '08:10', '06:10', '2026-07-01T06:41:00.000Z', yesterday],
+    ['POWER_BACK_0630', '06:30', null, null, '2026-07-01T07:00:00.000Z', yesterday],
+    ['RESTART_0730_IS_TOO_LATE', '07:30', null, null, null],
+  ]) {
+    test(`MAKE_UP_${name}`, async (rig) => {
+      const clock = (time) => (time.length > 5 ? time : day(1, time));
+      await boot(rig, clock(start));
+      if (wrong) {
+        await to(rig, clock(wrong));
+        rig.clock.set(day(1, right));
+      }
+      await to(rig, '2026-07-02T06:00:05Z');
+      assert.deepEqual(rig.madeUp(), madeUp ? [madeUp] : []);
+      assert.deepEqual(rig.state.checks.filter((c) => c.since).map((c) => c.since), madeUp ? [since] : []);
+      assert.equal(rig.state.logs.filter((l) => l.includes('is made up now')).length, madeUp ? 1 : 0);
+      assert.deepEqual(rig.times(), [day(2)]);
+      assert.deepEqual(rig.state.errors, []);
+    });
+  }
+
+  test('MAKE_UP_WAITS_FOR_30_MINUTES_WITHOUT_A_CORRECTION', async (rig) => {
+    await boot(rig, day(1, '05:50'));
+    rig.clock.set(day(1, '06:05'));
+    await rig.clock.advance(20 * 60000);
+    step(rig, 60000);
+    await to(rig, day(1, '12:00'));
+    assert.deepEqual(rig.madeUp(), ['2026-07-01T06:57:00.000Z']);
+  });
+
+  test('MAKE_UP_NOT_AFTER_A_CHECK_IN_THE_MINUTE_OF_A_POLL', async (rig) => {
+    await boot(rig, day(1, '05:00'));
+    await to(rig, '2026-07-03T12:00:00Z');
+    assert.deepEqual(rig.times(), [day(1), day(2), day(3)]);
+    assert.deepEqual(rig.madeUp(), []);
+  });
+
   // ── Zone edits ─────────────────────────────────────────────────────────────
   test('CLOCK_PENDING_ZONE_EDIT_WAITS_FOR_THE_NEXT_CHECK_THAT_RUNS', async (rig) => {
     await boot(rig, day(1, '01:00'), { zone: 'Europe/Zurich' });
@@ -337,6 +386,7 @@ run(__filename, {}, (test) => {
       await to(rig, '2026-07-03T00:30:05Z');
       assert.deepEqual(rig.times(), [day(2, '00:30'), day(3, '00:30')]);
       assert.deepEqual(flagged(rig), [day(2, '00:30')]);
+      assert.deepEqual(rig.madeUp(), name === 'AT_THE_SEND' ? ['2026-07-01T01:00:40.000Z'] : []);
     });
   }
 
@@ -366,6 +416,7 @@ run(__filename, {}, (test) => {
       await to(rig, Date.parse(next) + 5000);
       assert.deepEqual(rig.times(), [next]);
       assert.deepEqual(flagged(rig), []);
+      assert.deepEqual(rig.madeUp(), name === 'KAMPALA_WAITS' ? ['2026-07-02T03:31:00.000Z'] : []);
     });
   }
 });

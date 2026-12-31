@@ -20,6 +20,10 @@ let _polling          = false;// prevent overlapping poll ticks
 let _RED              = null; // cached RED runtime reference
 let _clock            = null; // wall time and uptime at ownership or the last correction
 let _rearm            = false;// arm again in the settings in use, without reading them
+let _ranFor           = null; // ms of the latest 06:00 a check was sent for
+let _madeUpFor        = null; // ms of the 06:00 whose make-up check was used
+let _saveFailedAt     = null; // uptime when a watering of that check could not be saved
+let _clockGainMs      = 0;    // how far the clock was moved forward since the last check
 
 const ARM_READ_RETRIES = 12;   // with the wait below: 60 s of retries at boot
 const ARM_READ_WAIT_MS = 5000;
@@ -68,6 +72,10 @@ function cancel() {
   _armFailed    = false;
   _flushRow     = null;
   _rearm        = false;
+  _ranFor       = null;
+  _madeUpFor    = null;
+  _saveFailedAt = null;
+  _clockGainMs  = 0;
   // _armingGeneration is intentionally not reset here; the gen increment makes
   // any in-flight armAsync stale and the finally guard handles cleanup.
 }
@@ -190,6 +198,9 @@ async function readSavedZone(db, inUse) {
 // What the inject emits; B, the first new-zone check, carries the flag, once.
 // The zone goes along: a changed one is adopted before the queries are back.
 function runMessage(tsMs) {
+  _ranFor       = tsMs;
+  _saveFailedAt = null;
+  _clockGainMs  = 0;
   const first = _firstAt instanceof Date && tsMs === _firstAt.getTime();
   if (first) _firstAt = null;
   return first
@@ -222,6 +233,7 @@ function acquireDb(osiLib) {
 function acceptCorrectedClock(node, droppedMs) {
   const shiftMs = Math.round(clockShiftMs(_clock));
   _clock = readClockPair();
+  _clockGainMs += Math.max(0, shiftMs);
   node.warn('F-TZ-1: gateway clock corrected by ' + shiftMs / 1000 + ' s, next check moves to the next 06:00');
   if (!(_firstAt instanceof Date) || _firstAt.getTime() !== droppedMs) return;
   let next = null;
@@ -230,6 +242,30 @@ function acceptCorrectedClock(node, droppedMs) {
   _firstAt    = next;
   _writeRetry = { zone: _zone, firstAt: next };
   if (_flushRow) setImmediate(_flushRow);
+}
+
+// ── Make-up check ─────────────────────────────────────────────────────────────
+
+const MAKE_UP_UNTIL_MS  = 2 * 3600000;
+const MAKE_UP_STEADY_MS = 30 * 60000;
+const MAKE_UP_OPENED_MS = 21 * 3600000;
+
+// Until 08:00 the check of 06:00 runs once more if it did not run since the
+// start, or if one of its waterings could not be saved. First 30 steady
+// minutes: the check takes the mean of the last hour. claimWatering leaves out
+// a valve that was opened since 21 hours before, 09:00 the day before. That is
+// after yesterday's check, and it still finds an opening that was stored while
+// the clock was up to 21 hours behind. A larger correction moves it back more.
+function makeUpCheck(injectNode, node) {
+  const now = readClockPair();
+  const due = next0600(_zone, new Date(now.wallMs - MAKE_UP_UNTIL_MS)).getTime();
+  if (due > now.wallMs - 60000 || _madeUpFor === due) return;
+  if (_ranFor >= due && _saveFailedAt === null) return;
+  if (now.uptimeMs - Math.max(_clock.uptimeMs, _saveFailedAt) < MAKE_UP_STEADY_MS || clockCorrected(_clock)) return;
+  _madeUpFor = due;
+  const since = new Date(due - Math.max(MAKE_UP_OPENED_MS, _clockGainMs)).toISOString();
+  node.warn('F-TZ-1: the check of ' + new Date(due).toISOString() + ' is made up now');
+  injectNode.send({ ...runMessage(due), _makeUpSince: since });
 }
 
 // Replace the running task, or retry when that failed. Its old callback does
@@ -424,6 +460,8 @@ async function pollTick(injectNode, genAtStart, node, osiLib, dbRef) {
     // Write pending tick row (zone change-over result)
     await writePendingRow(dbRef);
 
+    if (_gen === genAtStart && _task) makeUpCheck(injectNode, node);
+
   } finally {
     _polling = false;
   }
@@ -526,25 +564,32 @@ function decide(msg, ctx = {}) {
 // last_triggered_at is written, flushed to the disk, before the command leaves.
 // No command if it cannot be written, or if it is no longer the value this
 // decision was made on: then another check has watered. The schedule must still
-// meet the conditions of the zones query.
+// meet the conditions of the zones query. A make-up check also leaves out a
+// zone whose valve was opened since msg._makeUpSince; 0 seconds is a closing.
 async function claimWatering([command, event, update], msg, { node, osiLib, Date = globalThis.Date }) {
   const zone = msg.zone;
   const label = 'daily check: zone ' + zone.zone_id;
+  const since = msg._makeUpSince;
   try {
     const helper = osiLib.require('osi-db-helper');
     if (!helper.ok) throw new Error(helper.error);
     const claimed = await helper.value.isolatedFarmingTransaction(async tx => {
       const row = await tx.get('SELECT s.last_triggered_at FROM irrigation_schedules s JOIN irrigation_zones iz ON iz.id = s.irrigation_zone_id' +
-        ' WHERE iz.id = ? AND s.enabled = 1 AND iz.deleted_at IS NULL', [zone.zone_id]);
+        ' WHERE iz.id = ? AND s.enabled = 1 AND iz.deleted_at IS NULL' +
+        (since ? ' AND NOT EXISTS (SELECT 1 FROM valve_actuation_expectations e WHERE UPPER(e.device_eui) = UPPER(?)' +
+          ' AND e.commanded_duration_seconds <> 0 AND e.commanded_at >= ?)' : ''),
+        since ? [zone.zone_id, zone.valve_deveui, since] : [zone.zone_id]);
       if (!row || row.last_triggered_at !== zone.last_triggered_at) return false;
       await tx.run(update.topic);
       return true;
     });
     if (!claimed) {
-      node.warn(label + ' not watered, another check has watered or the schedule was switched off');
+      node.warn(label + ' not watered, another check has watered or the schedule was switched off' +
+        (since ? ', or the valve was opened after ' + since : ''));
       return null;
     }
   } catch (e) {
+    _saveFailedAt = readClockPair().uptimeMs;
     node.error(label + ' not watered, the watering could not be saved: ' + (e && e.message || e), msg);
     return null;
   }

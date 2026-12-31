@@ -19,10 +19,10 @@ This page is written from the code, its automated tests and calendar arithmetic.
 A gateway without a battery-backed clock can start with an old time and correct it minutes later. The scheduler compares the clock with the process uptime before each check and every 60 seconds. If they differ by more than 5 seconds since the timer was armed or last corrected, the clock was corrected.
 
 - The check that was due is dropped, and the next one is the first 06:00 after the corrected time. The log shows `F-TZ-1: gateway clock corrected by <seconds> s, next check moves to the next 06:00`, then a new armed line.
-- A correction that passes 06:00 skips that day's check. So does one after the last of these comparisons before 06:00, forward or back. The scheduler does not make it up, so one watering can be missed.
+- A correction that passes 06:00 skips the check at 06:00. So does one after the last of these comparisons before 06:00, forward or back. It can be [made up](#the-check-is-made-up-until-0800) before 08:00.
 - Small corrections in the same direction add up until their sum passes 5 seconds.
 - A process that was held up over 06:00 while the clock stayed right still makes up the check once.
-- If the dropped check was the first in a new zone, the next check takes its place and the 12-hour rule applies there.
+- If the dropped check was the first in a new zone, the next check at 06:00 takes its place and the 12-hour rule applies there.
 
 A soil check uses readings from the 60 minutes before its query up to 5 seconds after it. It writes a `SKIP` row in irrigation history and sends no command in these cases. The times behind the decision are in the local Node-RED log only.
 
@@ -42,6 +42,14 @@ A check on a wrong clock can water a few hours before the corrected 06:00. So a 
 With a confirmed clock, future soil readings and a last watering on a later date are ignored with a warning, and the check goes on with the remaining readings. A dendrometer check then waters by its recommendation even if the time of that recommendation or a last watering on a later date lies in the future, and it gives no warning. Internet time is not required: without it, a check whose times are plausible runs as before. If it waters, the log shows `daily check: zone <id> waters by the saved time, time not confirmed by the internet`.
 
 Some limits remain. A clock that is wrong but steady looks correct to the scheduler if no reading or watering lies in its future. Without a confirmed clock, a sensor that stores future times stops soil watering in its zone until those times have passed. One stored reading far in the future is enough; internet time ends it, and so does taking the sensor out of the zone. After a power cut the clock goes on from the last saved time, so without internet time the readings from before the cut count as newer than they are.
+
+## The check is made up until 08:00
+
+The check of 06:00 runs once more if it did not run since Node-RED started (loading the flows again counts as a start), or if a watering of that check could not be saved. It runs once, at least 30 minutes after the start, the last clock correction or the failed save, and before 08:00 local time. So a gateway that starts or corrects its clock at 07:30 or later waits until the next morning. The 30 minutes are for soil checks: they use the mean of the last hour, and older readings may still carry the time from before the correction. The log shows `F-TZ-1: the check of <UTC time> is made up now`.
+
+All rules of the ordinary check apply, so a zone that was watered today is skipped. A zone whose valve was opened in the 21 hours before 06:00 is left out too, by an order or at the valve itself; in a zone with several valves only the one that the check opens counts. That is since 09:00 the day before, or 08:00 or 10:00 when the clocks have changed in between. The log then says `or the valve was opened after <UTC time>`. The limit is that early because an opening can be stored with the time of a clock that was behind. If corrections moved the clock forward by more than 21 hours since the last check, the limit lies as far before 06:00 as the clock moved; the next check or a restart of Node-RED ends that. So after a long power cut a zone that was watered shortly before the cut waits for the next 06:00.
+
+Node-RED does not remember over a restart that the check ran. If Node-RED restarts after 06:00 and before 07:30, for example by an update, the check is made up although it ran before. A zone that has become dry since then can be watered.
 
 ## The watering is saved before the command
 
@@ -144,8 +152,8 @@ A skip can stretch the time between two waterings to about 37 h (38 h with `Anta
 
 These cases were also accepted:
 
-- **Gateway off at the first new-zone check.** That check is lost. Moving from UTC to the Zurich or Kampala zones, the two checks that do run are then 45 to 47 h apart. The worst zone pair calculated gives 50 h.
-- **Restart before the new zone was stored** (a failed write or a power cut). The change can happen a second time, costing one check or allowing one extra watering. For example, in July a gateway moving from Zurich to Kampala checks at 04:00 UTC. If it keeps the Zurich row and is off from 02:30 to 05:00 UTC the next day, it misses both 03:00 and 04:00. Its next check is at 04:00 the following day, a 48-hour gap. The previous build running in UTC would have checked at 06:00 on the day of the outage.
+- **Gateway off at the first new-zone check.** If it is back before 07:30 local time, that check is made up, but a zone whose valve was opened since the limit in the section above is left out. Otherwise that check is lost. Moving from UTC to the Zurich or Kampala zones, the two checks at 06:00 are then 45 to 47 h apart. The worst zone pair calculated gives 50 h.
+- **Restart before the new zone was stored** (a failed write or a power cut). The change can happen a second time, costing one check or allowing one extra watering. For example, in July a gateway moving from Zurich to Kampala checks at 04:00 UTC. If it keeps the Zurich row and is off from 02:30 to 05:00 UTC the next day, it misses both 03:00 and 04:00. Its next check at 06:00 local time is at 04:00 UTC the following day, a 48-hour gap; the missed one can be made up at 05:30 UTC. The previous build running in UTC would have checked at 06:00 on the day of the outage.
 - **The check fails to arm.** One error is logged and no check runs. Some failures retry every 60 s; a failure to find the inject or the Node-RED runtime needs a redeploy or restart. Step 4 is how you notice.
 - **The watering command failed or was never sent** before a skip. The skip relies on the gateway's record of the decision to water.
 

@@ -46,7 +46,7 @@ function started(profile) {
 
 // One check of a dry zone. `during` runs between the read of the schedule and
 // the decision; `claim` replaces the transaction of osi-db-helper.
-async function check(profile, { metric = 'SWT_1', now = NOW, last = null, trusted = true, computed = now - HOUR, during = () => {}, claim, reading = 50, checkZone, zoneChange, db = farm(metric, last), mod = started(profile) } = {}) {
+async function check(profile, { metric = 'SWT_1', now = NOW, last = null, trusted = true, computed = now - HOUR, during = () => {}, claim, reading = 50, checkZone, zoneChange, makeUpSince, db = farm(metric, last), mod = started(profile) } = {}) {
   if (reading !== null) db.prepare('INSERT INTO device_data(deveui,recorded_at,swt_1) VALUES(?,?,?)').run('A840410000000002', iso(now - 600000), reading);
   db.prepare('INSERT OR REPLACE INTO zone_daily_recommendations(zone_id,date,irrigation_action,computed_at) VALUES(2,?,?,?)')
     .run(iso(now).slice(0, 10), 'maintain', iso(computed));
@@ -78,7 +78,7 @@ async function check(profile, { metric = 'SWT_1', now = NOW, last = null, truste
     }[name] }) },
     Date: Clock,
   };
-  const start = { payload: null, ...(checkZone && { _checkZone: checkZone }), ...(zoneChange && { _zoneChangeCheck: true }) };
+  const start = { payload: null, ...(checkZone && { _checkZone: checkZone }), ...(zoneChange && { _zoneChangeCheck: true }), ...(makeUpSince && { _makeUpSince: makeUpSince }) };
   const [zone] = db.prepare(mod.buildZonesQuery(start, deps).topic).all();
   const msg = mod.buildMeanQuery({ ...start, payload: { ...zone } }, deps);
   msg.payload = db.prepare(msg.topic).all().map((r) => ({ ...r }));
@@ -188,6 +188,30 @@ for (const profile of PROFILES) for (const metric of ['SWT_1', 'DENDRO']) {
     [mod, db] = [started(profile), farm(metric, null)];
     assert.equal((await at(0, 0, { claim: async () => { throw new Error('database is locked'); } })).watered, false);
     assert.equal((await at(1, 4)).watered, true);
+  });
+
+  // [opened, seconds, planned end, left out by a make-up check that looks back to 09:00 the day before]
+  for (const [what, opened, seconds, until, skipped] of [
+    ['an opening at the valve at 06:05', 5, -1, null, true],
+    ['an opening at the valve at 05:50 that still runs', -10, -1, null, true],
+    ['a check in the old time zone 7 hours before', -420, 1200, -400, true],
+    ['an order at 09:00 the day before', -1260, 1200, -1240, true],
+    ['a make-up check at 08:00 the day before', -1320, 1200, -1300, false],
+    ['a closing order at 06:05', 5, 0, 5, false],
+  ]) test(name(`a make-up check after ${what} ${skipped ? 'leaves the zone out' : 'waters'}`), async () => {
+    const at = (minutes) => (minutes === null ? '' : iso(NOW + minutes * 60000));
+    for (const [valve, makeUpSince, waters] of [
+      ['a840410000000001', iso(NOW - 21 * HOUR), !skipped],
+      ['A840410000000009', iso(NOW - 21 * HOUR), true], // the valve of another zone
+      ['A840410000000001', undefined, true], // the check at 06:00 does not look at openings
+    ]) {
+      const db = farm(metric, null);
+      db.prepare(`INSERT INTO valve_actuation_expectations(expectation_id,device_eui,commanded_at,commanded_duration_seconds,expected_close_at,volume_source,created_at)
+        VALUES('x',?,?,?,?,'unknown',?)`).run(valve, at(opened), seconds, at(until), at(opened));
+      const out = await check(profile, { metric, db, now: NOW + 40 * 60000, makeUpSince });
+      assert.deepEqual([out.watered, out.log.error], [waters, []], valve);
+      if (!waters) assert.match(out.log.warn[0], /zone 2 not watered.*or the valve was opened after /);
+    }
   });
 
   test(name('watering by the saved time leaves one log line'), async () => {

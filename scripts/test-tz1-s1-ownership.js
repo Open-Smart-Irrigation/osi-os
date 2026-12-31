@@ -102,6 +102,7 @@ run(__filename, { once: true }, (test) => {
     await rig.clock.advance(200);
     await rig.clock.advanceTo('2026-07-02T06:00:05Z');
     assert.deepEqual(rig.times(), ['2026-07-02T06:00:00.000Z']);
+    assert.deepEqual(rig.madeUp(), ['2026-07-01T06:30:05.100Z']);
   });
 
   test('T3_FLOW_STOP_AND_CRONJOB_STOP_TEAR_DOWN', async (rig, patch) => {

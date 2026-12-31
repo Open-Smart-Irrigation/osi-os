@@ -27,6 +27,10 @@ const controls = [
     { module: [': { payload: null, _checkZone: _zone };\n}', ': { payload: null, _checkZone: _zone, _zoneChangeCheck: true };\n}'] }],
   ['the check takes the zone in use when it decides', 'CHANGE_DAY_SAME_DATE_IN_THE_OLD_ZONE_IS_SKIPPED',
     { module: ['msg._checkZone === undefined ? _zone : msg._checkZone', '_zone'] }],
+  ['forget an opening from before the correction and a restart', 'MAKE_UP_LEAVES_OUT_A_VALVE_OPENED_AT_0605_BEFORE_A_RESTART',
+    { module: ['MAKE_UP_OPENED_MS = 21 * 3600000;', 'MAKE_UP_OPENED_MS = 0;'] }],
+  ['keep a correction from before the last check', 'MAKE_UP_AFTER_A_FAILED_SAVE',
+    { module: ['  _clockGainMs  = 0;\n  const first', '  const first'] }],
 ];
 
 const scratch = process.env.OSI_X1_SCRATCH || os.tmpdir();
