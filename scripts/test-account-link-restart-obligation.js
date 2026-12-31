@@ -268,7 +268,7 @@ for(const profile of ['bcm2712','bcm2709']) test(`${profile}: every cloud MQTT p
   // commit in a shallow CI checkout. The new function guards are excluded.
   const immutableTypes = new Set(['mqtt in','mqtt out','mqtt-broker']);
   const configuration = f.flows.filter(n=>immutableTypes.has(n.type));
-  assert.equal(require('node:crypto').createHash('sha256').update(JSON.stringify(configuration)).digest('hex'),'288e0eee311db90792e045a49e6c93d744b490e182705faad2c8a2338732582b','MQTT endpoint and broker configuration stays unchanged (reviewed #766: cloud broker autoConnect reads ${OSI_CLOUD_BROKER_AUTOCONNECT}; cloud broker verifyservercert is the literal true)');
+  assert.equal(require('node:crypto').createHash('sha256').update(JSON.stringify(configuration)).digest('hex'),'2215791b963a2fb6f54e56b35c1c9c5f6b21bdab47bf6fd9fd58dc7097dc2c36','MQTT endpoint and broker configuration stays unchanged (reviewed #766: cloud broker autoConnect reads ${OSI_CLOUD_BROKER_AUTOCONNECT}; cloud broker verifyservercert is the literal true; #917: the local broker node speaks MQTT 5 and its session never expires)');
   for(const target of cloudOutputs) {
     const guard=f.flows.find(n=>n.id==='account-cloud-guard-'+target.id);
     assert.ok(guard,'cloud MQTT output must have an account recovery guard');
