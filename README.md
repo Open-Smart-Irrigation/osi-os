@@ -47,7 +47,7 @@ Nine `devices.type_id` values are supported in `database/seed-blank.sql` and pro
 | `SENSECAP_S2120` | `OSI Sensors` | 8-in-1 weather station (wind, rain, UV, light, barometric pressure, temperature, humidity) |
 | `AQUASCOPE_LORAIN` | `OSI Sensors` | Interval rain gauge with ambient temperature and battery |
 | `STREGA_VALVE` | `OSI Actuators` | Gen1 and Gen2 (SV2) motorized or solenoid valve with timed `OPEN_FOR_DURATION` and on-valve scheduler |
-| `MILESIGHT_UC512` | `OSI Actuators` | Dual-channel solenoid valve controller with pulse counters and pipe pressure |
+| `MILESIGHT_UC512` | `OSI Actuators` | Dual-channel solenoid valve controller with pulse counters and pipe pressure (not yet supported on the farm page) |
 | `RAK10701_FIELD_TESTER` | `OSI Field Tester` | LoRaWAN coverage tester; requires `osi-server.cloud.radio_capture_enabled=1` |
 
 ## Repository layout

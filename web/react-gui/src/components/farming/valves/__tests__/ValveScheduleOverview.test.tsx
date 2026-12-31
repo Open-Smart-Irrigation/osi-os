@@ -68,6 +68,20 @@ describe('ValveScheduleOverview', () => {
     expect(screen.getByText(/Wed Sat Sun/)).toBeInTheDocument();
   });
 
+  it('shows the same one-time start in each valve’s local time', () => {
+    const once = sched('once', 0, '', 15, { kind: 'ONCE', fireAt: '2027-07-01T04:00:00Z' });
+    (globalThis as any).__swr = {
+      '/api/valves/AAA/schedules': resp([once]),
+      '/api/valves/BBB/schedules': resp([once]),
+    };
+    render(<ValveScheduleOverview valves={[
+      { ...valve('AAA', 'North valve'), timezone: 'Africa/Kampala' },
+      { ...valve('BBB', 'South valve'), timezone: 'Europe/Zurich' },
+    ]} onOpenValve={vi.fn()} />);
+    expect(screen.getByText(/Jul 1, 2027.*7:00 AM · 15 min/)).toBeInTheDocument();
+    expect(screen.getByText(/Jul 1, 2027.*6:00 AM · 15 min/)).toBeInTheDocument();
+  });
+
   it('renders the weekday mask Monday-first while keeping the 0=Sunday encoding', () => {
     // mask 0x49 = bits 0,3,6 = Sun, Wed, Sat. Displayed Monday-first, so Sun comes LAST.
     (globalThis as any).__swr = { '/api/valves/AAA/schedules': resp([sched('s1', 0x49, '06:00', 45)]) };
