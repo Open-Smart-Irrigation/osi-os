@@ -183,6 +183,8 @@ export const AccountLink: React.FC = () => {
     }
   };
 
+  const oldestPending = syncState?.pendingOutboxOldestAt ? new Date(syncState.pendingOutboxOldestAt) : null;
+
   // A 401/403 on the sync/refresh path means the 7-day sync token expired while the
   // gateway was offline; it is only refreshed while still valid, so nothing recovers
   // on its own. MQTT telemetry keeps flowing and hides the outage, so this has to be
@@ -389,6 +391,12 @@ export const AccountLink: React.FC = () => {
                   </div>
                 )}
               </div>
+
+              {syncState && syncState.pendingOutboxCount > 0 && oldestPending && Date.now() - oldestPending.getTime() > 86_400_000 && (
+                <p className="text-[var(--text-secondary)] text-sm mb-6">
+                  {t('sync.pendingSince', { count: syncState.pendingOutboxCount, date: oldestPending.toLocaleDateString() })}
+                </p>
+              )}
 
               {syncState && syncState.rejectedOutboxCount > 0 && (
                 <div className="bg-[var(--secondary-bg)] rounded-lg p-4 mb-6" data-testid="sync-rejected-panel">

@@ -46,6 +46,8 @@
     "forceSyncFailed": "Okusinkroniza ku mukono kugaanye. Gezaako nate."
   },
   "sync": {
+    "pendingSince_one": "{{count}} update has been waiting since {{date}}",
+    "pendingSince_other": "{{count}} updates have been waiting since {{date}}",
     "title": "Okusinkroniza ku mukono",
     "description": "Kola okusinkroniza kw'okuddaabiriza kaakano ne OSI Server.",
     "button": "Sinkroniza Kaakano",

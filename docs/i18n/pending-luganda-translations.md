@@ -56,6 +56,7 @@ once the reviewer confirms the move.
 | `unlink.stoppedReporting` | Added with issue #766: after a local unlink the page says the gateway stopped sending data and has to be unlinked in the cloud as well. No human Luganda pass has seen it, so it ships the English source text. |
 | `unlink.adminOnly` | Added with issue #766: the page tells an account that may not unlink the gateway why it has no disconnect button. No human Luganda pass has seen it, so it ships the English source text. |
 | `status.gatewayLinkedOtherAccount` | Added with issue #766: the page tells an account whose own row is not linked that another account linked the gateway. No human Luganda pass has seen it, so it ships the English source text. |
+| `sync.pendingSince_one`, `sync.pendingSince_other` | The account link page shows the number of pending updates and the oldest date after one day. Both forms await human translation. |
 | `sync.outboxCounts.*` | Added to distinguish selected, applied, duplicate, retryable, rejected, protocol-error, and still-pending Force Sync outcomes, including rejected counts grouped by fixed code. No human Luganda pass has reviewed these nine operational strings, so they ship the English source text until that review occurs. |
 
 Tracked in code at

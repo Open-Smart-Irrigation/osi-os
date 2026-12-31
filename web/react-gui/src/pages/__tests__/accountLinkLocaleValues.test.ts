@@ -83,6 +83,8 @@ const REVIEWED_IDENTICAL_KEYS: Record<Locale, ReadonlySet<string>> = {
 const PENDING_HUMAN_TRANSLATION: Partial<Record<Locale, ReadonlySet<string>>> = {
   lg: new Set([
     'warning.message',
+    'sync.pendingSince_one',
+    'sync.pendingSince_other',
     'rejected.title',
     'rejected.count',
     'rejected.lastReason',
