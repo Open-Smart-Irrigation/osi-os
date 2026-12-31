@@ -73,6 +73,31 @@ describe('isSyncTokenAuthFailure', () => {
 });
 
 describe('AccountLink sync health', () => {
+  it.each([
+    [3, '2026-10-10T11:59:59.999Z', true],
+    [3, '2026-10-10T12:00:00.000Z', false],
+    [0, '2026-10-10T11:59:59.999Z', false],
+    [3, null, false],
+    [3, 'invalid', false],
+  ] as const)('shows a backlog for %s updates since %s only after one day', async (count, oldest, visible) => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-10-11T12:00:00Z'));
+    try {
+      mocks.getSyncState.mockResolvedValue({
+        ...HEALTHY_STATE, pendingOutboxCount: count, pendingOutboxOldestAt: oldest, rejectedOutboxCount: 1,
+      });
+      renderPage();
+      await screen.findByTestId('sync-rejected-panel');
+      const line = screen.queryByText(/^sync.pendingSince:/);
+      if (visible && oldest) {
+        expect(line).toHaveTextContent(translate('sync.pendingSince', { count, date: new Date(oldest).toLocaleDateString() }));
+      } else {
+        expect(line).toBeNull();
+      }
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('surfaces terminally rejected outbox events with the newest reason', async () => {
     mocks.getSyncState.mockResolvedValue({
       ...HEALTHY_STATE,

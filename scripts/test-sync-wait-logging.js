@@ -89,3 +89,16 @@ test('Journal waits quietly for first activation but still probes and reports ot
   assert.equal(w.logs.length, 1);
   assert.equal(w.state.ticks, 6);
 });
+
+test('outbox delivery logs only the status, suppresses repeats and resets on success', async () => {
+  const warnings = [], logs = [];
+  const node = { warn: text => warnings.push(text), log: text => logs.push(text) };
+  const flow = new Map(), context = new Map();
+  const mark = new Function('msg', 'node', 'flow', 'context', 'osiLib',
+    flows.find(f => f.id === 'sync-outbox-mark').func);
+  for (const statusCode of [403, 403, 0, 0, 200, 200, 0]) {
+    await mark({ statusCode, payload: { error: 'private detail' } }, node, flow, context, loader);
+  }
+  assert.deepEqual(warnings, ['HTTP 403', 'no connection', 'no connection'].map(text => 'Outbox delivery failed: ' + text));
+  assert.deepEqual(logs, ['Wait ended: Outbox delivery failed: no connection']);
+});

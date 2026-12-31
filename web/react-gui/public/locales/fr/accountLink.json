@@ -46,6 +46,8 @@
     "forceSyncFailed": "La synchronisation manuelle a échoué. Veuillez réessayer."
   },
   "sync": {
+    "pendingSince_one": "{{count}} mise à jour en attente depuis le {{date}}",
+    "pendingSince_other": "{{count}} mises à jour en attente depuis le {{date}}",
     "title": "Synchronisation manuelle",
     "description": "Exécuter une synchronisation de récupération immédiate avec OSI Server.",
     "button": "Forcer la synchronisation maintenant",
