@@ -20,10 +20,16 @@ var piEui = env.get('DEVICE_EUI') || 'UNKNOWN';
 // Keep the cloud reservation and the ACK on the same delivery. A payload
 // command_id can be a caller's identifier, independent of the lease number.
 const delivery = cmd._pendingCommandEnvelope;
+// The ledger checked the server deadline before routing. Give accepted opens
+// one hour in the radio queue, leaving the delivery and its payload intact.
+const payload = delivery && delivery.payload;
+const queueExpiry = payload && [payload.expires_at, payload.expiresAt].some(value => value != null && String(value).trim())
+    ? new Date(Date.now() + 60 * 60000).toISOString() : null;
 switch (commandType) {
     case 'VALVE_COMMAND':
-        // This route rebuilds the payload and drops the effect key.
+        // This route rebuilds the payload, so copy the queue deadline separately.
         if (delivery) msg._stregaExpectationCommand = { command_id: delivery.commandId, effect_key: delivery.effectKey };
+        if (queueExpiry) msg._stregaExpectationCommand.expires_at = queueExpiry;
         break;
     case 'OPEN_FOR_DURATION':
     case 'SET_STREGA_TIMED_ACTION':
@@ -32,6 +38,7 @@ switch (commandType) {
             commandId: delivery.commandId, command_id: delivery.commandId,
             effectKey: delivery.effectKey, effect_key: delivery.effectKey
         });
+        if (queueExpiry) cmd.expires_at = cmd.expiresAt = queueExpiry;
         break;
 }
 

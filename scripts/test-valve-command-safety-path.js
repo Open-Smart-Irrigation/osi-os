@@ -381,6 +381,7 @@ test('stop commands execute with the gateway clock ten minutes ahead of their ex
       effect_key: `irrigation:manual:${VALVE}:cloud:1b4e28ba-2fa1-41d2-883f-0016c0000571`,
     })]);
     assert.deepEqual(stregaDownlinks(close.outputs), [{ fPort: 1, bytes: [0x30] }], 'the sanctioned stop still closes');
+    assert.equal(close.outputs.find(o => o.nodeId === TRANSPORT).msg.payload.expiresAt, undefined);
 
     db.prepare(
       "INSERT INTO valve_actuation_expectations (expectation_id, device_eui, command_id, commanded_at, commanded_duration_seconds, expected_close_at, volume_source, reconciliation_state, created_at) " +
@@ -706,5 +707,65 @@ for (const mode of ['transport', 'callback']) {
       await compile(async () => other);
       assert.equal(flushes, 1);
     });
+  });
+}
+
+for (const type of ['OPEN_FOR_DURATION', 'SET_STREGA_TIMED_ACTION', 'VALVE_COMMAND']) {
+  test(type + ' gets a queue deadline only when the server supplied an expiry', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const expiry = soon(5 * H.MINUTE);
+    t.mock.timers.setTime(Date.now() + 4 * H.MINUTE);
+    for (const fields of [{ expires_at: expiry }, { expiresAt: expiry }, {}]) {
+      const db = seedDb();
+      try {
+        const command = pendingCommand(731, type, {
+          deviceEui: VALVE, action: type === 'SET_STREGA_TIMED_ACTION' ? 'OPEN' : 'OPEN_FOR_DURATION',
+          duration_seconds: 600, ...fields,
+        });
+        const expected = Object.keys(fields).length ? soon(H.HOUR) : undefined;
+        const { outputs } = await deliver(db, [command]);
+        assert.deepEqual(stregaDownlinks(outputs), [{ fPort: 2, bytes: [0x41, 10] }]);
+        assert.equal(outputs.find(o => o.nodeId === TRANSPORT).msg.payload.expiresAt, expected);
+        const row = db.prepare('SELECT transport_json FROM valve_actuation_expectations').get();
+        const stored = JSON.parse(row.transport_json);
+        assert.equal(stored.explicit_expiry_at ?? undefined, expected);
+        assert.equal(stored.effect_snapshot.explicit_expiry_at ?? undefined, expected);
+        assert.equal(row.transport_json.includes(expiry), false);
+        assert.equal(ackRows(db, 731)[0].result, 'APPLIED');
+        assert.deepEqual(stregaDownlinks((await deliver(db, [command])).outputs), []);
+      } finally { db.close(); }
+    }
+  });
+}
+
+test('an open arriving after six minutes retains the server expiry and EXPIRED reply', async () => {
+  const db = seedDb();
+  try {
+    const expires_at = soon(-H.MINUTE);
+    const late = pendingCommand(732, 'OPEN_FOR_DURATION', { deviceEui: VALVE, duration_seconds: 600, expires_at });
+    const { outputs } = await deliver(db, [late]);
+    assert.deepEqual(stregaDownlinks(outputs), []);
+    assert.equal(ackRows(db, 732)[0].result, 'EXPIRED');
+    assert.equal(db.prepare('SELECT expires_at FROM applied_commands').get().expires_at, expires_at);
+  } finally { db.close(); }
+});
+
+for (const minutes of [30, 255]) {
+  test('a ' + minutes + '-minute open fetched at minute 59 belongs to its command', async (t) => {
+    const run = await H.runSequence(t, { start: H.candidate() }, {}, async (g) => {
+      const payload = { duration_minutes: minutes, expires_at: soon(5 * H.MINUTE) };
+      await g.cloud('open', { commandType: 'OPEN_FOR_DURATION', ...payload,
+        _pendingCommandEnvelope: { commandId: 'delayed', payload } });
+      g.wait(59 * H.MINUTE);
+      await g.ticks();
+      assert.ok((await g.uplink()).delivered);
+      g.wait(10 * H.SECOND);
+      await g.uplink();
+      g.wait(minutes * H.MINUTE);
+      await g.ticks();
+      await g.uplink();
+    });
+    assert.deepEqual(run.records.commanded, [{ seconds: minutes * 60, state: 'OBSERVED_COMPLETE', untrusted_report: null }]);
+    assert.deepEqual(run.records.reportOnly, []);
   });
 }
