@@ -100,7 +100,7 @@
     "clientid": "nodered",
     "autoConnect": true,
     "usetls": false,
-    "protocolVersion": "4",
+    "protocolVersion": "5",
     "keepalive": "0",
     "cleansession": false,
     "birthTopic": "",
@@ -116,7 +116,7 @@
     "willPayload": "",
     "willMsg": {},
     "userProps": "",
-    "sessionExpiry": "",
+    "sessionExpiry": "4294967295",
     "autoUnsubscribe": false
   },
   {
