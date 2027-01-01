@@ -547,6 +547,8 @@ function buildZonesQuery(msg, ctx = {}) {
 // ── Wrapped decide (the claim) ───────────────────────────────────────────────
 
 const { decide: _origDecide, bootClockStatus } = require('./decision');
+const { pauseReason } = require('../osi-irrigation-policy/occurrences');
+const { localParts } = require('../osi-valve-control/plan');
 let _claims = Promise.resolve(); // the zones of one check claim one after the other
 const _wateredAt = new Map(); // zone id -> process uptime of its last watering
 
@@ -561,31 +563,55 @@ function decide(msg, ctx = {}) {
   return (_claims = _claims.then(claim, claim));
 }
 
+// The local date of a valve, as the page stores it with "Skip today".
+function localDate(ms, timezone) {
+  const p = localParts(new Date(ms), timezone);
+  return [p.year, String(p.month).padStart(2, '0'), String(p.day).padStart(2, '0')].join('-');
+}
+
 // last_triggered_at is written, flushed to the disk, before the command leaves.
 // No command if it cannot be written, or if it is no longer the value this
 // decision was made on: then another check has watered. The schedule must still
 // meet the conditions of the zones query. A make-up check also leaves out a
 // zone whose valve was opened since msg._makeUpSince; 0 seconds is a closing.
+// "Pause all schedules" and "Skip today" of this valve stop the watering, and
+// a make-up check after "Resume" does not make it up: it runs within 2 hours of
+// the 06:00 that recorded the pause.
 async function claimWatering([command, event, update], msg, { node, osiLib, Date = globalThis.Date }) {
   const zone = msg.zone;
   const label = 'daily check: zone ' + zone.zone_id;
   const since = msg._makeUpSince;
+  const now = Date.now();
   try {
     const helper = osiLib.require('osi-db-helper');
     if (!helper.ok) throw new Error(helper.error);
     const claimed = await helper.value.isolatedFarmingTransaction(async tx => {
-      const row = await tx.get('SELECT s.last_triggered_at FROM irrigation_schedules s JOIN irrigation_zones iz ON iz.id = s.irrigation_zone_id' +
+      const row = await tx.get('SELECT s.last_triggered_at, vs.scheduler_status, vs.skip_today_date,' +
+        " COALESCE(NULLIF(iz.timezone, ''), (SELECT value FROM app_settings WHERE key = 'gateway_timezone'), 'UTC') AS timezone" +
+        ' FROM irrigation_schedules s JOIN irrigation_zones iz ON iz.id = s.irrigation_zone_id' +
+        ' LEFT JOIN valve_settings vs ON UPPER(vs.device_eui) = UPPER(?)' +
         ' WHERE iz.id = ? AND s.enabled = 1 AND iz.deleted_at IS NULL' +
         (since ? ' AND NOT EXISTS (SELECT 1 FROM valve_actuation_expectations e WHERE UPPER(e.device_eui) = UPPER(?)' +
-          ' AND e.commanded_duration_seconds <> 0 AND e.commanded_at >= ?)' : ''),
-        since ? [zone.zone_id, zone.valve_deveui, since] : [zone.zone_id]);
+          ' AND e.commanded_duration_seconds <> 0 AND e.commanded_at >= ?)' +
+          " AND NOT EXISTS (SELECT 1 FROM irrigation_events p WHERE p.irrigation_zone_id = iz.id" +
+          " AND p.reason IN ('scheduler_paused', 'skip_today') AND p.created_at BETWEEN datetime(?) AND datetime(?))" : ''),
+        since ? [zone.valve_deveui, zone.zone_id, zone.valve_deveui, since, new Date(now - 3 * 3600000).toISOString(), new Date(now).toISOString()] : [zone.valve_deveui, zone.zone_id]);
       if (!row || row.last_triggered_at !== zone.last_triggered_at) return false;
+      const paused = pauseReason(row, row.scheduler_status === 'SKIP_TODAY' ? localDate(now, row.timezone) : null);
+      if (paused) {
+        const data = { ...command.payload.data, zone_id: zone.zone_id, valve_deveui: zone.valve_deveui, action: 'SKIP', reason: paused };
+        await tx.run('INSERT INTO irrigation_events (user_id, irrigation_zone_id, action, reason, aggregate_kpa, threshold_kpa, duration_minutes, valve_deveui, payload_json)' +
+          ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', [zone.user_id, zone.zone_id, data.action, paused, data.mean_kpa_last_hour ?? null, data.threshold_kpa,
+          data.duration_minutes, zone.valve_deveui, JSON.stringify(data)]);
+        return paused;
+      }
       await tx.run(update.topic);
       return true;
     });
-    if (!claimed) {
-      node.warn(label + ' not watered, another check has watered or the schedule was switched off' +
-        (since ? ', or the valve was opened after ' + since : ''));
+    if (claimed !== true) {
+      node.warn(label + (claimed ? ' not watered, valve ' + zone.valve_deveui + ': ' + claimed
+        : ' not watered, another check has watered or the schedule was switched off' +
+        (since ? ', or the valve was opened after ' + since + ', or the check was paused' : '')));
       return null;
     }
   } catch (e) {

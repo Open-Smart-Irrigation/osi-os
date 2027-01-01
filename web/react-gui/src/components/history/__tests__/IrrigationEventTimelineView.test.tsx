@@ -22,6 +22,8 @@ const { translateForTest } = vi.hoisted(() => {
     'history.irrigationTimeline.detail.duration': 'Duration: {{value}}',
     'history.irrigationTimeline.detail.responseWindow': 'Response window: {{value}}',
     'history.irrigationTimeline.detail.observedResponse': 'Observed response: {{value}}',
+    'valves:schedulerPaused': 'Schedules paused',
+    'valves:skippedToday': 'Skipped today',
     'history.irrigationTimeline.severity.info': 'Info',
     'history.irrigationTimeline.severity.warning': 'Warning',
     'history.irrigationTimeline.severity.critical': 'Critical',
@@ -94,6 +96,23 @@ describe('IrrigationEventTimelineView trigger-based label mapping', () => {
     );
 
     expect(screen.getByText(expectedLabel)).toBeInTheDocument();
+  });
+
+  it.each([
+    ['scheduler_paused', 'Schedules paused'],
+    ['skip_today', 'Skipped today'],
+    ['below_threshold', null],
+  ])('says why the daily check left out a watering: %s', (reason, text) => {
+    render(
+      <IrrigationEventTimelineView
+        data={baseData([{ id: 'evt-3', type: 'irrigation', t: '2026-05-31T06:00:00Z', label: 'SKIP', severity: 'info', metadata: { reason } }])}
+      />,
+    );
+
+    expect(screen.getByText('SKIP')).toBeInTheDocument();
+    for (const line of ['Schedules paused', 'Skipped today']) {
+      expect(screen.queryByText(line) !== null).toBe(line === text);
+    }
   });
 
   it('falls back to the existing clue-based label when trigger is absent (null-safe)', () => {

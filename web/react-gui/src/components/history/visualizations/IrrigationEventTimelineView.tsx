@@ -248,6 +248,9 @@ function normalizeEvent(
   if (observedResponse) {
     details.push(t('history.irrigationTimeline.detail.observedResponse', { value: observedResponse }));
   }
+  // The daily check found the valve paused or skipped for today; same words as on the valve tile.
+  if (metadata.reason === 'scheduler_paused') details.push(t('valves:schedulerPaused'));
+  if (metadata.reason === 'skip_today') details.push(t('valves:skippedToday'));
 
   const normalizedEvent = {
     ...event,

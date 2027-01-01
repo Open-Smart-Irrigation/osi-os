@@ -388,9 +388,8 @@ async function resumeGateReason(tx, current, occurrence) {
   const readiness = await push.conditionalReadinessTx(tx, eui);
   if (!readiness.ready) return 'plan_update_pending';
   const settings = await valveStore.getSettings(tx, eui);
-  const status = String(settings.scheduler_status || '').toUpperCase();
-  if (status === 'SKIP_TODAY' && String(settings.skip_today_date || '') === String(occurrence.local_date)) return 'skip_today';
-  if (status === 'DEACTIVATED') return 'scheduler_paused';
+  const paused = occurrences.pauseReason(settings, occurrence.local_date);
+  if (paused) return paused;
   if (policyStore.isVwcCondition(current.policy.condition) && !(await policyStore.vwcConditionEnabled(tx))) return 'vwc_condition_disabled';
   const control = await valveStore.conditionalControl(tx, eui);
   if (control.incident && control.incident.state !== 'RECONCILED') return 'unexpected_watering';
@@ -568,15 +567,12 @@ async function prepareCandidate(options, candidate) {
         return decideSkippedTx(tx, occurrence, { decision: 'SKIPPED', reason: 'plan_update_pending', dueAt: candidate.due.dueAt, now: writerNow, readiness, evidence: evidenceBase({ candidate, current, due: candidate.due, now: writerNow, readiness, reason: 'plan_update_pending' }) });
       }
       const settings = await valveStore.getSettings(tx, current.schedule.device_eui);
-      if (String(settings.scheduler_status || '').toUpperCase() === 'SKIP_TODAY' && String(settings.skip_today_date || '') === String(candidate.due.local_date)) {
-        trustedOrThrow(checked);
-        return decideSkippedTx(tx, occurrence, { decision: 'SKIPPED', reason: 'skip_today', dueAt: candidate.due.dueAt, now: writerNow, evidence: evidenceBase({ candidate, current, due: candidate.due, now: writerNow, readiness, reason: 'skip_today' }) });
-      }
       // R13-M1: Pause on the valve (scheduler_status DEACTIVATED, the tile's and the cloud's
       // SET_VALVE_SCHEDULER_STATUS) stops conditional openings until Resume, like skip-today.
-      if (String(settings.scheduler_status || '').toUpperCase() === 'DEACTIVATED') {
+      const paused = occurrences.pauseReason(settings, candidate.due.local_date);
+      if (paused) {
         trustedOrThrow(checked);
-        return decideSkippedTx(tx, occurrence, { decision: 'SKIPPED', reason: 'scheduler_paused', dueAt: candidate.due.dueAt, now: writerNow, evidence: evidenceBase({ candidate, current, due: candidate.due, now: writerNow, readiness, reason: 'scheduler_paused' }) });
+        return decideSkippedTx(tx, occurrence, { decision: 'SKIPPED', reason: paused, dueAt: candidate.due.dueAt, now: writerNow, evidence: evidenceBase({ candidate, current, due: candidate.due, now: writerNow, readiness, reason: paused }) });
       }
       // R17-M1 / D18: VWC as a control input is gated (default off). An existing VWC policy is
       // inactive while the gate is off: skipped and surfaced, never evaluated or treated as met.

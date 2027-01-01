@@ -76,8 +76,10 @@ const scratch = process.env.OSI_X1_SCRATCH || os.tmpdir();
 fs.mkdirSync(scratch, { recursive: true });
 let failed = 0;
 for (const [name, file, only, ...edits] of controls) {
-  const dir = fs.mkdtempSync(path.join(scratch, 'tz1-control-'));
+  const root = fs.mkdtempSync(path.join(scratch, 'tz1-control-'));
+  const dir = path.join(root, 'osi-daily-scheduler');
   fs.cpSync(moduleDir, dir, { recursive: true });
+  for (const name of ['osi-irrigation-policy', 'osi-valve-control']) fs.symlinkSync(path.join(moduleDir, '..', name), path.join(root, name)); // neighbours it loads
   const index = path.join(dir, 'index.js');
   let source = fs.readFileSync(index, 'utf8');
   let applied = true;
@@ -96,7 +98,7 @@ for (const [name, file, only, ...edits] of controls) {
     if (!verdict) console.log(`[RED as required] ${name}: ${reds.length} failing, first ${reds[0].slice(7).split(':')[0]}`);
   }
   if (verdict) { console.log(`[CONTROL FAILED] ${name}: ${verdict}`); failed++; }
-  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(root, { recursive: true, force: true });
 }
 console.log(`${controls.length - failed}/${controls.length} controls turned their test red (${profile})`);
 process.exit(failed ? 1 : 0);

@@ -40,10 +40,12 @@ for (const [name, testCase, mutation] of controls) {
   const env = { ...process.env };
   delete env.OSI_TZ1_SCHEDULER_DIR;
   delete env.OSI_TZ1_FLOW_CONTROL;
-  const dir = fs.mkdtempSync(path.join(scratch, 'tz1-s3-control-'));
+  const root = fs.mkdtempSync(path.join(scratch, 'tz1-s3-control-'));
+  const dir = path.join(root, 'osi-daily-scheduler');
   let applied = true;
   if (mutation.module) {
     fs.cpSync(moduleDir, dir, { recursive: true });
+    for (const name of ['osi-irrigation-policy', 'osi-valve-control']) fs.symlinkSync(path.join(moduleDir, '..', name), path.join(root, name)); // neighbours it loads
     const index = path.join(dir, 'index.js');
     const [find, replace] = mutation.module;
     const source = fs.readFileSync(index, 'utf8');
@@ -61,7 +63,7 @@ for (const [name, testCase, mutation] of controls) {
     if (!verdict) console.log(`[RED as required] ${name}: ${red.slice(7)}`);
   }
   if (verdict) { console.log(`[CONTROL FAILED] ${name}: ${verdict}`); failed++; }
-  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(root, { recursive: true, force: true });
 }
 console.log(`${controls.length - failed}/${controls.length} S3 controls turned their test red (${profile()})`);
 process.exit(failed ? 1 : 0);
