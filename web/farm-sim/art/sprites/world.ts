@@ -1,3 +1,4 @@
+import {yardSprites} from './yard';
 import {derive, Pixels, sprite, type Pixel, type Point, type Sprite} from '../core';
 
 // The farm's hose supports one to three arms. Bake each mask so the top and shadow
@@ -131,10 +132,20 @@ const handPump = sprite({
   ],
 });
 
+function depressedPump(tipY: number) {
+  const pixels = new Pixels(handPump.size);
+  pixels.stamp(0, 0, handPump.rows);
+  // Remove the raised handle only. Its hinge stays at (8, 7).
+  pixels.rect(0, 2, 8, 5, '.');
+  pixels.line(1, tipY, 8, 7, 'J');
+  pixels.line(1, tipY - 1, 4, Math.round((tipY + 7) / 2) - 1, 'j');
+  return sprite({...handPump, id: 'water.hand-pump.' + tipY, rows: pixels.rows()});
+}
+
 export const waterSprites = [
   ...dripMasks.flatMap(mask => [false, true].map(wet => dripLine(mask, wet))),
   ...Array.from({length: 4}, (_, level) => tank(level)),
-  handPump, well(false, 0), ...Array.from({length: 4}, (_, phase) => well(true, phase)),
+  handPump, depressedPump(7), depressedPump(11), well(false, 0), ...Array.from({length: 4}, (_, phase) => well(true, phase)),
 ];
 
 function farmhouse(lit: boolean): Sprite {
@@ -154,9 +165,9 @@ function farmhouse(lit: boolean): Sprite {
     glass.push([x + 5, y + 5]);                             // light leaves from the middle of the pane
   };
   // Lime-washed earth plaster, a 3-row eave shadow, darker splash band, footing.
-  pixels.rect(6, 28, 52, 29, 'A');
+  pixels.rect(6, 28, 52, 29, 'T');
   pixels.rect(6, 28, 52, 3, 'C');
-  pixels.rect(55, 31, 2, 17, 'B');
+  pixels.rect(55, 31, 2, 17, 'R');
   for (let x = 6; x < 57; x++) {
     const top = 48 - Number(x % 7 === 2 || x % 11 === 5) + Number(x % 9 === 0);
     pixels.rect(x, top, 1, 56 - top, x > 54 ? 'D' : 'C');
@@ -182,9 +193,9 @@ function farmhouse(lit: boolean): Sprite {
   barredWindow(10, 35);
   barredWindow(44, 35);
   // Plank door under a lintel, on a stone step.
-  pixels.rect(26, 32, 13, 1, 'j');
-  pixels.rect(27, 33, 11, 22, 'J');
-  pixels.rect(28, 34, 9, 21, 'j');
+  pixels.rect(26, 29, 13, 2, 'j');
+  pixels.rect(27, 31, 11, 24, 'J');
+  pixels.rect(28, 32, 9, 23, 'j');
   for (const x of [31, 34]) pixels.rect(x, 34, 1, 21, 'J');
   for (const y of [37, 50]) pixels.rect(28, y, 9, 1, 'J');
   pixels.put(35, 44, 'Y');
@@ -576,6 +587,10 @@ function acacia(): Sprite {
     pixels.put(x - 1, y - ry + 2, 'M');
     pixels.put(x + (rx >> 1), y + 1, 'n');
   }
+  // Sun catches the outer sprays, with gaps underneath each tier of leaves.
+  for (const [x, y] of [[8, 9], [20, 9], [26, 6], [41, 8], [52, 13], [12, 17], [38, 17]]) {
+    pixels.stamp(x, y, ['.OO...', 'OMMNO.', 'NNnNn.']);
+  }
   pixels.put(4, 12, '.');
   pixels.put(52, 20, '.');
   return sprite({id: 'nature.acacia', size: pixels.size, anchor: [33, 43], rows: pixels.rows()});
@@ -627,6 +642,7 @@ const bedPeg = sprite({
 const bedTwine = sprite({id: 'structure.bed-twine', size: [1, 1], rows: ['G']});
 
 export const structureSprites = [
+  ...yardSprites,
   farmhouse(false), farmhouse(true),
   ...[roundThatchFarmhouse, hippedThatchFarmhouse, gableTinFarmhouse].flatMap(house => [house(false), house(true)]),
   acacia(), ...rocks, nursery(), bedPeg, bedTwine,
@@ -639,11 +655,11 @@ const probe = sprite({
     '....k...........',
     '....R...........',
     '...kkkkkkkk.....',
-    '...kggggggk.....',
-    '...kcccccck.....',
+    '...ktuugggk.....',
+    '...ktccccck.....',
     '...kcccgcck.....',
     '...kcccccck.....',
-    '...kcccccck.....',
+    '...kcccccgk.....',
     '...kkkkkkkk.....',
     '......Rk........',
     '......Rk........',
@@ -755,9 +771,13 @@ const effects = {
   'effect.splash.1': ['.X.X.', 'u...u', '.vWv.'],
   'effect.splash.2': ['X...X', '.....', 'v.W.v'],
   'effect.splash.3': ['.....', '.....', '.W.W.'],
+  'effect.landing': ['.u.X.', 'WuvuW'],
   'effect.drip.0': ['X', '.'],
   'effect.drip.1': ['u', 'X'],
   'effect.drip.2': ['.', 'v'],
+  'effect.tomato': ['...N...', '..LMN..', '.oGxnrx', 'oGxrrrr', 'oxrrrrr', '.rrrrr.', '..rrr..'],
+  'effect.pour-bead': ['Xu', '.v'],
+  'effect.click': ['.G..G..', '..G.G..', '......G', '.....G.'],
   'effect.dust.0': ['.A..', 'AB..', '.A..'],
   'effect.dust.1': ['..AA..', '.ABBA.', 'AAB.A.'],
   'effect.sheen.0': ['X'],

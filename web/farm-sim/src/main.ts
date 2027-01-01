@@ -1,7 +1,9 @@
+import './ui/phone-frame.css';
 import {bootDemo} from './demo';
 import {bootGame} from './game';
 import './view/farm.css';
 import './ui/farm-ui.css';
+import './ui/compact.css';
 
 const mount = document.getElementById('root');
 if (!mount) throw new Error('Missing farm view root');

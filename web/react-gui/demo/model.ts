@@ -107,6 +107,8 @@ export type SimulatorOptions = {
   mode?: SimulatorMode;
   /** Public mode: replaces the synthetic uplink values; the simulator still owns flow integration and daily totals. */
   readingSource?: ReadingSource;
+  /** Public mode: the host may supply actual delivered flow. Actuation outcomes keep their nominal estimates. */
+  deliveredValveLiters?: (expectationId: string, from: number, until: number) => number;
   /** Public mode: false starts with no fictional 90-day history and gives new devices none. Default true. */
   fictionalHistory?: boolean;
   /** Public mode: replaces the illustrative daily weather series for ET0, demand and forecast. Each simulator keeps
@@ -114,6 +116,11 @@ export type SimulatorOptions = {
    * so several simulators can share one realm and nest calls into each other. */
   weatherSource?: WeatherSource;
 };
+type DeviceProvision = {deveui: string; name: string; zone_id: number} & (
+  | {type_id: 'KIWI_SENSOR' | 'DRAGINO_LSN50'}
+  | {type_id: 'STREGA_VALVE'; flowRateLpm: number; triggerMetric: IrrigationSchedule['trigger_metric'];
+    thresholdKpa: number; durationMinutes: number}
+);
 export class Simulator {
   active = true;
   speed = 1;
@@ -130,9 +137,11 @@ export class Simulator {
   private presentationWaterSeed = new Map<string, {rain_mm_today?: number | null; flow_liters_today?: number | null}>();
   onDailyTrigger?: (at: number) => void;
   private readonly readingOptions: {source?: ReadingSource; fictionalHistory?: boolean};
+  private readonly deliveredValveLiters?: SimulatorOptions['deliveredValveLiters'];
   private readonly weatherSourceOption: WeatherSource | null;
   constructor(options: SimulatorOptions = {}) {
     this.mode = options.mode ?? 'presentation';
+    this.deliveredValveLiters = this.mode === 'public' ? options.deliveredValveLiters : undefined;
     this.readingOptions = {source: options.readingSource, fictionalHistory: options.fictionalHistory};
     this.weatherSourceOption = options.weatherSource ?? null;
     this.state = new SimulatorState(this.mode);
@@ -348,6 +357,53 @@ export class Simulator {
   private clockEventsByPrefix(prefix: string): string[] {
     return this.clock.ids().filter(id => id.startsWith(prefix));
   }
+
+  /** Provision at a settled clock instant. The host alone can combine registration and setup. */
+  provisionPublicDevice(input: DeviceProvision, handoff?: () => void): void {
+    if (this.mode !== 'public') throw new Error('Device provisioning requires public simulation');
+    const {deveui, name, zone_id, type_id} = input;
+    if (deveui !== deveui.toUpperCase() || this.devices.some(device => device.deveui === deveui)) {
+      throw new Error('Provisioning requires a new device with a canonical identity');
+    }
+    this.advanceTo(this.now);
+    const restoreClock = this.clock.savepoint();
+    const restoreReadings = this.readings.saveDevice(deveui);
+    const before = structuredClone({
+      devices: this.devices, zones: this.zones, valveSettings: this.state.valveSettings,
+      environmentRecords: this.state.environmentRecords, environmentKeys: this.completedEnvironmentKeys,
+      pending: this.state.sessions.pendingOutboxCount,
+    });
+    const write = (method: 'POST' | 'PUT', path: string, body: object) => {
+      const response = this.requestResponse(method, path, body);
+      if (response.status >= 400) throw new Error(`Device setup refused at ${path} (${response.status})`);
+    };
+    const zone = '/api/irrigation-zones/' + zone_id;
+    try {
+      write('POST', '/api/devices', {deveui, name, zone_id, type_id});
+      if (type_id === 'DRAGINO_LSN50') {
+        write('PUT', zone + '/config', {weatherSource: 'auto'});
+      } else if (type_id === 'STREGA_VALVE') {
+        write('PUT', '/api/valves/' + deveui + '/settings', {flow_rate_lpm: input.flowRateLpm});
+        write('PUT', zone + '/schedule', {
+          trigger_metric: input.triggerMetric, threshold_kpa: input.thresholdKpa,
+          duration_minutes: input.durationMinutes, enabled: false,
+        });
+      }
+      this.withWeatherSource(() => this.refreshCompletedEnvironmentRecords());
+      handoff?.();
+    } catch (error) {
+      restoreClock();
+      restoreReadings();
+      this.devices = before.devices;
+      this.zones = before.zones;
+      this.state.valveSettings = before.valveSettings;
+      this.state.environmentRecords = before.environmentRecords;
+      this.completedEnvironmentKeys = before.environmentKeys;
+      this.state.sessions.pendingOutboxCount = before.pending;
+      throw error;
+    }
+  }
+
   removeDevice(eui: string): void {
     cancelTimedCloseHold(this.irrigationPort(), eui);
     this.clock.invalidate(`device:${eui}`);
@@ -473,9 +529,10 @@ export class Simulator {
     if (zoneId !== null) this.estimatedFlowIntervals.push({zoneId, from, until, liters});
     const flow = this.flowDeviceForCommand(command);
     const dayStart = localDayStart(until, this.state.settings.gatewayTimezone);
+    const measured = this.deliveredValveLiters?.(command.expectation_id, from, until) ?? liters;
     const flowZoneKey = zoneId ?? -1;
-    const total = flow ? (this.readings.aggregate(flow.deveui, 'flow_liters_delta', dayStart, until) ?? 0) + liters
-      : (this.flowByZone.get(flowZoneKey) ?? 0) + liters;
+    const total = flow ? (this.readings.aggregate(flow.deveui, 'flow_liters_delta', dayStart, until) ?? 0) + measured
+      : (this.flowByZone.get(flowZoneKey) ?? 0) + measured;
     this.flowByZone.set(flowZoneKey, total);
     this.flowByCommand.set(command.expectation_id, (this.flowByCommand.get(command.expectation_id) ?? 0) + liters);
     const actuationOutcome = this.outcomes.find(entry => entry.expectationId === command.expectation_id);
@@ -485,9 +542,9 @@ export class Simulator {
     const zone = this.zones.find(item => item.id === zoneId);
     if (zone) Object.assign(zone, {daily_volume_liters: Number(total.toFixed(2))});
     if (flow) {
-      flow.latest_data.flow_liters_delta = Number(liters.toFixed(2));
+      flow.latest_data.flow_liters_delta = Number(measured.toFixed(2));
       flow.latest_data.flow_liters_today = Number(total.toFixed(2));
-      if (this.mode === 'public') this.appendFlowSample(command, until, liters);
+      if (this.mode === 'public') this.appendFlowSample(command, until, measured);
     }
   }
   private estimatedLitersBetween(zoneId: number, from: number, until: number): number | null {

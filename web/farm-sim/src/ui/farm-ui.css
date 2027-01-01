@@ -1,138 +1,128 @@
 :root {
-  --cream: #f7ebb9;
-  --ink: #242624;
-  --deep: #182c2b;
-  --green: #244741;
-  --amber: #ffd482;
-  --frame: #759288;
-  --glass: #172c29f2;
+  --cream: #f6efe0;
+  --ink: #1f2926;
+  --deep: #183c36;
+  --green: #24503a;
+  --amber: #f4dc8c;
+  --frame: #648477;
+  --glass: #24453e;
   color-scheme: dark;
 }
 
 * { box-sizing: border-box; }
 
-#farm-scene, #farm-ui {
-  position: absolute;
-  inset: 0;
+#root:has(#farm-scene) {
+  background: var(--deep);
+  padding: max(7px, env(safe-area-inset-top)) 0 max(6px, env(safe-area-inset-bottom));
+  grid-template:
+    "hud hud" auto
+    "scene scene" minmax(0, 1fr)
+    "tools actions" auto
+    "keys actions" auto / auto minmax(0, 1fr);
+  gap: 5px 10px;
+  place-items: stretch;
 }
 
-#farm-ui { pointer-events: none; color: var(--cream); }
-#farm-ui button, #farm-ui input, #farm-ui select, .game-panel, .stick { pointer-events: auto; }
-
+#farm-scene {
+  --farm-fit: fill;
+  position: relative;
+  grid-area: scene;
+  overflow: hidden;
+  background: #233d37;
+}
+#farm-ui { display: contents; color: var(--cream); }
 button, select, input { font: inherit; }
-
 button {
   min-width: 44px;
   min-height: 44px;
-  padding: 0 .65rem;
+  padding: 0 .75rem;
   border: 1px solid var(--frame);
   border-radius: 4px;
+  background: var(--glass);
   color: var(--cream);
-  background: var(--deep);
+  box-shadow: inset 0 -2px #132d28;
   font-weight: 700;
   cursor: pointer;
   touch-action: manipulation;
 }
-
-button:hover, button[aria-pressed=true] { background: var(--amber); border-color: var(--amber); color: var(--ink); }
-button:focus-visible, select:focus-visible, input:focus-visible { outline: 3px solid white; outline-offset: 2px; }
+button:hover, button[aria-pressed=true], .chore { background: var(--amber); border-color: var(--amber); color: var(--ink); }
+button:active { transform: translateY(1px); box-shadow: none; }
+button:focus-visible, select:focus-visible, input:focus-visible { outline: 3px solid #ffd482; outline-offset: 2px; }
 button:disabled { opacity: .55; cursor: default; }
-
 .farm-canvas { touch-action: none; }
 
 .farm-hud {
-  position: absolute;
-  top: max(12px, env(safe-area-inset-top));
-  left: 12px;
-  right: 12px;
+  grid-area: hud;
   display: flex;
-  align-items: start;
-  gap: 8px;
+  align-items: stretch;
+  gap: clamp(6px, 2vw, 25px);
+  padding: 0 12px;
   font-variant-numeric: tabular-nums;
 }
-
-.clock-board, .farm-totals, .game-label, .energy, .field-note, .keys-hint {
-  border: 1px solid var(--frame);
-  border-radius: 4px;
-  background: var(--glass);
+.clock-board { min-width: 180px; align-self: center; }
+.clock-face { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.clock-face time { font: bold 1.1rem ui-monospace, monospace; color: var(--amber); }
+.clock-face span { color: #bfcebc; font-size: .75rem; }
+.game-label, .game-panel small, .field-note b {
+  font: 700 .68rem ui-monospace, monospace;
+  letter-spacing: .05em;
+  color: var(--amber);
 }
+.daylight { position: relative; margin-top: 3px; padding-top: 3px; border-top: 2px solid var(--frame); font-size: .68rem; }
+.daylight i { position: absolute; top: -4px; left: clamp(3px, var(--sun), calc(100% - 3px)); width: 6px; height: 6px; background: var(--amber); }
+.farm-totals { display: flex; align-items: center; border-radius: 3px; background: var(--cream); color: var(--ink); }
+.tally { display: flex; align-items: center; gap: 5px; padding: 2px 13px; }
+.tally + .tally { border-left: 1px solid #c5c4ae; }
+.tally span { font-size: .7rem; white-space: nowrap; }
+.tally strong { display: block; font: bold 1.12rem ui-monospace, monospace; }
+.farm-hud .about-button { margin-left: auto; border-radius: 50%; align-self: center; }
 
-.clock-board { min-width: 154px; padding: 8px 10px 6px; }
-.clock-face { display: flex; align-items: baseline; justify-content: space-between; gap: 9px; }
-.clock-face time { font: 700 1.06rem ui-monospace, monospace; color: var(--amber); }
-.clock-face span { color: #b0c2aa; font-size: .75rem; }
-.daylight { position: relative; margin-top: 8px; font-size: .7rem; }
-.daylight::before { content: ""; position: absolute; top: -8px; width: 100%; height: 23px; border-top: 2px solid #708b81; border-radius: 50% 50% 0 0; }
-.daylight i { position: absolute; top: -3px; left: var(--sun); transform: translate(-50%, var(--lift)); width: 8px; height: 8px; border-radius: 50%; background: var(--amber); }
-.daylight span { display: block; padding-top: 4px; }
-
-.farm-totals { display: flex; gap: 12px; padding: 9px 12px; font-size: .86rem; }
-.farm-totals strong { display: block; color: var(--amber); font: 700 1.15rem ui-monospace, monospace; }
-.farm-hud .about-button { margin-left: auto; }
-.game-label, .game-panel small { font: 600 .7rem ui-monospace, monospace; color: var(--amber); }
-.game-label { padding: 4px 6px; }
-
-.tool-belt {
-  position: absolute;
-  top: 50%;
-  left: 12px;
+.tool-belt { grid-area: tools; display: flex; gap: 5px; align-self: end; margin-left: 12px; }
+.tool-belt button {
   display: grid;
-  gap: 5px;
-  transform: translateY(-50%);
+  grid-template-columns: 32px auto;
+  justify-items: start;
+  align-items: center;
+  gap: 0 3px;
+  padding: 4px 6px;
 }
-
-.tool-belt button { display: flex; width: 61px; align-items: center; justify-content: space-between; padding: 0 4px; }
-.tool-icon { display: block; flex: 0 0 32px; height: 32px; image-rendering: pixelated; }
-.tool-belt small { font-size: .64rem; white-space: nowrap; }
-.energy { width: 61px; padding: 4px; font-size: .62rem; text-align: center; }
-.energy meter { display: block; width: 100%; height: 8px; }
-
+.tool-icon { width: 32px; height: 32px; display: block; image-rendering: pixelated; }
+.tool-name { font-size: .72rem; }
+.tool-belt small { grid-column: 2; font: 600 .64rem ui-monospace, monospace; }
+.tool-belt .tool-icon { grid-row: span 2; }
+.energy { align-self: center; font: .68rem ui-monospace, monospace; white-space: nowrap; }
+.energy meter { display: block; width: 100%; height: 9px; accent-color: #b6d65a; }
+/* Walk cues and nearby chores change without taking height from the farm pane. */
 .action-area {
-  position: absolute;
-  bottom: max(12px, env(safe-area-inset-bottom));
-  right: 12px;
+  grid-area: actions;
+  align-self: end;
+  justify-self: end;
+  block-size: 104px;
+  margin-right: 12px;
+  max-width: 100%;
   display: flex;
   flex-direction: column;
-  align-items: end;
-  gap: 6px;
-}
-
-.farm-actions {
-  display: flex;
   justify-content: end;
-  flex-wrap: wrap;
-  gap: 5px;
 }
-
-.touch-action { display: none; }
-
-.field-note {
-  width: min(360px, 100%);
-  padding: 8px 11px;
-  border-left: 3px solid var(--amber);
-  font-size: .88rem;
-}
-
+.action-area > .field-note { min-height: 0; overflow: auto; }
+.farm-actions { position: relative; flex: none; display: flex; justify-content: end; flex-wrap: wrap; gap: 4px; }
+.farm-navigation { display: contents; }
+.route-list { position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 2; padding: 6px; display: grid;
+  grid-template-columns: repeat(2, minmax(6rem, 1fr)); gap: 4px; background: var(--deep); border: 1px solid var(--frame); box-shadow: 0 4px 12px #172c2980; }
+.route-list button { text-align: left; }
+.raise-phone { background: #d5e2d2; color: var(--ink); }
+.field-note { padding: 5px 9px; margin-bottom: 4px; border-left: 3px solid var(--amber); font-size: .85rem; line-height: 1.28; }
 .field-note p { margin: 0; }
-.field-note p + p { margin-top: 5px; color: #d5dcc5; }
-.field-note b { font-family: ui-monospace, monospace; color: var(--amber); margin-right: 5px; }
-.keys-hint { position: absolute; left: 12px; bottom: 12px; margin: 0; padding: 6px 8px; font-size: .71rem; }
+.field-note p + p { margin-top: 3px; color: #dae2cf; }
+.field-note b { margin-right: 5px; }
+.keys-hint { grid-area: keys; margin: 0 0 0 12px; align-self: end; color: #d0dac7; font-size: .67rem; }
 
 .stick {
-  display: none;
-  position: absolute;
-  bottom: max(12px, env(safe-area-inset-bottom));
-  left: 12px;
-  width: 78px;
-  height: 78px;
-  place-items: center;
-  border: 2px solid var(--frame);
-  border-radius: 50%;
-  background: #172c29c9;
-  touch-action: none;
+  display: none; grid-area: stick; align-self: end; justify-self: start; margin-left: 8px;
+  width: 68px; height: 68px; place-items: center; border: 2px solid var(--frame);
+  border-radius: 50%; background: var(--glass); touch-action: none;
 }
-
-.stick span { width: 28px; height: 28px; border-radius: 50%; background: var(--amber); }
+.stick span { width: 26px; height: 26px; border-radius: 50%; background: var(--amber); }
 
 .game-panel {
   padding: 16px;
@@ -162,6 +152,11 @@ button:disabled { opacity: .55; cursor: default; }
 .calculator input { width: 6rem; }
 .calculator output { font-weight: 700; }
 .panel-actions { display: flex; gap: 6px; flex-wrap: wrap; margin: 9px 0; }
+.counter-totals { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; }
+.story-counter input { display: block; width: 7rem; margin-top: 4px; }
+.counter-confirm { padding: 0 8px; border-top: 1px solid var(--frame); }
+.counter-kit { padding: 0 0 6px; border-top: 1px solid var(--frame); }
+.counter-kit summary { min-height: 44px; padding: .7rem 0; cursor: pointer; }
 
 .report { width: min(920px, calc(100% - 24px)); }
 .report-table { overflow: auto; max-height: 54vh; }
@@ -176,113 +171,117 @@ button:disabled { opacity: .55; cursor: default; }
   inset: 0;
   display: grid;
   place-items: center;
-  background: #121822ed;
+  background: #171c38bc;
   pointer-events: auto;
   animation: night-fade .2s ease-out;
 }
 
 @keyframes night-fade { from { opacity: 0; } to { opacity: 1; } }
-.bedtime { min-width: min(290px, calc(100% - 24px)); }
+.bedtime { min-width: min(320px, calc(100% - 24px)); padding: 0 20px 18px; border-color: var(--ink);
+  max-height: calc(100dvh - 16px); overflow-y: auto;
+  background: var(--cream); color: var(--ink); box-shadow: 5px 6px #132d28; }
+.bedtime h2 { display: flex; align-items: center; justify-content: space-between; margin: 0 -20px 16px;
+  padding: 12px 18px; background: var(--green); color: var(--cream); }
+.bedtime dl div + div { border-top: 1px solid #cdc6af; padding-top: 8px; }
+.bedtime button { width: 100%; }
 .bedtime dl div { display: flex; justify-content: space-between; margin: 8px 0; }
-.bedtime dd { font-variant-numeric: tabular-nums; color: var(--amber); }
+.bedtime dd { font: bold 1rem ui-monospace, monospace; color: var(--deep); }
 
-#farm-phone {
-  position: absolute;
-  z-index: 3;
-  right: max(12px, env(safe-area-inset-right));
-  bottom: 12px;
-  width: min(390px, calc(100% - 24px));
-  height: calc(100% - 78px);
-  border: 3px solid var(--frame);
-  border-radius: 9px;
-  overflow: hidden;
-  background: var(--deep);
+@media (orientation: landscape) and (min-width: 700px) {
+  #root:has(#farm-phone:not([hidden])) {
+    grid-template: "hud phone" auto "scene phone" minmax(0, 1fr) / minmax(0, 1fr) calc(var(--dock-width) + 12px);
+  }
 }
-
-#farm-phone iframe { display: block; width: 100%; height: 100%; border: 0; }
-.phone-controls { position: absolute; top: 12px; right: 12px; z-index: 5; max-width: calc(100% - 24px); }
-.phone-starting {
-  display: grid;
-  place-items: center;
-  height: 100%;
-  margin: 0;
-  color: var(--cream);
-  animation: night-fade .75s ease-in-out infinite alternate;
+@media (pointer: coarse) and (max-height: 600px) {
+  #root:has(#farm-phone:not([hidden])) { grid-template-columns: minmax(0,1fr) 0; }
 }
-.phone-notice { position: absolute; bottom: 12px; right: 12px; z-index: 4; }
+.phone-notes .field-note { margin: 0; padding: 8px 14px; }
 
-@media (max-width: 540px) {
-  #farm-phone { bottom: 64px; height: calc(100% - 130px); }
-  .phone-controls { top: auto; bottom: 12px; }
-  .phone-notice { right: auto; left: 12px; max-width: calc(100% - 154px); }
+@media (orientation: landscape) and (max-width: 900px) {
+  .clock-board { min-width: 130px; }
+  .tally { padding: 2px 7px; }
+  .tally .tool-icon { display: none; }
 }
-
-@media (pointer: coarse), (max-width: 760px) {
+@media (orientation: landscape) and (max-width: 1000px) {
+  .action-area { block-size: 126px; }
+}
+@media (max-width: 1100px) {
+  .tool-name { display: none; }
+}
+@media (pointer: coarse) and (orientation: landscape) {
+  #root:has(#farm-scene):has(.stick) {
+    grid-template: "hud hud hud" auto "scene scene scene" minmax(0, 1fr)
+      "stick tools actions" auto / auto auto minmax(0, 1fr);
+  }
   .stick { display: grid; }
   .keys-hint { display: none; }
-  .action-area { left: 98px; }
-  .touch-action { display: inline-block; }
 }
-
-@media (max-width: 540px) {
-  .farm-hud { gap: 5px; left: 7px; right: 7px; }
-  .clock-board { min-width: 112px; }
-  .farm-totals { gap: 6px; padding: 7px 6px; font-size: .68rem; }
-  .farm-totals strong { font-size: .96rem; }
-  .game-label { position: absolute; top: 67px; }
-  .tool-belt { left: 7px; top: 118px; transform: none; }
-  .action-area { right: 7px; }
-}
-
-@media (max-height: 470px) {
-  .tool-belt { top: 91px; transform: none; gap: 3px; }
-  .tool-belt button { width: 51px; }
-  .energy { position: absolute; top: -28px; width: 64px; }
-}
-
-/* Portrait: status bar, farm view across the full width, tool row, then notes, actions and stick at
-   the bottom. All of them sit in one grid on #root, so none can cover the view. The scene row takes
-   the height the other rows leave, and gives it up first on a short screen, so the bottom row and
-   Sleep stay on screen. --farm-fit gives the renderer the portrait view: a whole-number scale from
-   the width, and a view as tall as the row (portraitViewport, src/view/camera.ts).
-   Panels, the phone and the sleep screen stay absolutely positioned against #root. */
 @media (orientation: portrait) {
-  #root {
-    grid-template:
-      "hud hud" auto
-      "scene scene" minmax(0, 1fr)
-      "tools tools" auto
-      "stick actions" auto / auto minmax(0, 1fr);
-    gap: 6px 8px;
-    place-items: stretch;
-    padding: max(12px, env(safe-area-inset-top)) 0 max(12px, env(safe-area-inset-bottom));
+  #root:has(#farm-scene) {
+    grid-template: "hud hud" auto "scene scene" minmax(0, 1fr) "tools tools" auto
+      "stick actions" auto / 78px minmax(0, 1fr);
+    gap: 6px 2px;
   }
-  #farm-ui { display: contents; }
-  #farm-scene {
-    --farm-fit: width;
-    position: relative;
-    inset: auto;
-    grid-area: scene;
-    overflow: hidden;
-  }
-  .farm-hud { position: static; grid-area: hud; display: grid; grid-template-columns: auto auto 1fr; margin: 0 7px; }
-  .farm-hud .game-label { position: static; justify-self: start; }
-  .tool-belt {
-    position: static;
-    grid-area: tools;
-    grid-auto-flow: column;
-    grid-auto-columns: minmax(0, 1fr);
-    margin: 0 7px;
-    transform: none;
-  }
-  .tool-belt button { width: auto; flex-direction: column; justify-content: center; padding: 0; }
-  .tool-icon { width: 32px; }
-  .energy { position: static; width: auto; }
-  .stick, .keys-hint { position: static; grid-area: stick; align-self: end; margin-left: 12px; }
-  .keys-hint { max-width: 15rem; }
-  .action-area { position: static; grid-area: actions; align-self: end; margin-right: 7px; }
+  #farm-scene { --farm-fit: width; }
+  .farm-hud { align-items: center; padding: 0 7px; gap: 6px; }
+  .clock-board { min-width: 0; flex: 1; }
+  .clock-face { flex-wrap: wrap; gap: 0 6px; }
+  .game-label { display: block; }
+  .farm-totals { flex: 0 1 auto; }
+  .tally { padding: 5px 6px; }
+  .tally .tool-icon { display: none; }
+  .tally strong { font-size: .95rem; }
+  .tool-belt { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)) auto; margin: 0 7px; gap: 3px; }
+  .tool-belt button { grid-template-columns: 1fr; justify-items: center; padding: 2px; }
+  .tool-belt small { grid-column: 1; }
+  .tool-name { display: block; font-size: .65rem; }
+  .tool-belt .shortcut { display: none; }
+  .stick { display: grid; }
+  .keys-hint { display: none; }
+  .action-area { block-size: 130px; margin-right: 7px; }
+  .farm-actions button { font-size: .8rem; padding: 0 .5rem; }
+  .field-note { font-size: .8rem; }
 }
-
+@media (max-height: 480px) and (orientation: landscape) {
+  .tool-name { display: none; }
+  .tool-belt { margin-left: 4px; gap: 2px; }
+  .stick { width: 48px; height: 48px; }
+  .action-area { margin-right: 4px; }
+}
 @media (prefers-reduced-motion: reduce) {
   .sleep-screen, .phone-starting { animation: none; }
 }
+
+.field-marks { position: absolute; pointer-events: none; overflow: hidden; }
+.field-status { position: absolute; top: 8px; inset-inline: 8px; z-index: 1; display: grid; justify-items: center; gap: 4px; }
+.field-status p { margin: 0; padding: 4px 8px; border: 1px solid var(--frame); border-radius: 5px;
+  background: #183c36f2; color: var(--cream); font: 700 .75rem/1.3 system-ui, sans-serif; text-align: center; }
+.field-status .tap-status { border-color: var(--amber); color: var(--amber); font-variant-numeric: tabular-nums; }
+.field-mark { position: absolute; transform: translate(-50%, -50%); }
+.field-mark.aim { image-rendering: pixelated; }
+.field-mark > span {
+  position: absolute; left: 50%; transform: translateX(-50%); top: 100%; white-space: nowrap;
+  padding: 1px 4px; color: var(--cream); background: var(--ink); font: 600 11px/1.3 system-ui, sans-serif;
+}
+.field-mark.guide > span { top: auto; bottom: 100%; background: var(--amber); color: var(--ink); }
+.field-mark.guide::before {
+  content: ''; position: absolute; left: 50%; top: 0; transform: translateX(-50%);
+  border: 5px solid transparent; border-top: 7px solid var(--amber);
+}
+.field-mark.guide.near-top > span { bottom: auto; top: 100%; }
+.field-mark.guide.near-top::before { top: auto; bottom: 0; border-color: transparent; border-bottom-color: var(--amber); }
+.field-mark.aim.near-bottom > span { top: auto; bottom: 100%; }
+.field-mark.near-left > span { left: 0; transform: none; }
+.field-mark.near-right > span { left: auto; right: 0; transform: none; }
+.field-mark.picked { image-rendering: pixelated; }
+.field-mark.picked::before, .field-mark.edge::before { display: none; }
+
+.tally.credited { background: var(--amber); border-radius: 3px; }
+.aim-caption { font-weight: bold; }
+.leaf-pair { display: flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
+
+.rain-choice { margin: 5px 0; }
+.rain-choice dl { display: flex; gap: 10px; margin: 4px 0; }
+.rain-choice dt { font-size: .72rem; }
+.rain-choice dd { margin: 0; color: var(--amber); font-weight: bold; }
+.rain-choice button { margin: 2px; }

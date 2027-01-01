@@ -21,7 +21,8 @@ export function createReadingSource(world: World, start: number, seed: number, n
         return {swt_1: reading(1), swt_2: reading(2), bat_pct};
       }
       case 'DRAGINO_LSN50': {
-        const from = Math.max(start, at - sampleIntervalMs());
+        const creation = Date.parse((device as {created_at?: string}).created_at ?? '');
+        const from = Math.max(Number.isFinite(creation) ? creation : start, at - sampleIntervalMs());
         const rain = world.rainMmBetween(from, at);
         const liters = world.manualTapLitersBetween(from, at);
         const per10 = (delta: number) => at > from ? round2(delta * 10 * MINUTE_MS / (at - from)) : 0;

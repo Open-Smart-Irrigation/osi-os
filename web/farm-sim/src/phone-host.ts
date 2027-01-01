@@ -1,3 +1,4 @@
+import {createPhoneFrame} from './ui/phone-frame';
 import type {DemoResponse} from './core/osi/types';
 
 export interface PhoneStorage {
@@ -14,6 +15,8 @@ export interface FarmPhonePort {
 }
 
 export interface PhoneHost {
+  notes: HTMLElement;
+  updateClock(): void;
   raise(): void;
   lower(): void;
   isOpen(): boolean;
@@ -34,11 +37,14 @@ declare global {
 export function createPhoneHost(
   slot: HTMLElement,
   source: PhoneSource,
-  {language = 'en', storage = {local: new Map(), session: new Map()}}: {
+  {onLower, language = 'en', storage = {local: new Map(), session: new Map()}}: {
+    onLower(): void;
     language?: string;
     storage?: PhoneStorage;
-  } = {},
+  },
 ): PhoneHost {
+  const device = createPhoneFrame(slot, onLower, language);
+  const updateClock = () => device.updateClock(source.phoneNow());
   let open = false;
   let frame: HTMLIFrameElement | undefined;
   let starting: number | undefined;
@@ -62,7 +68,7 @@ export function createPhoneHost(
     starting = undefined;
     window.farmSimPhone = port;
     frame = document.createElement('iframe');
-    frame.title = 'OSI OS phone';
+    frame.title = language === 'pl' ? 'Telefon z OSI OS' : 'OSI OS phone';
     frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-modals');
     frame.referrerPolicy = 'no-referrer';
     frame.loading = 'lazy';
@@ -70,7 +76,7 @@ export function createPhoneHost(
     url.searchParams.set('lang', language);
     url.hash = '/dashboard';
     frame.src = url.href;
-    slot.replaceChildren(frame);
+    device.app.replaceChildren(frame);
   }
 
   function refresh(keys: readonly string[] = ['*']) {
@@ -86,29 +92,29 @@ export function createPhoneHost(
     starting = undefined;
     pendingRefresh = undefined;
     slot.hidden = true;
-    if (frame) {
-      frame.inert = true;
-      frame.style.visibility = 'hidden';
-    }
+    slot.inert = true;
   }
 
   slot.hidden = true;
   return {
+    notes: device.notes,
+    updateClock,
     raise() {
       if (open || !source.isPhoneOpen()) return;
       open = true;
+      updateClock();
       slot.hidden = false;
+      slot.inert = false;
+      device.focusHome();
       if (frame) {
-        frame.inert = false;
-        frame.style.visibility = 'visible';
         refresh();
         return;
       }
       const status = document.createElement('p');
       status.setAttribute('role', 'status');
       status.className = 'phone-starting';
-      status.textContent = 'Phone starting…';
-      slot.replaceChildren(status);
+      status.textContent = language === 'pl' ? 'Uruchamianie telefonu…' : 'Phone starting…';
+      device.app.replaceChildren(status);
       starting = window.setTimeout(mount, 1500);
     },
     lower,
@@ -132,7 +138,7 @@ export function createPhoneHost(
     dispose() {
       lower();
       if (window.farmSimPhone === port) delete window.farmSimPhone;
-      slot.replaceChildren();
+      device.dispose();
       revalidate = undefined;
     },
   };

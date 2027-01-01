@@ -1,6 +1,9 @@
 import type {Command} from './commands';
 import type {IrrigationEvent, ReplayHeader, WorldDayView} from './types';
 import type {SliceReport} from './report';
+import type {StoryMarket, StoryMarketCommand} from './story-market';
+import type {StoryBeat} from './story-scenes';
+import type {StoryKit} from './story-equipment';
 
 interface Payloads {
   session_start: ReplayHeader;
@@ -13,6 +16,14 @@ interface Payloads {
   trigger_evaluation: object;
   world_daily: WorldDayView;
   harvest: {tile: {x: number; y: number}; kg: number};
+  story_counter: {firstVisit: boolean};
+  story_mara: Record<string, never>;
+  story_read: {beat: StoryBeat};
+  story_installation: {kit: StoryKit; installed: boolean; reason?: string};
+  story_market: {
+    action: StoryMarketCommand['kind'] | 'advance';
+    market: ReturnType<StoryMarket['view']>;
+  };
   report: SliceReport;
   slow_frame: {dropped_ms: number};
 }

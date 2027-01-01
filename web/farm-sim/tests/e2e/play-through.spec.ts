@@ -63,7 +63,7 @@ test('built farm boots, walks, picks, pumps, waters in two ways and wakes on day
     if (!request.url().startsWith(testInfo.project.use.baseURL!)) offsite.push(request.url());
   });
   await page.addInitScript(instrumentPage);
-  await page.goto('./index.html');
+  await page.goto('./index.html?practice&hud=full');
   await expect(page.getByText('Day 1', {exact: false})).toBeVisible();
   await expect(page.getByLabel('Movement stick')).toBeVisible();
   // Portrait layout: the farm view spans at least 95 % of the width and ends above the tool row.
@@ -79,16 +79,17 @@ test('built farm boots, walks, picks, pumps, waters in two ways and wakes on day
   expect(portrait).toMatchObject({x: 3, y: 3, shown: [0, 0]});
   expect(portrait.view).toMatch(/^274x\d+$/);
   expect(Number(portrait.view!.split('x')[1])).toBeGreaterThan(270);
-  // A short portrait screen takes height from the view first: Sleep stays on screen, and the view
+  // A short portrait screen takes height from the view first: the route control stays on screen, and the view
   // still ends above the tool row. Then the test goes back to 412 x 760.
-  const sleep = page.getByRole('button', {name: 'Sleep'});
+  const routes = page.getByRole('button', {name: 'Go to…'});
+  await expect(page.getByRole('button', {name: 'Pump'})).toBeHidden();
   const toolRow = page.getByLabel('Tools', {exact: true});
   for (const size of [{width: 360, height: 560}, {width: 412, height: 600}]) {
     await page.setViewportSize(size);
     await expect.poll(async () => {
-      const button = await sleep.boundingBox();
+      const button = await routes.boundingBox();
       return button ? button.y + button.height : Infinity;
-    }, {message: 'Sleep at ' + size.width + ' x ' + size.height}).toBeLessThanOrEqual(size.height);
+    }, {message: 'Go to at ' + size.width + ' x ' + size.height}).toBeLessThanOrEqual(size.height);
     await expect.poll(async () => {
       const [shortView, shortTools] = await Promise.all([farmView.boundingBox(), toolRow.boundingBox()]);
       return shortView && shortTools && shortView.height > 0 ? shortTools.y - (shortView.y + shortView.height) : -1;
@@ -108,18 +109,24 @@ test('built farm boots, walks, picks, pumps, waters in two ways and wakes on day
   await tapTile(page, 12, 10);
   // One tile's seeded ripe batch: 27 g (plan 6.6).
   await expect(page.getByTestId('picked')).toHaveText('0.03');
+  await expect(page.getByRole('button', {name: 'Pick tomatoes'})).toBeVisible();
+  await page.screenshot({path: join(target, 'portrait-at-bed.png')});
 
   // One pump stroke adds 20 L to the tutorial's 300 L tank (plan 6.5, 6.6).
+  await routes.tap();
   await page.getByRole('button', {name: 'Pump'}).tap();
   await expect(page.getByTestId('tank-litres')).toHaveText('320');
+  await routes.tap();
   await page.getByRole('button', {name: 'Fill can'}).tap();
   await expect(page.getByRole('button', {name: 'Watering can'})).toHaveText(/10 L/);
   await page.getByRole('button', {name: 'Watering can'}).tap();
+  await routes.tap();
   await page.getByRole('button', {name: 'Feel soil'}).tap();
   await expect(page.getByRole('status')).toHaveText(/soil feels/);
   await tapTile(page, 12, 10);
   await expect(page.getByTestId('litres-used')).toHaveText('2.0');
 
+  await routes.tap();
   await page.getByRole('button', {name: 'Open tap'}).tap();
   await expect(page.getByRole('button', {name: 'Close tap'})).toBeVisible();
   await expect.poll(async () => Number(await page.getByTestId('litres-used').textContent())).toBeGreaterThan(3);
@@ -145,8 +152,29 @@ test('built farm boots, walks, picks, pumps, waters in two ways and wakes on day
   expect(errors).toEqual([]);
 });
 
+test('the painted farmhouse door explains daytime sleep and works after dusk', async ({page}) => {
+  await page.addInitScript(instrumentPage);
+  await page.goto('./index.html?practice&hud=full');
+  await expect(page.getByLabel('Farm view')).toHaveAttribute('data-camera', /,/);
+  await expect(page.getByRole('button', {name: 'Sleep at 18:00'})).toBeDisabled();
+  // The painted door straddles a tile boundary one row above the entrance waypoint.
+  const paintedDoor = [3.5, 5] as const;
+  await tapTile(page, ...paintedDoor);
+  await expect(page.getByRole('status')).toHaveText('Use Sleep at the house after 18:00.');
+  await expect(page.getByText('Day 1', {exact: false})).toBeVisible();
+
+  await page.evaluate(() => { window.farmFastForward = true; });
+  await expect(page.getByRole('button', {name: 'Sleep', exact: true})).toBeEnabled({timeout: 60_000});
+  await page.evaluate(() => { window.farmFastForward = false; });
+  await tapTile(page, ...paintedDoor);
+  await expect(page.getByRole('region', {name: 'Bedtime card'})).toBeVisible();
+  await expect(page.locator('time')).toHaveText('05:50');
+  await page.getByRole('button', {name: 'Wake at 05:50'}).tap();
+  await expect(page.getByText('Day 2', {exact: false})).toBeVisible();
+});
+
 test('the T3 host mounts lazily, dispatches a phone write and freezes its clock when lowered', async ({page}) => {
-  await page.goto('./index.html?facilitator');
+  await page.goto('./index.html?facilitator&hud=full');
   const panel = page.getByRole('region', {name: 'Facilitator'});
   await panel.getByLabel('Tier').selectOption('3');
   await panel.getByRole('button', {name: 'Start new run'}).tap();

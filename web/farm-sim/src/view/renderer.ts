@@ -3,10 +3,11 @@ import {
   Application, Container, Mesh, MeshGeometry, RenderTexture, Shader, Sprite, Texture, UniformGroup,
   type WebGLRenderer,
 } from 'pixi.js';
+import type {ChoreCue} from './chore-cue';
 import {Actors} from './actors';
 import {diskTexture, loadFarmAtlas} from './atlas';
 import {
-  cameraShift, fitViewport, followCamera, LANDSCAPE_VIEW, portraitViewport, setCurrentViewport, TILE_SIZE, type ViewSize,
+  bedOverview, cameraShift, fitViewport, followCamera, landscapeViewport, LANDSCAPE_VIEW, portraitViewport, setCurrentViewport, TILE_SIZE, type ViewSize,
 } from './camera';
 import {LIGHT_MASKS, lightingAt, lightLook} from './lighting';
 import {Particles} from './particles';
@@ -115,17 +116,26 @@ export async function createFarmRenderer(mount: HTMLElement, generatedBase: URL)
 
   let scale = 1;
   let dpr = 0;
+  let sizeDirty = true;
   let view = LANDSCAPE_VIEW;
   let mapHeight = Infinity;
+  let mapWidth = Infinity;
+  let phoneOpen = false;
+  let overview: ReturnType<typeof bedOverview>;
+  let splitView = false;
   let cameraAt = '';
+  let originX = 0, originY = 0;
   let runningDrip: boolean | undefined;
   function resize() {
     dpr = window.devicePixelRatio || 1;
     const rect = mount.getBoundingClientRect();
     // The portrait layout in farm-ui.css sets --farm-fit: width on the game's scene mount.
-    const portrait = getComputedStyle(mount).getPropertyValue('--farm-fit').trim() === 'width';
+    const layout = getComputedStyle(mount).getPropertyValue('--farm-fit').trim();
+    splitView = layout === 'fill' && phoneOpen;
     const [deviceWidth, deviceHeight] = [Math.round(rect.width * dpr), Math.round(rect.height * dpr)];
-    const viewport = portrait ? portraitViewport(deviceWidth, deviceHeight, mapHeight)
+    const viewport = layout === 'width' ? portraitViewport(deviceWidth, deviceHeight, mapHeight)
+      : layout === 'fill' && Number.isFinite(mapWidth) ? landscapeViewport(deviceWidth, deviceHeight,
+        {width: mapWidth, height: mapHeight}, splitView ? overview?.width : undefined)
       : {...fitViewport(deviceWidth, deviceHeight), view: LANDSCAPE_VIEW};
     scale = viewport.scale;
     if (viewport.view.width !== view.width || viewport.view.height !== view.height) {
@@ -135,38 +145,51 @@ export async function createFarmRenderer(mount: HTMLElement, generatedBase: URL)
     }
     setCurrentViewport(view, scale);
     // The canvas carries its logical view size and camera position; the browser tests read both.
-    canvas.dataset.view = view.width + 'x' + view.height;
-    renderer.resize(viewport.width, viewport.height);
+    const viewLabel = view.width + 'x' + view.height;
+    if (canvas.dataset.view !== viewLabel) canvas.dataset.view = viewLabel;
+    if (canvas.width !== viewport.width || canvas.height !== viewport.height) {
+      renderer.resize(viewport.width, viewport.height);
+    }
     display.scale.set(scale);
     Object.assign(canvas.style, {
       width: viewport.width / dpr + 'px', height: viewport.height / dpr + 'px',
       left: viewport.left / dpr + 'px', top: viewport.top / dpr + 'px',
     });
   }
-  const sizeObserver = new ResizeObserver(resize);
+  // Resizing the backing store clears it. Apply layout changes just before drawing.
+  const sizeObserver = new ResizeObserver(() => { sizeDirty = true; });
   sizeObserver.observe(mount);
-  resize();
 
   const restore = () => terrain.invalidate();
   canvas.addEventListener('webglcontextrestored', restore);
 
   return {
     canvas,
+    get fieldFrame() {
+      return {view, originX, originY};
+    },
     atlasRegion(id: string) {
       const {image, width, height} = atlas.data;
       return {image, width, height, frame: atlas.frame(id)};
     },
-    render(vm: Readonly<ViewModel>, animationMs: number, quality: QualityTier = 'standard', playerElapsedMs?: number) {
+    render(vm: Readonly<ViewModel>, animationMs: number, quality: QualityTier = 'standard', playerElapsedMs?: number, cue?: ChoreCue) {
       if (renderer.context.isLost) return false;
       // A portrait view is no taller than the map.
-      if (dpr !== (window.devicePixelRatio || 1) || vm.map.height * TILE_SIZE !== mapHeight) {
+      if (sizeDirty || dpr !== (window.devicePixelRatio || 1) || vm.map.height * TILE_SIZE !== mapHeight
+        || vm.map.width * TILE_SIZE !== mapWidth || phoneOpen !== vm.phoneOpen) {
         mapHeight = vm.map.height * TILE_SIZE;
+        mapWidth = vm.map.width * TILE_SIZE;
+        phoneOpen = vm.phoneOpen;
+        overview = phoneOpen ? bedOverview(vm.map) : undefined;
+        sizeDirty = false;
         resize();
       }
-      const camera = followCamera(vm.map, vm.player.at, view);
+      const camera = followCamera(vm.map, (splitView && overview ? overview.focus : vm.player.at), view);
       const shiftX = cameraShift(camera.subX, scale);
       const shiftY = cameraShift(camera.subY, scale);
-      const at = (camera.x + shiftX / scale) + ',' + (camera.y + shiftY / scale);
+      originX = camera.x + shiftX / scale;
+      originY = camera.y + shiftY / scale;
+      const at = originX + ',' + originY;
       if (at !== cameraAt) canvas.dataset.camera = cameraAt = at;
       const lighting = lightingAt(vm.sky);
       world.position.set(-camera.x, -camera.y);
@@ -187,13 +210,13 @@ export async function createFarmRenderer(mount: HTMLElement, generatedBase: URL)
           index++;
         }
       }
-      actors.sync(vm, lighting, animationMs, playerElapsedMs);
+      actors.sync(vm, lighting, animationMs, playerElapsedMs, cue);
       const dripWet = vm.dripLine.some(tile => tile.wet);
       if (dripWet !== runningDrip) {
         runningDrip = dripWet;
         canvas.setAttribute('aria-description', dripWet ? 'Drip line running' : 'Drip line idle');
       }
-      particles.sync(vm, camera, view, animationMs, qualitySettings(quality).particleLimit, actors.wetEmitters);
+      particles.sync(vm, camera, view, animationMs, qualitySettings(quality).particleLimit, actors.wetEmitters, cue);
       renderer.render({container: world, target: albedo, clear: true, clearColor: '#3b2a33'});
 
       for (let i = 0; i < actors.lights.length; i++) {

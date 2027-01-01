@@ -1,6 +1,6 @@
 # Asset provenance
 
-Every image the game draws is generated from TypeScript in this package, and the package holds no third-party asset. No image, audio or font file is tracked under `web/farm-sim/`: apart from `.gitignore`, the tracked files are `.ts`, `.tsx`, `.mjs`, `.json`, `.css`, `.html`, `.md` and `.txt` sources, and none of them embeds an image, audio or font `data:` URI. M1 has no audio (plan 1.2). The built phone also carries images that come with the OSI app, among them third-party Leaflet images; see "Assets from outside the package". The plan's originality rules (sections 1.1 and 8.1) apply to all art: real-world references described in words, no sprite packs, and a palette picked for this setting.
+The farm atlas and pixel font are generated from TypeScript in this package. The Android launcher icon is a vector drawable in `android/res/drawable/farm_icon.xml`. For picking, pumping and pouring, `src/view/chore-sound.ts` synthesizes short notes from oscillators and gain envelopes. The field book has a sound switch. The built phone also carries images that come with the OSI app, among them third-party Leaflet images; see "Assets from outside the package". The plan's originality rules (sections 1.1 and 8.1) apply to all art: real-world references described in words, no sprite packs, and a palette picked for this setting.
 
 ## How the art is made
 

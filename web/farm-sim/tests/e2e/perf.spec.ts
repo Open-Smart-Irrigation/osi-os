@@ -105,7 +105,7 @@ test('the T4 baseline workload stays inside the section 12 CI gates', async ({pa
   await cdp.send('Performance.enable');
   // Boot under the throttle, so the frame-quality choice in src/view/quality.ts sees the throttled CPU.
   await cdp.send('Emulation.setCPUThrottlingRate', {rate: RATE});
-  await page.goto('./index.html?facilitator&perf');
+  await page.goto('./index.html?facilitator&perf&hud=full');
   const facilitator = page.getByRole('region', {name: 'Facilitator'});
   await slow(facilitator).toBeVisible();
   await facilitator.getByLabel('Scenario').selectOption('baseline');
@@ -131,8 +131,10 @@ test('the T4 baseline workload stays inside the section 12 CI gates', async ({pa
   // 1. Morning chores before the phone has ever been raised.
   await measure('play', async () => {
     await hold('ArrowRight', 1_000);
+    await page.getByRole('button', {name: 'Go to…'}).click();
     await page.getByRole('button', {name: 'Pump'}).click();
     await page.waitForTimeout(6_000);
+    await page.getByRole('button', {name: 'Go to…'}).click();
     await page.getByRole('button', {name: 'Feel soil'}).click();
     await page.waitForTimeout(6_000);
     await hold('ArrowLeft', 1_000);
@@ -160,6 +162,7 @@ test('the T4 baseline workload stays inside the section 12 CI gates', async ({pa
   await measure('play', async () => {
     await expect.poll(litresUsed, {timeout: 120_000}).toBeGreaterThan(litresBeforeDrip);
     await slow(farm).toHaveAttribute('aria-description', 'Drip line idle');
+    await page.getByRole('button', {name: 'Go to…'}).click();
     await page.getByRole('button', {name: 'Fill can'}).click();
     await page.waitForTimeout(5_000);
   });
@@ -196,6 +199,7 @@ test('the T4 baseline workload stays inside the section 12 CI gates', async ({pa
     await slow(page.locator('time')).toHaveText('05:50');
     await page.getByRole('button', {name: 'Wake at 05:50'}).click();
     await slow(page.getByText('Day 2', {exact: false})).toBeVisible();
+    await page.getByRole('button', {name: 'Go to…'}).click();
     await page.getByRole('button', {name: 'Feel soil'}).click();
     await page.waitForTimeout(Math.max(5_000, PLAY_MS - playMs() - (Date.now() - started)));
   });

@@ -228,6 +228,17 @@ export class ReadingLedger {
     return structuredClone(this.samples.get(deviceEui) ?? []);
   }
 
+  saveDevice(deviceEui: string): () => void {
+    const samples = structuredClone(this.samples.get(deviceEui));
+    const indexes = structuredClone(this.sampleIndexes.get(deviceEui));
+    return () => {
+      if (samples) this.samples.set(deviceEui, samples);
+      else this.samples.delete(deviceEui);
+      if (indexes) this.sampleIndexes.set(deviceEui, indexes);
+      else this.sampleIndexes.delete(deviceEui);
+    };
+  }
+
   latest(deviceEui: string, field: string): number | null {
     const latest = this.latestSample(deviceEui);
     const value = latest?.values[field];

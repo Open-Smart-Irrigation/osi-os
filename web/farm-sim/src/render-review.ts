@@ -51,7 +51,7 @@ export function makeReview(renderer: Pick<Renderer, 'render'>, header: ReplayHea
       world.stepTo(now);
       const vm = world.viewModel(now);
       renderer.render(vm, tick * TICK_MS, 'standard', 0);
-      return {tick, date: vm.sky.date, hour: vm.sky.hour, rainfall: vm.sky.rainMmPerHour};
+      return {tick, now, date: vm.sky.date, hour: vm.sky.hour, rainfall: vm.sky.rainMmPerHour};
     },
     async benchmark(durationMs: number) {
       let world = new World(header, TUTORIAL_SCENARIO);
@@ -88,7 +88,7 @@ export function makeReview(renderer: Pick<Renderer, 'render'>, header: ReplayHea
                 resolve();
                 return;
               }
-              if (slot > lastSlot) {
+              if (elapsed >= 0 && slot > lastSlot) {
                 const stepStart = performance.now();
                 accumulator = Math.min(accumulator + Math.max(0, frame - previous), 8 * TICK_MS);
                 previous = frame;

@@ -1,6 +1,7 @@
 import {useState} from 'preact/hooks';
 import type {RunFeedback} from '../core/replay';
 import type {SliceReport} from '../core/report';
+import type {OrderReceipt} from '../core/story-market';
 import type {ReplayHeader, Scenario, Tier, WorldDayView} from '../core/types';
 
 export const TIER_NAMES = ['Manual farm', 'Soil readings', 'Water demand', 'Phone valve', 'Automatic trigger'] as const;
@@ -51,12 +52,19 @@ function WaterRow({day}: {day: Omit<WorldDayView, 'date' | 'at' | 'meanKs' | 'st
 }
 
 /** Core builds the T4 comparison into the report. */
-export function Report({report, restart, exportLog}: {report: SliceReport; restart(): void; exportLog(): void}) {
+export function Report({report, order, repairedCrate, message, saveNotice, restart, exportLog, exportReplay}: {
+  report: SliceReport; order?: OrderReceipt; repairedCrate?: boolean; message?: string; saveNotice?: string;
+  restart(): void; exportLog(): void; exportReplay?(): void;
+}) {
   const {comparison} = report;
   return <section class="game-panel floating report" aria-label="Slice report">
     <header><h2>Farm report <small>game</small></h2></header>
     <p><b>{report.total.pickedKg} kg</b> picked · <b>{report.total.stressDays}</b> bed A stress days</p>
     {comparison && <p>{comparison}</p>}
+    {order && <p>Kitchen order · {order.promisedGrams ? `${order.deliveredGrams} of ${order.promisedGrams} g delivered`
+      : `${order.deliveredGrams} g delivered without a promise`} · {(order.bonus / 100).toFixed(2)} credits bonus
+      {order.cause === 'deadline' && order.promisedGrams > order.deliveredGrams && ' · Delivery window closed'}
+      {order.cause === 'nothing-today' && ' · Nothing brought to the kitchen'}</p>}
     <div class="report-table" tabIndex={0}>
       <table>
         <thead><tr><th>Farm date</th><th>Rain (mm)</th><th>Can / tap / valve (L)</th>
@@ -72,17 +80,34 @@ export function Report({report, restart, exportLog}: {report: SliceReport; resta
     </div>
     {report.total.cutoffs.length > 0 && <ul>{report.total.cutoffs.map(cutoff =>
       <li key={cutoff.at}>{cutoff.liters.delivered} L delivered · {cutoff.liters.estimated} L estimated at cutoff</li>)}</ul>}
-    <div class="panel-actions"><button onClick={exportLog}>Export log</button><button onClick={restart}>Start again</button></div>
+    {repairedCrate && <p>Mara bolted the handle back onto the blue crate.</p>}
+    {message && <p role="alert">{message}</p>}
+    {saveNotice && saveNotice !== message && <p role="alert">{saveNotice}</p>}
+    <div class="panel-actions">
+      {exportReplay && <button onClick={exportReplay}>Save replay</button>}
+      <button onClick={exportLog}>Export log</button><button onClick={restart}>Start again</button>
+    </div>
   </section>;
 }
 
-export function Bedtime({card, close}: {card: NonNullable<RunFeedback['bedtime']>; close(): void}) {
+export function Bedtime({card, close, recall, nextGoal, followUp, tankDemand, saveNotice, exportReplay}: {
+  card: NonNullable<RunFeedback['bedtime']>; recall?: boolean; nextGoal?: number; followUp?: string; tankDemand?: string;
+  saveNotice?: string; exportReplay?(): void; close(): void;
+}) {
   return <section class="game-panel bedtime" aria-label="Bedtime card">
-    <h2>Bedtime <small>game</small></h2>
+    <h2>{recall ? 'Last bedtime receipt' : 'Bedtime'}</h2>
+    {followUp && <p>{followUp}</p>}
+    {tankDemand && <p>{tankDemand}</p>}
     <dl><div><dt>Litres applied</dt><dd>{card.appliedLiters}</dd></div>
       <div><dt>Kilograms picked</dt><dd>{card.pickedKg}</dd></div>
       <div><dt>Energy left</dt><dd>{card.energyLeft}</dd></div></dl>
-    <button autoFocus onClick={close}>Wake at 05:50</button>
+    <p>Net water for the day, after drip losses. The HUD shows gross water used over the whole run.</p>
+    {nextGoal !== undefined && <p class="basket-tomorrow"><strong>Next basket</strong> {nextGoal} g</p>}
+    {saveNotice && <p role="alert">{saveNotice}</p>}
+    <div class="panel-actions">
+      {exportReplay && <button onClick={exportReplay}>Save replay</button>}
+      <button autoFocus onClick={close}>{recall ? 'Back to farm' : 'Wake at 05:50'}</button>
+    </div>
   </section>;
 }
 

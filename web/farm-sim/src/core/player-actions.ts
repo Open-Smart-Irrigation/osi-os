@@ -7,6 +7,7 @@ export type ActionResult = {
   text: string;
   decision?: 'feel' | 'can' | 'pick' | 'pump' | 'tap' | 'plant' | 'carry';
   pickedKg?: number;
+  collectedLiters?: number;
   tapOpen?: boolean;
 };
 
@@ -48,7 +49,8 @@ export function playerAction(world: World, at: number, tier: number, command: Ac
           if (poured) return {text: poured + ' L poured into the tank.', decision: 'carry'};
         }
         const filled = site === 'shared-well' ? world.collectFromSharedWell(at, tool) : world.fill(at, tool);
-        return {text: filled > 0 ? filled + ' L collected.' : 'Check the water supply, container and your energy.'};
+        return filled > 0 ? {text: filled + ' L collected.', collectedLiters: filled}
+          : {text: 'Check the water supply, container and your energy.'};
       }
       if (tool === 'jerrycan') return {text: 'Use the jerrycan at a well or the tank.'};
       return world.waterTile(at, target) !== null ? {text: 'Watering this tile.', decision: 'can'}

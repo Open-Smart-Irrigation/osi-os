@@ -34,7 +34,7 @@ export class WaterTap implements WorldValveTap {
   private live: Delivery | null = null;
   private settledAt: number;
 
-  constructor(private readonly sim: Simulator, private readonly world: World) {
+  constructor(private readonly sim: Simulator, private readonly world: World, private readonly story = false) {
     this.settledAt = sim.now;
   }
 
@@ -72,6 +72,14 @@ export class WaterTap implements WorldValveTap {
     for (const segment of this.segments()) delivered += deliveredCents(segment, from, to);
     return {estimated: estimated / 100, delivered: delivered / 100};
   };
+
+  deliveredFor(expectationId: string, from: number, to: number): number {
+    let delivered = 0;
+    for (const segment of this.segments()) {
+      if (segment.expectationId === expectationId) delivered += deliveredCents(segment, from, to);
+    }
+    return delivered / 100;
+  }
 
   projectedDelivery(zoneId: number, from: number, to: number): number {
     if (zoneId !== BED_A_ZONE) return 0;
@@ -170,11 +178,12 @@ export class WaterTap implements WorldValveTap {
       }
       if (row.status !== 'COMPLETED' && row.status !== 'CANCELLED') continue;
       const closedAt = row.observedCloseAt ? Date.parse(row.observedCloseAt) : at;
-      this.events.push({...base, kind: 'closed', at: closedAt, status: row.status, grossLiters: row.estimatedGrossLiters});
+      const from = row.observedOpenAt ? Date.parse(row.observedOpenAt) : closedAt;
+      this.events.push({...base, kind: 'closed', at: closedAt, status: row.status, grossLiters: row.estimatedGrossLiters,
+        ...(this.story ? {deliveredLiters: this.deliveredFor(row.expectationId, from, closedAt)} : {})});
       this.announced.set(row.expectationId, 'closed');
       const sentAt = this.cutoffSent.get(row.expectationId);
       if (sentAt !== undefined) {
-        const from = row.observedOpenAt ? Date.parse(row.observedOpenAt) : closedAt;
         const liters = this.litersBetween(BED_A_ZONE, from, closedAt);
         this.world.recordCutoff({at: sentAt, liters});
         this.events.push({...base, kind: 'cutoff', at: sentAt, closedAt, status: row.status, liters,

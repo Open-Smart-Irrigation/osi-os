@@ -48,6 +48,22 @@ export class SimulationClock {
 
   ids(): string[] { return this.events.map(event => event.id!).filter(Boolean); }
 
+  savepoint(): () => void {
+    const {now, sequence, generatedId, revision} = this;
+    const events = [...this.events];
+    const completed = new Set(this.completed);
+    const generations = new Map(this.generations);
+    return () => {
+      this.now = now;
+      this.sequence = sequence;
+      this.generatedId = generatedId;
+      this.revision = revision;
+      this.events = events;
+      this.completed = completed;
+      this.generations = generations;
+    };
+  }
+
   advanceTo(targetMs: number): void {
     if (!Number.isFinite(targetMs)) throw new RangeError('Target time must be finite');
     if (targetMs < this.now) throw new RangeError('Simulation clock cannot move backward');
