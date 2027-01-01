@@ -344,18 +344,18 @@ test('acceptance 8 [transport]: a late ACK for a SUPERSEDED row leaves the ledge
   await store.updateSchedule(db, 'a', { start_time: '07:00' }, EUI);
   const c2 = await h.compile(100);
   await h.emit(100 + WINDOW_SEC);
-  // GEN1 has no verifiable status ACK; the seven weekday plans are credited.
-  for (const row of c2.rows.filter((r) => r.purpose === 'WEEKDAY_PLAN')) assert.equal(await store.ackPush(db, EUI, row.purpose, row.fport, row.weekday, 0, ackAt(1)), 1);
+  // Only the seven weekday plans are answered here; the mode order stays open.
+  for (const row of c2.rows.filter((r) => r.purpose === 'WEEKDAY_PLAN')) assert.equal(await store.ackPush(db, EUI, row.purpose, row.fport, row.weekday, 1, ackAt(1)), 1);
   const before = await db.all('SELECT * FROM valve_schedule_pushes ORDER BY rowid');
   const lateMonday = c1.rows.find((row) => row.weekday === 1);
-  assert.equal(await store.ackPush(db, EUI, 'WEEKDAY_PLAN', lateMonday.fport, 1, 0, ackAt(2)), 0);
+  assert.equal(await store.ackPush(db, EUI, 'WEEKDAY_PLAN', lateMonday.fport, 1, 1, ackAt(2)), 0);
   assert.deepEqual(await db.all('SELECT * FROM valve_schedule_pushes ORDER BY rowid'), before);
 
   // A third edit: its snapshot waits out the debounce window. An ACK that arrives meanwhile was
   // sent for an earlier snapshot and must not mark the new, never-sent row ACKED.
   await store.updateSchedule(db, 'a', { start_time: '08:00' }, EUI);
   const c3 = await h.compile(300);
-  assert.equal(await store.ackPush(db, EUI, 'WEEKDAY_PLAN', lateMonday.fport, 1, 0, ackAt(3)), 0);
+  assert.equal(await store.ackPush(db, EUI, 'WEEKDAY_PLAN', lateMonday.fport, 1, 1, ackAt(3)), 0);
   assert.equal((await statesById(db, [c3.rows.find((row) => row.weekday === 1).push_id]))[0].state, 'QUEUED');
   db.close();
 });
@@ -590,6 +590,40 @@ test('M1: SCHEDULER_STATUS is the first row of every snapshot (GEN1, GEN2, statu
   assert.equal((await h.compile(10)).rows[0].purpose, 'SCHEDULER_STATUS');
   const decom = buildSnapshotPushes({ generation: 'GEN1', days: Array.from({ length: 7 }, () => []), schedulerStatus: 'DEACTIVATED', includePlan: true });
   assert.equal(decom[0].purpose, 'SCHEDULER_STATUS');
+  db.close();
+});
+
+test('GEN1: a wrong answer to Pause leaves it unconfirmed, is reported after 24 hours and blocks no later order', async () => {
+  const { db } = await tempDb();
+  const h = harness(db, 'transport');
+  const { reserveValveCommand } = require('./dispatch');
+  const answer = (status) => store.ackPush(db, EUI, 'SCHEDULER_STATUS', 21, null, status, ackAfterSend());
+  const setMode = async (sec, schedulerStatus) => {
+    const row = (await h.compile(sec, { schedulerStatus })).rows[0];
+    await h.emit(sec + WINDOW_SEC);
+    return row.push_id;
+  };
+  const stateOf = async (id) => { const [r] = await statesById(db, [id]); return [r.state, r.error]; };
+  await store.insertSchedule(db, weekly('a', 0x02, '06:00', 30));
+  const pause = await setMode(0, 'DEACTIVATED');
+  assert.equal(await answer(0), 0, 'Pause sends 2; the valve said 0');
+  assert.deepEqual(await stateOf(pause), ['QUEUED', null]);
+  await db.run("UPDATE valve_schedule_pushes SET queued_at='2026-08-18 09:00:00' WHERE push_id=?", [pause]);
+  await store.failStalePushes(db, at(0).toISOString());
+  assert.equal((await store.pushSummary(db, EUI, at(720))).scheduler_status_lost, true);
+
+  const resume = await setMode(800, 'ACTIVE');
+  assert.equal(await answer(0), 1);
+  assert.deepEqual(await stateOf(resume), ['ACKED', null]);
+  assert.equal((await store.pushSummary(db, EUI, at(900))).scheduler_status_lost, false);
+
+  const again = await setMode(1000, 'DEACTIVATED');
+  assert.equal(await answer(0), 0);
+  assert.deepEqual(await stateOf(again), ['QUEUED', null]);
+  for (const [id, action, more] of [['open-after', 'OPEN_FOR_DURATION', { duration_minutes: 5 }], ['close-after', 'CLOSE', {}]]) {
+    const r = await reserveValveCommand({ db, now: at(1100).toISOString(), command: { device_eui: EUI, command_id: id, action, commanded_at: at(1100).toISOString(), timezone: 'UTC', ...more } });
+    assert.equal(r.send, true, action);
+  }
   db.close();
 });
 
@@ -858,7 +892,7 @@ for (const n of [3, 5]) {
     await store.insertSchedule(db, weekly('mon', 0x02, '06:00', 30));
     const results = await snapshotTimes(db, h, 'mon', n);
     const newest = results[n - 1].rows.find((r) => r.weekday === 1);
-    assert.equal(await store.ackPush(db, EUI, 'WEEKDAY_PLAN', 15, 1, 0, ackAfterSend()), 1);
+    assert.equal(await store.ackPush(db, EUI, 'WEEKDAY_PLAN', 15, 1, 1, ackAfterSend()), 1);
     assert.equal((await db.get('SELECT state FROM valve_schedule_pushes WHERE push_id=?', [newest.push_id])).state, 'ACKED');
     assert.deepEqual(await db.all("SELECT push_id FROM valve_schedule_pushes WHERE error='ack_ambiguous'"), []);
     // R3-M3: every flush captured one snapshot (8 owners) at most, never a growing history.
@@ -914,7 +948,7 @@ test('R3-M5 [transport]: a failed flush followed by two completed snapshots: the
   h.cs.transport.flushDeviceQueue = realFlush;
   const results = await snapshotTimes(db, h, 'mon', 2, 2000); // C, D
   const newest = results[1].rows.find((r) => r.weekday === 1);
-  assert.equal(await store.ackPush(db, EUI, 'WEEKDAY_PLAN', 15, 1, 0, ackAfterSend()), 1);
+  assert.equal(await store.ackPush(db, EUI, 'WEEKDAY_PLAN', 15, 1, 1, ackAfterSend()), 1);
   assert.equal((await db.get('SELECT state FROM valve_schedule_pushes WHERE push_id=?', [newest.push_id])).state, 'ACKED');
   assert.deepEqual(await db.all("SELECT push_id FROM valve_schedule_pushes WHERE error='ack_ambiguous'"), []);
   db.close();

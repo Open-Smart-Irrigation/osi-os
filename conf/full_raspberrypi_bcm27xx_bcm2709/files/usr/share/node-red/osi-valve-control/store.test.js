@@ -215,7 +215,7 @@ test('pushSummary (final-fix-wave IMPORTANT 1): last_plan_queued_at/last_plan_ac
   await store.insertPushes(db, [{ push_id: 'a', device_eui: '0016C001F1000001', purpose: 'WEEKDAY_PLAN', weekday: 0, fport: 30, payload_hex: '00', plan_hash: 'h1' }]);
   const ackAt = new Date().toISOString();
   await db.run("UPDATE valve_schedule_pushes SET transport_json=?", [JSON.stringify({ phase: 'ATTEMPTED', attempted_at: new Date(Date.parse(ackAt) - 60000).toISOString() })]);
-  await store.ackPush(db, '0016C001F1000001', 'WEEKDAY_PLAN', 30, 0, 0, ackAt);
+  await store.ackPush(db, '0016C001F1000001', 'WEEKDAY_PLAN', 30, 0, 1, ackAt);
   const summary = await store.pushSummary(db, '0016C001F1000001');
   assert.ok(summary.last_plan_queued_at, 'last_plan_queued_at must still be populated');
   assert.ok(summary.last_plan_acked_at, 'last_plan_acked_at must still be populated');
@@ -799,21 +799,75 @@ test('B-2: a GEN1 weekday re-edit without a flush credits the superseded row fir
   const { db } = await tempDb();
   await b2Push(db, { id: 'A', purpose: 'WEEKDAY_PLAN', weekday: 1, fport: 15, payload: '01', state: 'SUPERSEDED', transport: { phase: 'ACCEPTED', queue_id: 'q-A', attempted_at: '2026-10-19T08:00:00.000Z' } });
   await b2Push(db, { id: 'B', purpose: 'WEEKDAY_PLAN', weekday: 1, fport: 15, payload: '02', transport: { phase: 'ACCEPTED', queue_id: 'q-B', attempted_at: '2026-10-19T08:01:00.000Z' } });
-  assert.equal(await store.ackPush(db, B2_EUI, 'WEEKDAY_PLAN', 15, 1, 0, '2026-10-19T08:10:00.000Z'), 1);
+  assert.equal(await store.ackPush(db, B2_EUI, 'WEEKDAY_PLAN', 15, 1, 1, '2026-10-19T08:10:00.000Z'), 1);
   let s = await b2States(db);
   assert.equal(s.A.state, 'ACKED', 'the older plan was delivered first');
   assert.equal(s.B.state, 'QUEUED', 'the newer plan waits for its own ACK');
-  assert.equal(await store.ackPush(db, B2_EUI, 'WEEKDAY_PLAN', 15, 1, 0, '2026-10-19T08:20:00.000Z'), 1);
+  assert.equal(await store.ackPush(db, B2_EUI, 'WEEKDAY_PLAN', 15, 1, 1, '2026-10-19T08:20:00.000Z'), 1);
   s = await b2States(db);
   assert.equal(s.B.state, 'ACKED');
   db.close();
+});
+
+test('GEN1: only status 1 confirms a day plan or the clock; 0 is a refusal', async () => {
+  for (const [purpose, weekday, fport] of [['WEEKDAY_PLAN', 2, 16], ['CLOCK_SYNC', null, 12]]) {
+    for (const [status, state, error] of [[1, 'ACKED', null], [0, 'FAILED', 'negative_ack'], [2, 'FAILED', 'negative_ack'], [null, 'FAILED', 'negative_ack']]) {
+      const { db } = await tempDb();
+      await b2Push(db, { id: 'P', purpose, weekday, fport, payload: '01', transport: { phase: 'ACCEPTED', queue_id: 'q-P', attempted_at: '2026-10-19T08:00:00.000Z' } });
+      assert.equal(await store.ackPush(db, B2_EUI, purpose, fport, weekday, status, '2026-10-19T08:10:00.000Z'), status === 1 ? 1 : 0);
+      const row = await db.get("SELECT state, error FROM valve_schedule_pushes WHERE push_id='P'");
+      assert.deepEqual({ ...row }, { state, error }, `${purpose} answered ${status}`);
+      db.close();
+    }
+  }
+});
+
+test('GEN1: a late answer to an older mode order neither confirms nor spoils the newer one', async () => {
+  const { db } = await tempDb();
+  const mode = (id, payload, state, transport) => b2Push(db, { id, purpose: 'SCHEDULER_STATUS', fport: 21, payload, state, transport });
+  const answer = (status, at) => store.ackPush(db, B2_EUI, 'SCHEDULER_STATUS', 21, null, status, at);
+  await mode('pause', '32', 'SUPERSEDED', { phase: 'UNKNOWN', queue_id: 'q-1', attempted_at: '2027-01-01T15:47:51.983Z', invalidated_by_flush: 'f1' });
+  await mode('resume', '30', 'QUEUED', { phase: 'ACCEPTED', queue_id: 'q-2', attempted_at: '2027-01-01T15:49:00.000Z' });
+  assert.equal(await answer(2, '2027-01-01T15:49:53.399Z'), 1);
+  let s = await b2States(db);
+  assert.deepEqual(s.pause, { state: 'ACKED', error: null, consumed: true });
+  assert.deepEqual(s.resume, { state: 'QUEUED', error: null, consumed: false });
+  assert.equal(await answer(0, '2027-01-01T15:59:53.000Z'), 1);
+  s = await b2States(db);
+  assert.deepEqual(s.resume, { state: 'ACKED', error: null, consumed: true });
+  db.close();
+});
+
+test('GEN1: a Pause that an older release already answered does not take the answer to the next Pause', async () => {
+  const { db } = await tempDb();
+  const pause = (id, state, transport) => b2Push(db, { id, purpose: 'SCHEDULER_STATUS', fport: 21, payload: '32', state, transport });
+  await pause('old', 'SUPERSEDED', { phase: 'UNKNOWN', queue_id: 'q-1', attempted_at: '2027-01-01T15:00:00.000Z', invalidated_by_flush: 'f1' });
+  // 0.9.0 stored the answer without acked_at.
+  await db.run("UPDATE valve_schedule_pushes SET ack_status=2, error='ack_protocol_unverified' WHERE push_id='old'");
+  await pause('new', 'QUEUED', { phase: 'ACCEPTED', queue_id: 'q-2', attempted_at: '2027-01-01T15:49:00.000Z' });
+  assert.equal(await store.ackPush(db, B2_EUI, 'SCHEDULER_STATUS', 21, null, 2, '2027-01-01T15:49:53.399Z'), 1);
+  const s = await b2States(db);
+  assert.deepEqual(s.new, { state: 'ACKED', error: null, consumed: true });
+  assert.deepEqual(s.old, { state: 'SUPERSEDED', error: 'ack_protocol_unverified', consumed: false });
+  db.close();
+});
+
+test('GEN2: a mode order is confirmed by its own mode only', async () => {
+  for (const [payload, status, state] of [['30', 0, 'ACKED'], ['31', 1, 'ACKED'], ['32', 2, 'ACKED'], ['32', 0, 'FAILED'], ['30', 2, 'FAILED'], ['33', 3, 'FAILED'], ['32', null, 'FAILED']]) {
+    const { db } = await tempDb();
+    await store.upsertSettings(db, B2_EUI, { strega_generation: 'GEN2' });
+    await b2Push(db, { id: 'm', purpose: 'SCHEDULER_STATUS', fport: 21, payload, transport: { phase: 'ACCEPTED', queue_id: 'q-1', attempted_at: '2027-01-01T15:49:00.000Z' } });
+    await store.ackPush(db, B2_EUI, 'SCHEDULER_STATUS', 21, null, status, '2027-01-01T15:49:53.000Z');
+    assert.equal((await b2States(db)).m.state, state, `${payload} answered ${status}`);
+    db.close();
+  }
 });
 
 test('B-2: a row handed off more than 24 hours before the ACK cannot own it', async () => {
   const { db } = await tempDb();
   await b2Push(db, { id: 'old', purpose: 'WEEKDAY_PLAN', weekday: 1, fport: 15, payload: '01', state: 'SUPERSEDED', transport: { phase: 'UNKNOWN', queue_id: 'q-old', attempted_at: '2026-10-17T08:00:00.000Z' } });
   await b2Push(db, { id: 'new', purpose: 'WEEKDAY_PLAN', weekday: 1, fport: 15, payload: '02', transport: { phase: 'ACCEPTED', queue_id: 'q-new', attempted_at: '2026-10-19T08:01:00.000Z' } });
-  assert.equal(await store.ackPush(db, B2_EUI, 'WEEKDAY_PLAN', 15, 1, 0, '2026-10-19T08:10:00.000Z'), 1);
+  assert.equal(await store.ackPush(db, B2_EUI, 'WEEKDAY_PLAN', 15, 1, 1, '2026-10-19T08:10:00.000Z'), 1);
   assert.equal((await b2States(db)).new.state, 'ACKED');
   db.close();
 });

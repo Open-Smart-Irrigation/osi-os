@@ -79,13 +79,13 @@ async function conditionalObservationFixture() {
   const retry = await push.retryClearRevision({ db: fixture.db, deviceEui, generation: 'GEN1', now: new Date('2026-08-19T10:00:03.000Z') });
   await fixture.db.run('UPDATE valve_schedule_pushes SET transport_json=? WHERE push_id=?', [JSON.stringify({ phase: 'ATTEMPTED', attempted_at: '2026-08-19T10:00:05.000Z' }), retry.required_push_ids[0]]);
   const remaining = retry.required_push_ids.slice(1);
-  if (remaining.length) await fixture.db.run("UPDATE valve_schedule_pushes SET state='ACKED', ack_status=0, acked_at=? WHERE push_id IN (" + remaining.map(() => '?').join(',') + ')', ['2026-08-19T10:00:04.000Z'].concat(remaining));
+  if (remaining.length) await fixture.db.run("UPDATE valve_schedule_pushes SET state='ACKED', ack_status=1, acked_at=? WHERE push_id IN (" + remaining.map(() => '?').join(',') + ')', ['2026-08-19T10:00:04.000Z'].concat(remaining));
   return { fixture, deviceEui, physicalRunId: open.physical_run_id, ackFport: 14 };
 }
 
 test('actual ACK and CLOSED flows finalize the same conditional incident in either order', async () => {
   const first = await conditionalObservationFixture();
-  const ackFirst = await W.handleUplink({ db: first.fixture.db, deviceEui: first.deviceEui, decoded: { Schl_Port: first.ackFport, Schl_status: '00' }, fPort: 2, receivedAt: '2026-08-19T10:00:10.000Z', warn: () => {} });
+  const ackFirst = await W.handleUplink({ db: first.fixture.db, deviceEui: first.deviceEui, decoded: { Schl_Port: first.ackFport, Schl_status: '01' }, fPort: 2, receivedAt: '2026-08-19T10:00:10.000Z', warn: () => {} });
   assert.equal(ackFirst.acked, 1);
   reopenFixture(first.fixture);
   const closedFirst = await W.recordValveObservation({ db: first.fixture.db, deviceEui: first.deviceEui, observedState: 'CLOSED', observedAt: '2026-08-19T10:00:20.000Z', runtimeContext: controlledRuntime([Date.parse('2026-08-19T10:00:21.000Z')]) });
@@ -99,7 +99,7 @@ test('actual ACK and CLOSED flows finalize the same conditional incident in eith
   assert.equal(closedSecond.physical_run_id, second.physicalRunId);
   assert.equal((await store.conditionalControl(second.fixture.db, second.deviceEui)).incident.state, 'ENDED');
   reopenFixture(second.fixture);
-  const ackSecond = await W.handleUplink({ db: second.fixture.db, deviceEui: second.deviceEui, decoded: { Schl_Port: second.ackFport, Schl_status: '00' }, fPort: 2, receivedAt: '2026-08-19T10:00:30.000Z', warn: () => {} });
+  const ackSecond = await W.handleUplink({ db: second.fixture.db, deviceEui: second.deviceEui, decoded: { Schl_Port: second.ackFport, Schl_status: '01' }, fPort: 2, receivedAt: '2026-08-19T10:00:30.000Z', warn: () => {} });
   assert.equal(ackSecond.acked, 1);
   assert.equal((await store.conditionalControl(second.fixture.db, second.deviceEui)).incident.state, 'RECONCILED');
   assert.equal((await second.fixture.db.all('SELECT id FROM irrigation_events WHERE valve_deveui=?', [second.deviceEui])).length, 1);
@@ -110,9 +110,9 @@ test('handleUplink acks the newest queued weekday push and records RTC ack', asy
   const { db } = await tempDb();
   await store.insertPushes(db, [{ push_id: 'p1', device_eui: '0016C001F1000001', purpose: 'WEEKDAY_PLAN', weekday: 2, fport: 16, payload_hex: 'FF'.repeat(24), plan_hash: 'h' }, { push_id: 'p2', device_eui: '0016C001F1000001', purpose: 'CLOCK_SYNC', weekday: null, fport: 12, payload_hex: '00', plan_hash: null }]);
   await db.run("UPDATE valve_schedule_pushes SET transport_json=?", [JSON.stringify({ phase: 'ATTEMPTED', attempted_at: '2026-08-19T09:59:00.000Z' })]);
-  const r = await W.handleUplink({ db, deviceEui: '0016C001F1000001', decoded: { Schl_Port: 16, Schl_status: '00' }, fPort: 2, rawBytes: null, receivedAt: '2026-08-19T10:00:00.000Z', warn: () => {} });
+  const r = await W.handleUplink({ db, deviceEui: '0016C001F1000001', decoded: { Schl_Port: 16, Schl_status: '01' }, fPort: 2, rawBytes: null, receivedAt: '2026-08-19T10:00:00.000Z', warn: () => {} });
   assert.equal(r.acked, 1);
-  await W.handleUplink({ db, deviceEui: '0016C001F1000001', decoded: { RTC_Port: 12, RTC_status: '00' }, fPort: 2, receivedAt: '2026-08-19T10:01:00.000Z', warn: () => {} });
+  await W.handleUplink({ db, deviceEui: '0016C001F1000001', decoded: { RTC_Port: 12, RTC_status: '01' }, fPort: 2, receivedAt: '2026-08-19T10:01:00.000Z', warn: () => {} });
   const rows = await db.all('SELECT push_id, state FROM valve_schedule_pushes ORDER BY push_id');
   // node:sqlite returns null-prototype row objects; spread into plain objects before deepEqual (strict).
   assert.deepEqual(rows.map((r) => ({ ...r })), [{ push_id: 'p1', state: 'ACKED' }, { push_id: 'p2', state: 'ACKED' }]);
@@ -128,10 +128,10 @@ test('handleUplink (P3-E1) emits VALVE_RUNTIME_CHANGED on a linked gateway when 
   await store.insertPushes(db, [{ push_id: 'p1', device_eui: '0016C001F1000001', purpose: 'WEEKDAY_PLAN', weekday: 2, fport: 16, payload_hex: 'FF'.repeat(24), plan_hash: 'h' }, { push_id: 'p2', device_eui: '0016C001F1000001', purpose: 'CLOCK_SYNC', weekday: null, fport: 12, payload_hex: '00', plan_hash: null }]);
   await db.run("UPDATE valve_schedule_pushes SET transport_json=?", [JSON.stringify({ phase: 'ATTEMPTED', attempted_at: '2026-08-19T09:59:00.000Z' })]);
 
-  await W.handleUplink({ db, deviceEui: '0016C001F1000001', decoded: { RTC_Port: 12, RTC_status: '00' }, fPort: 2, receivedAt: '2026-08-19T10:00:00.000Z', warn: () => {} });
+  await W.handleUplink({ db, deviceEui: '0016C001F1000001', decoded: { RTC_Port: 12, RTC_status: '01' }, fPort: 2, receivedAt: '2026-08-19T10:00:00.000Z', warn: () => {} });
   assert.equal((await db.all("SELECT op FROM sync_outbox WHERE op='VALVE_RUNTIME_CHANGED'")).length, 0, 'a CLOCK_SYNC-only ack must not touch ValveRuntime');
 
-  await W.handleUplink({ db, deviceEui: '0016C001F1000001', decoded: { Schl_Port: 16, Schl_status: '00' }, fPort: 2, receivedAt: '2026-08-19T10:00:01.000Z', warn: () => {} });
+  await W.handleUplink({ db, deviceEui: '0016C001F1000001', decoded: { Schl_Port: 16, Schl_status: '01' }, fPort: 2, receivedAt: '2026-08-19T10:00:01.000Z', warn: () => {} });
   const rows = await db.all("SELECT op, aggregate_key FROM sync_outbox WHERE op='VALVE_RUNTIME_CHANGED'");
   assert.equal(rows.length, 1);
   assert.equal(rows[0].aggregate_key, '0016C001F1000001');
@@ -1564,6 +1564,45 @@ test('runHousekeeping decommission sweep: soft-deleted device with an ACKED non-
   assert.equal(r2.messages.length, 0);
 });
 
+// The sweep looks for a confirmed plan. A Gen1 valve confirms with 01, so it covers Gen1 too.
+for (const addedAgain of [false, true]) test(`runHousekeeping decommission sweep: a Gen1 valve that confirmed its plan, removed${addedAgain ? ' and added again before the tick, keeps its new plan' : ', is cleared once'}`, async () => {
+  const { db } = await tempDb();
+  W._resetHousekeepingForTests();
+  const deviceEui = '0016C001F1000001';
+  const claim = require('./claim');
+  const weekly = (schedule_uuid, start_time) => store.insertSchedule(db, { schedule_uuid, device_eui: deviceEui, kind: 'WEEKLY', label: null, weekdays_mask: 0x04, start_time, fire_at: null, duration_minutes: 2, timezone: 'UTC', enabled: 1 });
+  const at = (minutes) => new Date(Date.now() + minutes * 60000);
+  const plan = { db, deviceEui, appId: 'app', warn: () => {} };
+
+  await weekly('old', '16:00');
+  await push.compileAndQueue({ ...plan, now: at(-60) });
+  await push.emitPendingSnapshots({ db, now: at(-55), appId: 'app', warn: () => {} });
+  await db.run('UPDATE valve_schedule_pushes SET transport_json=?', [JSON.stringify({ phase: 'ACCEPTED', queue_id: 'q', attempted_at: at(-50).toISOString() })]);
+  const answer = await W.handleUplink({ db, deviceEui, decoded: { Schl_Port: 16, Schl_status: '01' }, fPort: 2, receivedAt: at(-40).toISOString(), warn: () => {} });
+  assert.equal(answer.acked, 1);
+  await store.softDeleteSchedule(db, 'old', deviceEui);
+  await db.run('UPDATE devices SET user_id=NULL, deleted_at=? WHERE deveui=?', [at(-1).toISOString(), deviceEui]);
+
+  if (addedAgain) {
+    const fence = await db.get('SELECT id, user_id, irrigation_zone_id, deleted_at, type_id, sync_version FROM devices WHERE deveui=?', [deviceEui]);
+    await claim.applyStregaClaim({ db, deviceEui, sql: `UPDATE devices SET user_id=1, deleted_at=NULL WHERE deveui='${deviceEui}'`, claimFence: { exists: true, ...fence }, expectedUserId: 1, now: at(0).toISOString() });
+    await weekly('new', '18:00');
+    await push.compileAndQueue({ ...plan, now: at(0) });
+  }
+  const before = await db.all("SELECT push_id, state FROM valve_schedule_pushes WHERE state='QUEUED' ORDER BY rowid");
+  const first = await W.runHousekeeping({ db, now: at(0), appId: 'app', warn: () => {} });
+  assert.equal(first.decommissioned, addedAgain ? 0 : 1);
+  if (addedAgain) {
+    assert.deepEqual(await db.all("SELECT push_id, state FROM valve_schedule_pushes WHERE state='QUEUED' ORDER BY rowid"), before, 'the new plan stays queued as it was');
+    assert.equal((await store.listSchedules(db, deviceEui)).map((row) => row.schedule_uuid).join(), 'new');
+  } else {
+    const empty = Buffer.from(P.encodeGen1Day([])).toString('base64');
+    assert.deepEqual(first.messages.filter((m) => m.payload.fPort !== 21).map((m) => m.payload.data), Array(7).fill(empty), 'seven empty days');
+    assert.deepEqual(first.messages.filter((m) => m.payload.fPort === 21).map((m) => m.payload.data), [Buffer.from('2').toString('base64')], 'scheduler off');
+  }
+  assert.equal((await W.runHousekeeping({ db, now: at(1), appId: 'app', warn: () => {} })).decommissioned, 0, 'never a second time');
+});
+
 test('runTriggerBackfill: an actuator_log scheduler_ reason within +/-2 min -> trigger_based', async () => {
   const { db } = await tempDb();
   await db.run("INSERT INTO valve_actuation_expectations(expectation_id, device_eui, commanded_at, commanded_duration_seconds, expected_close_at, volume_source, created_at) VALUES ('e1','0016C001F1000001','2026-08-19T06:00:00.000Z',900,'2026-08-19T06:15:00.000Z','unknown','2026-08-19T06:00:00.000Z')");
@@ -2211,7 +2250,7 @@ test('an MQTT ACK replay cannot consume the next queued push', async () => {
   const { db } = fixture;
   const deviceEui = '0016C001F1000001';
   const uplink = {deduplicationId:'one-clock-ack',fCnt:1,time:'2026-08-19T10:00:00Z'};
-  const input = {db,deviceEui,uplink,decoded:{RTC_Port:12,RTC_status:'00'},fPort:2,receivedAt:uplink.time,warn:()=>{}};
+  const input = {db,deviceEui,uplink,decoded:{RTC_Port:12,RTC_status:'01'},fPort:2,receivedAt:uplink.time,warn:()=>{}};
   try {
     for (const push_id of ['first','second']) {
       await store.insertPushes(db,[{push_id,device_eui:deviceEui,purpose:'CLOCK_SYNC',weekday:null,fport:12,payload_hex:'00',plan_hash:null}]);

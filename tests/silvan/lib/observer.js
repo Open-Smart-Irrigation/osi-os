@@ -14,7 +14,7 @@
 //
 // Behaviours (per device, settable mid-case):
 //   'ack'       answer with a successful ACK after `delayMs`
-//   'nack'      answer with a non-zero status (device refused the write)
+//   'nack'      answer '00' (device refused the write)
 //   'delay'     answer successfully, but after `slowDelayMs` (default 8s)
 //   'duplicate' answer twice with the same ACK
 //   'drop'      never answer
@@ -97,15 +97,17 @@ class DownlinkObserver {
         try { this.answer(record, { status }); } catch (e) { /* case may have ended */ }
       }, extraDelay).unref();
     };
-    if (b.mode === 'ack') send(b.delayMs == null ? 150 : b.delayMs, '00');
-    else if (b.mode === 'nack') send(b.delayMs == null ? 150 : b.delayMs, b.status || '01');
-    else if (b.mode === 'delay') send(b.slowDelayMs == null ? 8000 : b.slowDelayMs, '00');
-    else if (b.mode === 'duplicate') { send(b.delayMs == null ? 150 : b.delayMs, '00'); send((b.delayMs == null ? 150 : b.delayMs) + 400, '00'); }
+    if (b.mode === 'ack') send(b.delayMs == null ? 150 : b.delayMs);
+    else if (b.mode === 'nack') send(b.delayMs == null ? 150 : b.delayMs, b.status || '00');
+    else if (b.mode === 'delay') send(b.slowDelayMs == null ? 8000 : b.slowDelayMs);
+    else if (b.mode === 'duplicate') { send(b.delayMs == null ? 150 : b.delayMs); send((b.delayMs == null ? 150 : b.delayMs) + 400); }
   }
 
-  // Publishes the uplink a real STREGA valve would send in reply to `record`.
-  answer(record, { status = '00', open = null, gen2 = false } = {}) {
+  // Publishes the uplink a real STREGA valve would send in reply to `record`. Without a status
+  // the valve accepts: '01', or on port 21 the mode it was sent. '00' is a refusal elsewhere.
+  answer(record, { status: given, open = null, gen2 = false } = {}) {
     const fp = Number(record.fPort);
+    const status = given || (fp === 21 ? { '31': '01', '32': '02' }[record.bytesHex] || '00' : '01');
     let env;
     if (fp >= 14 && fp <= 20) {
       env = gen2
@@ -125,7 +127,7 @@ class DownlinkObserver {
       // uplink. Mirror that: report the state the downlink commanded.
       const decoded = record.decoded || {};
       const isOpen = open === null ? decoded.opens === true : open;
-      if (status !== '00') return null; // NACK for a state command = no state change reported
+      if (given === '00') return null; // NACK for a state command = no state change reported
       env = U.stregaStatusUplink(this.profiles, { deveui: record.deveui, open: isOpen, gen2 });
     }
     this.publishUplink(env);

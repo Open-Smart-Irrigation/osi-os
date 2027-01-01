@@ -120,8 +120,9 @@ function stregaStatusUplink(profiles, { deveui, deviceName, open, batteryPct = 1
 // --- STREGA scheduler / clock ACK uplinks ----------------------------------
 // Shapes taken from osi-valve-control/ack.js interpretUplink() and the golden
 // vectors in scripts/fixtures/strega-gen1/.
-// `status` is the 2-char ASCII-hex string the vendor codec emits ('00' = OK).
-function stregaGen1WeekdayAck(profiles, { deveui, deviceName, weekdayFport, status = '00', time }) {
+// `status` is the 2-char ASCII-hex string the vendor codec emits: '01' = accepted, '00' = not
+// accepted. The mode order on port 21 is answered with the mode it set ('00', '01' or '02').
+function stregaGen1WeekdayAck(profiles, { deveui, deviceName, weekdayFport, status = '01', time }) {
   return envelope({
     deveui, deviceName, time, fPort: 2,
     profileId: profiles.STREGA, profileName: 'OSI STREGA Valve',
@@ -137,7 +138,7 @@ function stregaGen1StatusAck(profiles, { deveui, deviceName, status = '00', time
   });
 }
 
-function stregaGen1ClockAck(profiles, { deveui, deviceName, port = 12, status = '00', time }) {
+function stregaGen1ClockAck(profiles, { deveui, deviceName, port = 12, status = '01', time }) {
   return envelope({
     deveui, deviceName, time, fPort: 2,
     profileId: profiles.STREGA, profileName: 'OSI STREGA Valve',

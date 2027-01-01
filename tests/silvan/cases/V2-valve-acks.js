@@ -118,8 +118,8 @@ exports.run = async (ctx) => {
   }, { timeoutMs: 20000, what: 'every queued push to reach ACKED' }).catch(() => null);
   ctx.expect('SQLite: a successful ACK moves every push QUEUED -> ACKED',
     !!acked, acked ? acked.map((r) => [r.fport, r.state]) : await pushRows(ssh, eui));
-  ctx.expect('SQLite: an ACKED push records acked_at and ack_status 0 (vendor "00")',
-    !!acked && acked.every((r) => r.acked_at && Number(r.ack_status) === 0),
+  ctx.expect('SQLite: an ACKED push records acked_at and the valve\'s answer (1 for a plan, the mode 0 on port 21)',
+    !!acked && acked.every((r) => r.acked_at && r.ack_status != null && Number(r.ack_status) === (Number(r.fport) === 21 ? 0 : 1)),
     acked && acked.map((r) => [r.fport, r.ack_status, r.acked_at]));
 
   const apiAfterAck = await rest.get('/api/valves');
@@ -131,8 +131,8 @@ exports.run = async (ctx) => {
   // ---------- 2. duplicate ACK is idempotent -------------------------------
   const lastPlan = planDownlinks[planDownlinks.length - 1];
   const beforeDup = await pushRows(ssh, eui);
-  observer.answer(lastPlan, { status: '00' });
-  observer.answer(lastPlan, { status: '00' });
+  observer.answer(lastPlan);
+  observer.answer(lastPlan);
   await ctx.sleep(2500);
   const afterDup = await pushRows(ssh, eui);
   ctx.expect('a duplicate ACK creates no extra push rows (idempotent ledger)',
@@ -145,7 +145,7 @@ exports.run = async (ctx) => {
   // ledger row and not corrupt an existing one.
   const unusedFport = 14 + 5;
   const beforeStray = await pushRows(ssh, eui);
-  ctx.publishActuatorUplink(ctx.U.stregaGen1WeekdayAck(ctx.profiles, { deveui: eui, weekdayFport: unusedFport, status: '00' }));
+  ctx.publishActuatorUplink(ctx.U.stregaGen1WeekdayAck(ctx.profiles, { deveui: eui, weekdayFport: unusedFport, status: '01' }));
   await ctx.sleep(2500);
   const afterStray = await pushRows(ssh, eui);
   ctx.expect('an ACK for a weekday that was never pushed creates no ledger row',
@@ -155,7 +155,7 @@ exports.run = async (ctx) => {
     { after: afterStray.map((r) => [r.fport, r.state]) });
 
   // ---------- 4. refused (NACK) -------------------------------------------
-  observer.setBehaviour(eui, 'nack', { delayMs: 150, status: '01' });
+  observer.setBehaviour(eui, 'nack', { delayMs: 150, status: '00' });
   const s2 = await rest.put('/api/valves/' + eui + '/schedules/' + (sched[0] || ''), {
     kind: 'WEEKLY', weekdays_mask: 1 | 2 | 4, start_time: '07:30', duration_minutes: 12, label: 'nack ' + tag,
   });
@@ -163,10 +163,10 @@ exports.run = async (ctx) => {
     s2.status < 300, { status: s2.status, body: s2.body });
   const nacked = await ctx.until(async () => {
     const rows = await pushRows(ssh, eui);
-    const bad = rows.filter((r) => Number(r.ack_status) !== 0 || r.state === 'FAILED');
+    const bad = rows.filter((r) => r.state === 'FAILED');
     return bad.length ? bad : null;
   }, { timeoutMs: 20000, what: 'a refused push to be recorded' }).catch(() => null);
-  ctx.expect('SQLite: a non-zero ACK status is recorded rather than treated as success',
+  ctx.expect('SQLite: a refused plan (status 0) is recorded rather than treated as success',
     !!nacked, nacked ? nacked.map((r) => [r.fport, r.state, r.ack_status]) : await pushRows(ssh, eui));
   if (nacked) {
     ev.note('A refused plan write is visible in valve_schedule_pushes (state/ack_status), so an operator can ' +
@@ -204,7 +204,7 @@ exports.run = async (ctx) => {
   observer.setBehaviour(eui, 'observe');
   const lateTarget = observer.downlinksFor(eui).filter((d) => d.decoded.kind === 'WEEKDAY_PLAN').pop();
   await ctx.sleep(6000);
-  observer.answer(lateTarget, { status: '00' });
+  observer.answer(lateTarget);
   const lateAcked = await ctx.until(async () => {
     const rows = await pushRows(ssh, eui);
     return rows.some((r) => Number(r.fport) === Number(lateTarget.fPort) && r.state === 'ACKED') ? rows : null;

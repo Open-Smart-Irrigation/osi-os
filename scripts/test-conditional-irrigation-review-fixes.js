@@ -257,15 +257,23 @@ test('actual Gen1 conditional ACK caller accepts the exact clear row but preserv
   await markAttempted(db, prepared.required_push_ids);
 
   const result = await workers.handleUplink({
-    db, deviceEui: EUI, decoded: { Schl_Port: 14, Schl_status: '00' },
+    db, deviceEui: EUI, decoded: { Schl_Port: 14, Schl_status: '01' },
     receivedAt: '2026-10-18T10:00:01Z', warn: () => {},
   });
   assert.equal(result.acked, 1, 'the exact empty Gen1 clear row is a qualifying ACK');
   const first = await db.get('SELECT state, error, ack_status FROM valve_schedule_pushes WHERE push_id=?', [prepared.required_push_ids[0]]);
-  assert.deepEqual({ ...first }, { state: 'ACKED', error: null, ack_status: 0 });
+  assert.deepEqual({ ...first }, { state: 'ACKED', error: null, ack_status: 1 });
   const control = await store.conditionalControl(db, EUI);
   assert.deepEqual(control.incident, incident);
   assert.equal(control.readiness.state, 'PENDING');
+
+  const refused = await workers.handleUplink({
+    db, deviceEui: EUI, decoded: { Schl_Port: 15, Schl_status: '00' },
+    receivedAt: '2026-10-18T10:00:02Z', warn: () => {},
+  });
+  assert.equal(refused.acked, 0, 'an empty day the valve refused is not a clear');
+  assert.equal((await db.get('SELECT state FROM valve_schedule_pushes WHERE push_id=?', [prepared.required_push_ids[1]])).state, 'FAILED');
+  assert.equal((await push.conditionalReadiness(db, EUI)).ready, false);
   fixture.cleanup();
 });
 
@@ -288,11 +296,11 @@ test('actual ordinary Gen1 ACK caller advances only the acknowledged plan rows a
   await markAttempted(db, weekday.slice(0, 2).map((row) => row.push_id));
 
   const first = await workers.handleUplink({
-    db, deviceEui: EUI, decoded: { Schl_Port: weekday[0].fport, Schl_status: '00' },
+    db, deviceEui: EUI, decoded: { Schl_Port: weekday[0].fport, Schl_status: '01' },
     receivedAt: '2026-10-18T10:00:01Z', warn: () => {},
   });
   const second = await workers.handleUplink({
-    db, deviceEui: EUI, decoded: { Schl_Port: weekday[1].fport, Schl_status: '00' },
+    db, deviceEui: EUI, decoded: { Schl_Port: weekday[1].fport, Schl_status: '01' },
     receivedAt: '2026-10-18T10:00:02Z', warn: () => {},
   });
   assert.equal(first.acked, 1);
@@ -548,7 +556,7 @@ test('ACK predicates require the exact current attempted row, timestamp boundary
   assert.equal((await push.conditionalReadiness(db, EUI)).ready, true);
   const second = await push.retryClearRevision({ db, deviceEui: EUI, generation: 'GEN1', now: NOW });
   await markAttempted(db, second.required_push_ids);
-  assert.equal(await store.ackPush(db, EUI, 'WEEKDAY_PLAN', 14, 0, 0, '2026-10-18T10:00:01Z'), 0);
+  assert.equal(await store.ackPush(db, EUI, 'WEEKDAY_PLAN', 14, 0, 1, '2026-10-18T10:00:01Z'), 0);
   assert.equal((await db.get('SELECT error FROM valve_schedule_pushes WHERE push_id=?', [second.required_push_ids[0]])).error, 'ack_protocol_unverified');
   fixture.cleanup();
 });
@@ -568,7 +576,7 @@ test('fixed ACK matching uses current settings generation when control generatio
   const row = queued.rows.find((candidate) => candidate.purpose === 'WEEKDAY_PLAN' && candidate.weekday === 0);
   await store.writeConditionalControl(db, EUI, { mode: 'FIXED', generation: 'GEN2', readiness: { state: 'INVALID', reason: 'fixed_mode' } });
   await markAttempted(db, [row.push_id]);
-  assert.equal(await store.ackPush(db, EUI, 'WEEKDAY_PLAN', row.fport, row.weekday, 0, '2026-10-18T10:00:01Z'), 1);
+  assert.equal(await store.ackPush(db, EUI, 'WEEKDAY_PLAN', row.fport, row.weekday, 1, '2026-10-18T10:00:01Z'), 1);
   assert.equal((await db.get('SELECT state FROM valve_schedule_pushes WHERE push_id=?', [row.push_id])).state, 'ACKED');
   fixture.cleanup();
 });
