@@ -4,15 +4,21 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { interpretUplink, decodeGen1Fallback } = require('./ack');
 
-test('Gen1 scheduler ACK on port 16 maps to WEEKDAY_PLAN weekday 2', () => {
-  const r = interpretUplink({ Schl_Port: 16, Schl_status: '00', Valve: '0' }, 2);
-  assert.deepEqual(r.acks, [{ purpose: 'WEEKDAY_PLAN', fport: 16, weekday: 2, status: 0 }]);
-  assert.equal(r.generationHint, 'GEN1');
+// Answers of a real Gen1 valve to an accepted plan (bench, 2027-01-01), Tuesday to Saturday.
+// The maker's manual: 01 = accepted, 00 = not accepted.
+const GEN1_PLAN_ANSWERS = ['35914@1001', '35904@1101', '35904@1201', '35934@1301', '35844@1401'];
+
+test('Gen1 scheduler ACKs of a real valve map to their weekday with status 1', () => {
+  GEN1_PLAN_ANSWERS.forEach((frame, i) => {
+    const r = interpretUplink(decodeGen1Fallback(fs, Buffer.from(frame).toString('base64'), 2), 2, Buffer.from(frame));
+    assert.deepEqual(r.acks, [{ purpose: 'WEEKDAY_PLAN', fport: 16 + i, weekday: 2 + i, status: 1 }]);
+    assert.equal(r.generationHint, 'GEN1');
+  });
 });
 
 test('Gen1 scheduler-status ACK (port 21) and RTC ACK (port 12)', () => {
   assert.deepEqual(interpretUplink({ Schl_status_Port: 21, Schl_status_ack: '00' }, 2).acks, [{ purpose: 'SCHEDULER_STATUS', fport: 21, weekday: null, status: 0 }]);
-  assert.deepEqual(interpretUplink({ RTC_Port: 12, RTC_status: '00' }, 2).acks, [{ purpose: 'CLOCK_SYNC', fport: 12, weekday: null, status: 0 }]);
+  assert.deepEqual(interpretUplink({ RTC_Port: 12, RTC_status: '01' }, 2).acks, [{ purpose: 'CLOCK_SYNC', fport: 12, weekday: null, status: 1 }]);
 });
 
 test('plain telemetry yields no acks', () => {

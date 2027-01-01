@@ -953,8 +953,8 @@ test('#877 mixed accepted, rejected and UNKNOWN frames: exact partial count, unc
     assert.equal(transport.calls.attempts, 8, 'the same revision is never replayed');
     assert.ok(valvePush.transportFailure(resend), 'same-revision resend reports the unresolved frames');
     // A late ACK for the accepted Sunday clear.
-    const acked = await valveStore.ackPush(f.db, EUI, 'WEEKDAY_PLAN', 14, 0, 0, ackInstant(), {
-      verifiedRule: ({ row, status }) => row.purpose === 'WEEKDAY_PLAN' && status === 0 && String(row.payload_hex).toUpperCase() === EMPTY_GEN1_DAY,
+    const acked = await valveStore.ackPush(f.db, EUI, 'WEEKDAY_PLAN', 14, 0, 1, ackInstant(), {
+      verifiedRule: ({ row, status }) => row.purpose === 'WEEKDAY_PLAN' && status === 1 && String(row.payload_hex).toUpperCase() === EMPTY_GEN1_DAY,
       generation: 'GEN1', generationIdentity: 'GEN1',
     });
     assert.equal(acked, 1);
@@ -1062,18 +1062,20 @@ test('#877 acknowledgements: the deactivate and plan rows are matched separately
     await seedFixedSchedule(gen1);
     await unclaimValve(gen1.db, scriptedTransport());
     const at = ackInstant();
-    assert.equal(await valveStore.ackPush(gen1.db, EUI, 'SCHEDULER_STATUS', 21, null, 0, at), 0, 'a GEN1 status ACK cannot verify the deactivate');
-    const verifiedRule = ({ row, status }) => row.purpose === 'WEEKDAY_PLAN' && status === 0 && String(row.payload_hex).toUpperCase() === EMPTY_GEN1_DAY;
+    assert.equal(await valveStore.ackPush(gen1.db, EUI, 'SCHEDULER_STATUS', 21, null, 0, at), 0, 'an answer with another mode does not confirm the deactivate');
+    const verifiedRule = ({ row, status }) => row.purpose === 'WEEKDAY_PLAN' && status === 1 && String(row.payload_hex).toUpperCase() === EMPTY_GEN1_DAY;
     for (let day = 0; day < 7; day += 1) {
-      assert.equal(await valveStore.ackPush(gen1.db, EUI, 'WEEKDAY_PLAN', 14 + day, day, 0, at, { verifiedRule, generation: 'GEN1', generationIdentity: 'GEN1' }), 1);
+      assert.equal(await valveStore.ackPush(gen1.db, EUI, 'WEEKDAY_PLAN', 14 + day, day, 1, at, { verifiedRule, generation: 'GEN1', generationIdentity: 'GEN1' }), 1);
     }
     const { rows } = await currentClear(gen1.db);
-    assert.equal(rows[0].error, 'ack_protocol_unverified');
-    const readiness = await valvePush.conditionalReadiness(gen1.db, EUI);
+    let readiness = await valvePush.conditionalReadiness(gen1.db, EUI);
     assert.equal(readiness.ready, false);
-    assert.deepEqual(readiness.missing_push_ids, [rows[0].push_id], 'only the unverifiable deactivate keeps the clear pending');
+    assert.deepEqual(readiness.missing_push_ids, [rows[0].push_id], 'only the unanswered deactivate keeps the clear pending');
     const healthy = scriptedTransport();
-    assert.equal((await valvePush.emitPendingClears({ db: gen1.db, transport: healthy, now: minutesAfter(REMOVAL_AT, 240) })).sent, 0, 'an unverifiable ACK triggers no resend');
+    assert.equal((await valvePush.emitPendingClears({ db: gen1.db, transport: healthy, now: minutesAfter(REMOVAL_AT, 240) })).sent, 0, 'a missing answer triggers no resend');
+    assert.equal(await valveStore.ackPush(gen1.db, EUI, 'SCHEDULER_STATUS', 21, null, 2, at), 1, 'GEN1 confirms mode 2 for the deactivate');
+    readiness = await valvePush.conditionalReadiness(gen1.db, EUI);
+    assert.equal(readiness.ready, true);
   } finally {
     gen1.cleanup();
   }

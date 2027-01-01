@@ -559,6 +559,11 @@ function provenUndelivered(transport, flushes) {
     && intent.captured_snapshot.some((item) => item && (item.id || item.queue_id || item.queueId) === transport.queue_id && !(item.isPending || item.is_pending)));
 }
 
+// The mode a scheduler-status order sets: 0 active, 1 skip today, 2 paused.
+function modeOfPayload(payloadHex) {
+  return { '30': 0, '31': 1, '32': 2 }[String(payloadHex || '').replace(/^0x/i, '')];
+}
+
 // B-2 (night run): an ACK echoes only the port and a status, never the payload, so it is
 // correlated by the order ChirpStack delivers a device queue in: first in, first out.
 // Candidates are the rows on this port (and GEN1 weekday) that were handed off (ATTEMPTED,
@@ -584,9 +589,15 @@ async function ackPushTx(db, deviceEui, purpose, fport, weekdayOrNull, status, a
   const where = weekdayOrNull == null ? '' : ' AND weekday=?';
   const selParams = [deviceEui, purpose, fport].concat(weekdayOrNull == null ? [] : [weekdayOrNull]);
   const rows = await db.all("SELECT * FROM valve_schedule_pushes WHERE UPPER(device_eui)=UPPER(?) AND purpose=? AND fport=? AND state IN ('QUEUED','SUPERSEDED','FAILED','LOST') AND acked_at IS NULL" + where + ' ORDER BY rowid ASC', selParams);
+  const settings = await getSettings(db, deviceEui);
+  // A GEN1 valve answers a mode order (port 21) with the mode it was sent, so only an order for
+  // that mode can own the answer. Any other answer changes nothing: the order stays unconfirmed
+  // and becomes LOST at the 24-hour sweep. An order with an ack_status was answered before.
+  const gen1Mode = purpose === 'SCHEDULER_STATUS' && String(opts.generation || settings.strega_generation || 'GEN1').toUpperCase() !== 'GEN2';
   const candidates = [];
   for (const candidate of rows) {
     if (candidate.state === 'FAILED' && !isLostRow(candidate)) continue;
+    if (gen1Mode && (candidate.ack_status != null || modeOfPayload(candidate.payload_hex) !== status)) continue;
     const transport = parseTransportJson(candidate.transport_json);
     if (!transport || !['ATTEMPTED', 'ACCEPTED', 'UNKNOWN'].includes(transport.phase)) continue;
     const attempted = parseAckInstant(transport.attempted_at);
@@ -615,7 +626,6 @@ async function ackPushTx(db, deviceEui, purpose, fport, weekdayOrNull, status, a
   const pendingSnap = await getSnapshotPending(db, deviceEui);
   if (pendingSnap && pendingSnap.push_ids.includes(row.push_id)) return 0;
   const conditionalRow = isPlan && required.has(row.push_id);
-  const settings = await getSettings(db, deviceEui);
   const generation = String(opts.generation || (conditionalRow ? control.generation : settings.strega_generation) || 'GEN1').toUpperCase();
   let positive = false;
   let unresolved = false;
@@ -628,11 +638,10 @@ async function ackPushTx(db, deviceEui, purpose, fport, weekdayOrNull, status, a
     else unresolved = true;
   } else if (generation === 'GEN2') {
     if (purpose === 'SCHEDULER_STATUS') {
-      const expected = { '30': 0, '31': 1, '32': 2 }[String(row.payload_hex || '').replace(/^0x/i, '')];
-      positive = expected !== undefined && status === expected;
+      positive = status != null && status === modeOfPayload(row.payload_hex);
     } else positive = status === 1;
-  } else if (purpose === 'WEEKDAY_PLAN' || purpose === 'CLOCK_SYNC') positive = status === 0;
-  else if (purpose === 'SCHEDULER_STATUS') unresolved = true;
+  } else if (purpose === 'WEEKDAY_PLAN' || purpose === 'CLOCK_SYNC') positive = status === 1;
+  else if (purpose === 'SCHEDULER_STATUS') positive = true; // matched by its mode above
   if (unresolved) {
     await db.run("UPDATE valve_schedule_pushes SET ack_status=?, error=? WHERE push_id=?", [status, 'ack_protocol_unverified', row.push_id]);
     return 0;

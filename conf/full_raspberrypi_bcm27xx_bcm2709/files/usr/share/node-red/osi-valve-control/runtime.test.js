@@ -103,7 +103,7 @@ test('buildRuntimePayload: GEN1 weekday_states mirrors the raw WEEKDAY_PLAN push
     { push_id: 'p3', device_eui: EUI, purpose: 'CLOCK_SYNC', weekday: null, fport: 12, payload_hex: '00', plan_hash: null },
   ]);
   await db.run("UPDATE valve_schedule_pushes SET transport_json=? WHERE push_id='p1'", [JSON.stringify({ phase: 'ATTEMPTED', attempted_at: '2026-08-25T08:59:00.000Z' })]);
-  await store.ackPush(db, EUI, 'WEEKDAY_PLAN', 17, 3, 0, '2026-08-25T09:00:00.000Z');
+  await store.ackPush(db, EUI, 'WEEKDAY_PLAN', 17, 3, 1, '2026-08-25T09:00:00.000Z');
   const payload = await buildRuntimePayload(db, EUI);
   assert.deepEqual(
     payload.push_state.weekday_states.slice().sort((a, b) => a.weekday - b.weekday),

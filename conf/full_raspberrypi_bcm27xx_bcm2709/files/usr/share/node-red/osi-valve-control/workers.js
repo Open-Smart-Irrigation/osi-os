@@ -28,7 +28,7 @@ function verifiedConditionalClearAck({ row, status, generation } = {}) {
   const payload = String(row && row.payload_hex || '').replace(/^0x/i, '').toUpperCase();
   if (gen === 'GEN2') return row && row.purpose === 'DAYMASK_PLAN' && status === 1 && payload === '80';
   const emptyGen1 = Buffer.from(P.encodeGen1Day([])).toString('hex').toUpperCase();
-  return row && row.purpose === 'WEEKDAY_PLAN' && status === 0 && payload === emptyGen1;
+  return row && row.purpose === 'WEEKDAY_PLAN' && status === 1 && payload === emptyGen1;
 }
 
 function observationInstant(value) {
