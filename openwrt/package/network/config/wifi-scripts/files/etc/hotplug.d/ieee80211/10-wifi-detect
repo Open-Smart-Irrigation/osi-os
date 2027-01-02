@@ -2,4 +2,7 @@
 
 [ "${ACTION}" = "add" ] && {
 	/sbin/wifi config
+	# netifd tries once at start. Try again if the radio came too late for it.
+	[ "$(ubus -S call network.wireless status '{"device":"radio0"}' 2>/dev/null |
+		jsonfilter -q -e '@.radio0.retry_setup_failed')" = true ] && /sbin/wifi up radio0
 }

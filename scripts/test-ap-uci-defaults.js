@@ -371,3 +371,32 @@ test('the file keeps what the ordering relies on: the SSID is the last option se
   const last = lines.filter((l) => /^\s+"?wireless\.default_radio0\./.test(l)).pop();
   assert.match(last, /wireless\.default_radio0\.ssid=/);
 });
+
+// netifd tries the radio once at start and then gives up. The hook runs when
+// the radio is registered, so it is the place for the second try.
+test('a radio that appears after netifd gave up is started, any other state is left alone', (t) => {
+  const hook = fs.readFileSync(path.join(REPO, 'openwrt/package/network/config/wifi-scripts/files/etc/hotplug.d/ieee80211/10-wifi-detect'), 'utf8')
+    .replaceAll('/sbin/wifi ', 'wifi ');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'osi-wifi-hook-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const stub = (name, body) => fs.writeFileSync(path.join(dir, name), body, { mode: 0o755 });
+  stub('wifi', '#!/bin/sh\necho "wifi $*"\n');
+  stub('ubus', `#!/bin/sh\n[ "$*" = '-S call network.wireless status {"device":"radio0"}' ] && [ -n "$STATUS" ] && echo "$STATUS"\n`);
+  stub('jsonfilter', `#!${process.execPath}
+const keys = process.argv.at(-1).split('.').slice(1);
+const value = keys.reduce((v, k) => v?.[k], JSON.parse(require('node:fs').readFileSync(0, 'utf8') || '{}'));
+if (value === undefined) process.exit(1);
+console.log(String(value));
+`);
+  const calls = (state, ACTION = 'add') => {
+    const STATUS = state ? JSON.stringify({ radio0: { up: false, disabled: false, ...state } }) : '';
+    const run = spawnSync('/bin/sh', ['-c', hook], { env: { PATH: `${dir}:/usr/bin:/bin`, ACTION, STATUS }, encoding: 'utf8' });
+    assert.equal(run.stderr, '');
+    return run.stdout.trim().split('\n').filter(Boolean);
+  };
+  assert.deepEqual(calls({ retry_setup_failed: true }), ['wifi config', 'wifi up radio0']);
+  assert.deepEqual(calls({ retry_setup_failed: false, up: true }), ['wifi config'], 'radio in time');
+  assert.deepEqual(calls({ retry_setup_failed: false, disabled: true }), ['wifi config'], 'switched off on purpose');
+  assert.deepEqual(calls(null), ['wifi config'], 'netifd is not running yet');
+  assert.deepEqual(calls({ retry_setup_failed: true }, 'remove'), []);
+});
