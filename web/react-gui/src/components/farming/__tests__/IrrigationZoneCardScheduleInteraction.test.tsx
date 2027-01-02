@@ -62,4 +62,19 @@ describe('IrrigationZoneCard schedule integration', () => {
     await user.click(await screen.findByRole('button', { name: /save schedule/i }));
     await waitFor(() => expect(api.updateSchedule).toHaveBeenCalledWith(7, expect.objectContaining({ trigger_metric: 'DENDRO', duration_minutes: 23, threshold_kpa: 2 })));
   });
+
+  // A saved conditional policy, even a paused one, ends the daily soil check of the
+  // zone, and this release cannot switch conditional irrigation on.
+  it('offers no new conditional irrigation, neither in the schedule section nor in the drawer', async () => {
+    const user = userEvent.setup();
+    const offer = () => screen.queryByRole('button', { name: enValves.irrigationPolicy.openEditor });
+    render(<I18nextProvider i18n={i18n}><MemoryRouter><IrrigationZoneCard zone={zone} devices={[]} unassignedDevices={[]} onUpdate={vi.fn()} /></MemoryRouter></I18nextProvider>);
+    await user.click(screen.getByRole('button', { name: /Test zone/ }));
+    await user.click(screen.getByRole('button', { name: /trigger-based irrigation|irrigation schedule/i }));
+    const advanced = await screen.findByRole('button', { name: /advanced settings/i });
+    expect(offer()).not.toBeInTheDocument();
+    await user.click(advanced);
+    await screen.findByRole('button', { name: /edit schedule/i });
+    expect(offer()).not.toBeInTheDocument();
+  });
 });
