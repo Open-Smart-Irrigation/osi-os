@@ -26,6 +26,12 @@ file_sha256() {
     esac
 }
 uci() {
+    if [ "$2" = 'mosquitto.@owrt[0].use_uci' ]; then
+        [ "$1" = get ] || return 1
+        [ "$MODE" != unset ] || return 1
+        if [ "$MODE" = use-uci ]; then echo 1; else echo 0; fi
+        return
+    fi
     if [ "$1" = get ]; then
         [ "$MODE" = site ] || return 1
         case "$2" in *.mode) echo ping_reboot;; *.pinghosts) echo 192.0.2.1;; *) return 1;; esac
@@ -51,4 +57,16 @@ ubus() {
     extra=''
     if [ "$MODE" = extra ]; then extra=',"other":{}'; fi
     echo '{"watchcat":{"instances":{"factory":{"running":true,"command":["/usr/bin/watchcat.sh","ping_reboot","21600","30","8.8.8.8","60","standard","any"]}'"$extra"'}}}'
+}
+awk() {
+    if [ "$MODE" = no-awk ]; then return 127; fi
+    command awk "$@"
+}
+# Simulate a failed write and an incomplete result.
+sed() {
+    case "$MODE" in
+        write-error) command sed "$@"; return 1 ;;
+        corrupt) echo partial ;;
+        *) command sed "$@" ;;
+    esac
 }

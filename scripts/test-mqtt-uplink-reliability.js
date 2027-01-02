@@ -12,12 +12,14 @@ for (const profile of ['bcm2712', 'bcm2709']) {
     const flows = JSON.parse(fs.readFileSync(path.join(root, `conf/full_raspberrypi_bcm27xx_${profile}/files/usr/share/flows.json`)));
     // Scan every MQTT input, so a newly added device cannot escape this guard.
     const inputs = flows.filter(n => n.type === 'mqtt in');
+    // By number: Node 20 gives the first of two addresses 250 ms, and Node-RED is busy for longer when it
+    // starts. With 'localhost' it then tries only ::1, where the broker does not listen, and waits 15 s.
+    assert.deepEqual(flows.filter(n => n.type === 'mqtt-broker').map(n => n.broker), ['127.0.0.1', '${OSI_CLOUD_BROKER_URL}', '127.0.0.1']);
     assert.ok(inputs.length >= 10);
     for (const input of inputs) {
       assert.equal(input.topic, 'application/+/device/+/event/up', input.name);
       assert.equal(input.qos, '1', input.name);
       const broker = flows.find(n => n.id === input.broker);
-      assert.equal(broker.broker, 'localhost');
       assert.equal(broker.clientid, 'nodered');
       // MQTT.js 4.3.7 subscribes again after a restart of the broker only with MQTT 5. There a
       // session ends with its connection unless an expiry is set; 4294967295 means never.

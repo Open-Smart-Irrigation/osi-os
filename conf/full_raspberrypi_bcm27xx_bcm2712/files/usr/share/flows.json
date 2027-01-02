@@ -95,7 +95,7 @@
     "id": "b0b19352dac3fb34",
     "type": "mqtt-broker",
     "name": "",
-    "broker": "localhost",
+    "broker": "127.0.0.1",
     "port": "1883",
     "clientid": "nodered",
     "autoConnect": true,
