@@ -30,7 +30,7 @@ const { translateForTest } = vi.hoisted(() => {
     'scheduleDialog.deleteFailed': 'Could not delete the schedule.',
     'scheduleDialog.updateFailed': 'Could not update the schedule.',
     'scheduleDialog.deleteConfirmTitle': 'Delete this schedule?',
-    'scheduleDialog.deleteConfirmBody': '{{schedule}} on {{valve}} will be deleted. This does not undo watering that has already run.',
+    'scheduleDialog.deleteConfirmBody': '{{valve}} will no longer water at this time.',
     'scheduleDialog.deleteConfirmButton': 'Yes, delete',
     'irrigationPolicy.openEditor': 'Edit conditional policy',
     cancel: 'Cancel',
@@ -195,7 +195,7 @@ describe('ValveScheduleDialog delete confirmation', () => {
 
     const confirm = await openDeleteConfirmation('Morning soak');
     expect(within(confirm).getByText('Delete this schedule?')).toBeInTheDocument();
-    expect(within(confirm).getByText(/Morning soak on North Valve will be deleted\./)).toBeInTheDocument();
+    expect(within(confirm).getByText('North Valve will no longer water at this time.')).toBeInTheDocument();
     expect(within(confirm).getByText('Tue · 06:00–06:30 · 30 min')).toBeInTheDocument();
   });
 
@@ -562,7 +562,7 @@ describe('ValveScheduleDialog delete confirmation', () => {
     await openDeleteConfirmation('Morning soak');
     await view.refresh({ ...original, schedules: original.schedules.map((row) => ({ ...row, label: row.scheduleUuid === 'sched-b' ? 'Different evening' : row.label })) });
     const dialog = screen.getByRole('alertdialog');
-    expect(within(dialog).getByText(/Morning soak on North Valve/)).toBeInTheDocument();
+    expect(within(dialog).getByText('Tue · 06:00–06:30 · 30 min')).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Yes, delete' }));
     await waitFor(() => expect(deleteScheduleMock).toHaveBeenCalledExactlyOnceWith('0016C001F1000001', 'sched-a'));
   });
