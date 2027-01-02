@@ -328,10 +328,10 @@ file_sha256() {
 # Boot entry points are exchanged as complete files on their destination
 # filesystem. In particular a partial download cannot truncate the old init.
 publish_boot_file() {
-    if node - "$1" "$2" "$3" <<'NODE'
+    if node - "$1" "$2" "$3" "${4:-}" <<'NODE'
 const fs = require('node:fs');
 const path = require('node:path');
-const [stage, target, mode] = process.argv.slice(2);
+const [stage, target, mode, replaces] = process.argv.slice(2);
 const expected = Number.parseInt(mode, 8);
 const dir = fs.openSync(path.dirname(target), 'r');
 try {
@@ -350,6 +350,10 @@ try {
     target + '.tmp-' + require('node:crypto').randomUUID() + '.previous';
   if (previous) fs.linkSync(target, previous);
   try {
+    // With a fourth argument only the file with this SHA-256 is replaced, not one edited in the meantime.
+    if (replaces && require('node:crypto').createHash('sha256').update(fs.readFileSync(previous)).digest('hex') !== replaces) {
+      throw new Error('changed in the meantime: ' + target);
+    }
     fs.renameSync(stage, target);
   } catch (error) {
     if (previous) fs.unlinkSync(previous);
@@ -995,6 +999,37 @@ update_watchcat() (
     [ -f "$backup" ] && [ "$(file_sha256 "$backup")" = "$factory" ] && fsync "$backup" || exit 1
     factory_watchcat && publish_boot_file "$stage" "$config" 600 || exit 1
     "$init" stop && watchcat_state stopped
+)
+
+# The broker serves the programs on the gateway. A stock file from 0.8 or 0.9.0 gets this one line
+# changed and keeps the rest; it counts from the next normal start of the broker.
+update_mosquitto_listener() (
+    config=/etc/mosquitto/mosquitto.conf stage= other=0
+    fixed08=327971b0fdcdb8dc022042afad966b7d0656f9d5c13142657cfb55a6afce6bde
+    fixed09=e0d182b65c14090bcc982ca9ecf864918768aca3013f92f5244152cdfa114cda
+    site="this gateway has its own broker setting. Nothing to do if that is intended."
+    keep() { echo "Message broker left as it is: $1"; exit 0; }
+    trap '[ -z "$stage" ] || rm -f "$stage"' EXIT
+    [ ! -L "$config" ] && [ -f "$config" ] || keep "$site"
+    digest="$(file_sha256 "$config")" || exit 1
+    case "$digest" in
+        17a0e0bcaff7c9466c6a8b7e1155929ef21b9de457c22bb255c7d8f87da91cab) fixed=$fixed08 ;;
+        8b6377d2b376ef9844b33a009e204ac2405c842ffe33d0381d298eddb457a38b) fixed=$fixed09 ;;
+        "$fixed08"|"$fixed09") exit 0 ;;
+        *) keep "$site" ;;
+    esac
+    # With use_uci the package starts the broker on a generated file instead.
+    changes="$(uci changes mosquitto)" || exit 1
+    [ -z "$changes" ] && [ "$(uci get 'mosquitto.@owrt[0].use_uci' 2>/dev/null)" = 0 ] || keep "$site"
+    # Is a client connected to port 1883 (075B) by another address than loopback?
+    awk '$2 ~ /:075B$/ && $4 == "01" && $3 !~ /^(0100007F|0+01000000|0+FFFF00000100007F):/ { other = 3 }
+        END { exit other }' /proc/net/tcp /proc/net/tcp6 || other=$?
+    [ "$other" != 3 ] || keep "another device or program uses it through the network, for example a second LoRaWAN gateway. If that is no longer needed, disconnect it and run the update again."
+    [ "$other" = 0 ] || exit 1
+    stage="$(mktemp "$config.XXXXXX")" &&
+        sed 's/^listener 1883 $/listener 1883 127.0.0.1/' "$config" >"$stage" &&
+        [ "$(file_sha256 "$stage")" = "$fixed" ] && publish_boot_file "$stage" "$config" 644 "$digest" &&
+        echo "Message broker: changed. From the next restart of the gateway it serves only programs on the gateway itself."
 )
 # End boot defaults
 
@@ -5341,6 +5376,7 @@ if [ "$PROBE_OK" = "0" ]; then
     echo "OK: committing payload $DEPLOY_STAMP"
     rm -f "${SWAP_ROOT:-/srv/node-red}/DEPLOY-HELD"
     if ! swap_call markHealthy "$DEPLOY_STAMP" >/dev/null; then
+        health_recorded=0
         echo "WARN: could not record payloads/$DEPLOY_STAMP as healthy; the next deploy will not return to it" >&2
     fi
     swap_call writePayloadState "$DEPLOY_STAMP" healthy "its deploy health check passed" deploy.sh >/dev/null || true
@@ -5458,6 +5494,14 @@ if ! install_clock_floor; then
 fi
 if ! update_watchcat; then
     boot_warning="$boot_warning WARN: check Watchcat manually. Setup uncertain or update incomplete."
+fi
+# Without a recorded good start the next deploy can go back to the payload before, whose flows.json
+# says localhost: Node-RED would then reach the changed broker only 15 s after each start.
+if [ "$PROBE_OK" = 0 ] && [ "${health_recorded:-1}" = 1 ]; then
+    update_mosquitto_listener ||
+        echo "Message broker left as it is: the check or the change failed. Run the update again. If this line comes back, please report it."
+else
+    echo "Message broker left as it is: the start of the new version is not confirmed yet. Run the update again."
 fi
 
 echo ""

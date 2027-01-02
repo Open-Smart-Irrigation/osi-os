@@ -32,6 +32,7 @@ const CANONICAL_PAYLOAD = [
   'files/etc/config/watchcat',
   'files/etc/init.d/osi-clock-floor',
   'files/usr/libexec/osi-clock-floor',
+  'files/etc/mosquitto/mosquitto.conf',
   'files/etc/nginx',
   'files/etc/redis.conf',
   'files/etc/sysupgrade.conf',
